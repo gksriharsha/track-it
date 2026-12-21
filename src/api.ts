@@ -18,6 +18,7 @@ import type {
   Place,
   PercentLine,
   BarcodeScan,
+  Copied,
   CustomFood,
   CustomFoodDetail,
   DayView,
@@ -1153,3 +1154,27 @@ export const moveKitchenFood = (food: FoodRef, description: string, place: Place
 
 export const finishKitchenFood = (food: FoodRef, description: string, on: string) =>
   invoke<void>("finish_kitchen_food", { fdcId: food.fdc_id, customFoodId: food.custom_food_id, description, on });
+
+/* ── rearranging the day ──────────────────────────────────────────────── */
+
+/**
+ * Log these entries again on `loggedOn`, each in its own sitting unless `meal`
+ * names one. New entries, valued as the food stands now; the old ones are not
+ * touched. What can no longer be logged comes back by name in `skipped`.
+ */
+export const copyEntries = (ids: string[], loggedOn: string, meal: Meal | null = null) =>
+  invoke<Copied>("copy_entries", { ids, loggedOn, meal });
+
+/** The same entries, with the values they were frozen with, on another day or sitting. */
+export const moveEntries = (ids: string[], loggedOn: string, meal: Meal | null = null) =>
+  invoke<void>("move_entries", { ids, loggedOn, meal });
+
+/** The order a sitting is drawn in: every id of it, first to last. */
+export const reorderEntries = (ids: string[]) => invoke<void>("reorder_entries", { ids });
+
+/** One ingredient of one helping: its grams, or null to leave it out. A correction. */
+export const correctComponent = (entryId: string, ordinal: number, grams: number | null) =>
+  invoke<void>("correct_component", { entryId, ordinal, grams });
+
+/** What is usually had together at a sitting, or nothing when it is not two things. */
+export const usualTogether = (meal: Meal) => invoke<FrequentFood[]>("usual_together", { meal });

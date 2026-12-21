@@ -1166,6 +1166,10 @@ const TABLE: Record<string, (a: Record<string, unknown>) => unknown> = {
   get_food_detail: (a) => detail(Number(a.fdcId)),
   get_typical_recipe: (a) => TYPICAL.find((t) => t.fdc_id === Number(a.fdcId)) ?? null,
   food_forms: (a) => familyOf(Number(a.fdcId)),
+  usual_together: (a) => {
+    const set = frequent(3, a.meal as Meal);
+    return set.length < 2 ? [] : set;
+  },
   frequent_foods: (a) => frequent(Number(a.limit ?? 6), (a.meal as Meal | null | undefined) ?? null),
   recent_restaurant_dishes: (a) => RESTAURANT_DISHES.slice(0, Number(a.limit ?? 4)),
   logged_dates: (a) => {

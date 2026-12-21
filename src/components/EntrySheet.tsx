@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
-import { deleteLogEntry, restoreLogEntry, setEntryTags } from "../api";
+import Glyph from "./Glyph";
+import { copyEntries, deleteLogEntry, restoreLogEntry, setEntryTags, todayIso } from "../api";
 import type { DayView, EntryBreakdown, LogEntry, Origin } from "../types";
 import { rowFigure } from "../lib/energy";
 import { stateOf } from "../lib/nutrient";
@@ -43,6 +44,8 @@ export default function EntrySheet(p: {
   onClose: () => void;
   /** The day changed: re-read it. */
   onChanged: () => void;
+  /** Ask where this entry should go instead: another day, another sitting. */
+  onMove: () => void;
 }) {
   const entry = p.id === null ? undefined : p.day?.entries.find((e) => e.id === p.id);
   const breakdown = entry ? p.day?.breakdowns.find((b) => b.entry_id === entry.id) : undefined;
@@ -51,17 +54,18 @@ export default function EntrySheet(p: {
       {/* Keyed, so a sheet moved to another entry starts with nothing of the
           last one's — a half-chosen tag, an open correction form, an error. */}
       {entry && (
-        <Body key={entry.id} e={entry} b={breakdown} onClose={p.onClose} onChanged={p.onChanged} />
+        <Body key={entry.id} e={entry} b={breakdown} onClose={p.onClose} onChanged={p.onChanged} onMove={p.onMove} />
       )}
     </Sheet>
   );
 }
 
-function Body({ e, b, onClose, onChanged }: {
+function Body({ e, b, onClose, onChanged, onMove }: {
   e: LogEntry;
   b: EntryBreakdown | undefined;
   onClose: () => void;
   onChanged: () => void;
+  onMove: () => void;
 }) {
   const announce = useAnnounce();
   const [busy, setBusy] = useState(false);
@@ -117,6 +121,28 @@ function Body({ e, b, onClose, onChanged }: {
         changedRef.current();
       },
     });
+  }
+
+  /** The same thing again today, in the sitting it was had at: a new entry, valued as the food stands now. */
+  async function again() {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await copyEntries([e.id], todayIso());
+      if (r.ids.length === 0) throw new Error(`${displayName(e)} is no longer there to log`);
+      onClose();
+      onChanged();
+      announce({
+        message: `${displayName(e)} added to ${e.meal} today`,
+        undo: async () => {
+          for (const id of r.ids) await deleteLogEntry(id);
+          changedRef.current();
+        },
+      });
+    } catch (err) {
+      setError(String(err));
+      setBusy(false);
+    }
   }
 
   const amount = [
@@ -286,10 +312,20 @@ function Body({ e, b, onClose, onChanged }: {
       {error && <p className="alert" role="alert">{error}</p>}
 
       <div className="esheet__acts">
-        <button className="btn btn--quiet" onClick={() => setCorrecting((c) => !c)} aria-expanded={correcting}>
-          {correcting ? "Done correcting" : "Correct"}
+        {/* Water belongs to no sitting and is logged by the bottle, from its own row. */}
+        {!isWater && (
+          <>
+            <button className="esheet__act" onClick={again} disabled={busy}
+              aria-label={e.logged_on === todayIso() ? "Log again" : "Log again today"}>
+              <Glyph name="repeat" />Again
+            </button>
+            <button className="esheet__act" onClick={onMove}><Glyph name="move" />Move</button>
+          </>
+        )}
+        <button className="esheet__act" onClick={() => setCorrecting((c) => !c)} aria-expanded={correcting}>
+          <Glyph name="pencil" />{correcting ? "Done" : "Correct"}
         </button>
-        <button className="btn btn--danger" onClick={remove} disabled={busy}>Remove</button>
+        <button className="esheet__act esheet__act--del" onClick={remove} disabled={busy}><Glyph name="bin" />Remove</button>
       </div>
     </div>
   );

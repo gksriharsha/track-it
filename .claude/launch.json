@@ -4,8 +4,20 @@
     {
       "name": "trackit-web",
       "runtimeExecutable": "npx",
-      "runtimeArgs": ["vite"],
+      "runtimeArgs": [
+        "vite"
+      ],
       "port": 1420
+    },
+    {
+      "name": "trackit-web-2",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": [
+        "vite",
+        "--port",
+        "1432"
+      ],
+      "port": 1432
     }
   ]
 }

@@ -13,6 +13,7 @@ import {
   listRecipes,
   listOpenCooks,
   finishCook,
+  deleteLogEntry,
   frequentFoods,
   recentRestaurantDishes,
   scanBarcode,
@@ -56,8 +57,9 @@ import type { NamedServing } from "../lib/foodForms";
 import Amount, { AmountTitle, Dose } from "../components/Amount";
 import type { Serving } from "../components/Amount";
 import { useQuickLog } from "../components/QuickLog";
+import { useAnnounce } from "../components/UndoBar";
 import CameraCapture from "../components/CameraCapture";
-import PasteDish from "../components/PasteDish";
+import MenuPicker from "../components/MenuPicker";
 import ActivityPane from "./Activity";
 import ScreenHead from "../components/ScreenHead";
 import Glyph from "../components/Glyph";
@@ -77,7 +79,7 @@ import type { Weighed } from "../components/WeightField";
   is still read out and shown on hover.
 */
 const ADD_PACKAGED = "Add a food from its pack";
-const ADD_RESTAURANT = "Log a dish from a pasted estimate";
+const ADD_RESTAURANT = "Log a dish from a chain's menu or a pasted estimate";
 
 /** Where a restaurant dish came from, when the user named the place. */
 function placeOf(f: FrequentFood): string | null {
@@ -201,6 +203,16 @@ export default function Foods(p: Props) {
      as it was before the tap, and an Undo pressed there took away a row that
      had never been drawn. */
   const qlog = useQuickLog(p.date, p.meal, p.onChanged);
+  const announce = useAnnounce();
+  /*
+    Every food had before, by its key, with the amount it was last had at: what
+    lets a search result be ticked instead of opened, and several ticked be
+    added in one go, each at the amount printed on its tick.
+  */
+  const [hadBefore, setHadBefore] = useState<Map<string, FrequentFood>>(new Map());
+  const [tray, setTray] = useState<FrequentFood[]>([]);
+  const tick = (f: FrequentFood) =>
+    setTray((t) => (t.some((x) => x.key === f.key) ? t.filter((x) => x.key !== f.key) : [...t, f]));
 
   /* ── reading a pack ───────────────────────────────────────────────────────
      The lens is held open by the hash, not by state, so the Android back
@@ -501,6 +513,9 @@ export default function Foods(p: Props) {
     frequentFoods(4, p.meal)
       .then((f) => { if (mine === quickSeq.current) setQuick(f); })
       .catch(() => { if (mine === quickSeq.current) setQuick([]); });
+    frequentFoods(200)
+      .then((f) => { if (mine === quickSeq.current) setHadBefore(new Map(f.map((x) => [x.key, x]))); })
+      .catch(() => {});
     // Read with the usual foods, and again whenever they are: a dish logged
     // from either row moves up both.
     recentRestaurantDishes(8)
@@ -900,24 +915,43 @@ export default function Foods(p: Props) {
    * says 40 g remain when there are 60 is the ordinary case. Refusing the entry
    * would make the arithmetic the authority over the food.
    */
+  /*
+    A log made here stays here: the amount step shuts, the day behind is read
+    again in place, and the app's bar says what was written with the way back
+    — so a meal of four things is four logs and no trips to Today and back.
+  */
+  const changedRef = useRef(p.onChanged);
+  changedRef.current = p.onChanged;
+  function landed(id: string, name: string) {
+    amountSheet.hide();
+    p.onChanged();
+    announce({
+      message: `${name} added to ${p.meal}`,
+      undo: async () => {
+        await deleteLogEntry(id);
+        changedRef.current();
+        loadCooks();
+        loadQuick();
+      },
+    });
+  }
+
   async function commitCook() {
     if (!pickedCook) return;
     const g = netOrError();
     if (g === null) return;
     setSaving(true);
     try {
-      if (weighed) {
-        await addWeighedLogEntry(p.date, p.meal, { cookId: pickedCook.id }, pickedCook.name,
-          weighed.grossG, weighed.vesselIds, sent);
-      } else {
-        await addLogEntry(p.date, p.meal, { cookId: pickedCook.id }, pickedCook.name, g,
-          sent);
-      }
+      const id = weighed
+        ? await addWeighedLogEntry(p.date, p.meal, { cookId: pickedCook.id }, pickedCook.name,
+          weighed.grossG, weighed.vesselIds, sent)
+        : await addLogEntry(p.date, p.meal, { cookId: pickedCook.id }, pickedCook.name, g, sent);
+      const name = pickedCook.name;
       setPickedCook(null); setTicked([]);
       setOrigin(null); setCuisine(null); setRecalled(false);
       // Re-read before the parent refreshes: what is left has just changed.
       loadCooks();
-      p.onLogged();
+      landed(id, name);
     } catch (e) { setError(String(e)); } finally { setSaving(false); }
   }
 
@@ -939,16 +973,14 @@ export default function Foods(p: Props) {
     if (g === null) return;
     setSaving(true);
     try {
-      if (weighed) {
-        await addWeighedLogEntry(p.date, p.meal, { recipeId: pickedRecipe.id }, pickedRecipe.name,
-          weighed.grossG, weighed.vesselIds, sent);
-      } else {
-        await addLogEntry(p.date, p.meal, { recipeId: pickedRecipe.id }, pickedRecipe.name, g,
-          sent);
-      }
+      const id = weighed
+        ? await addWeighedLogEntry(p.date, p.meal, { recipeId: pickedRecipe.id }, pickedRecipe.name,
+          weighed.grossG, weighed.vesselIds, sent)
+        : await addLogEntry(p.date, p.meal, { recipeId: pickedRecipe.id }, pickedRecipe.name, g, sent);
+      const name = pickedRecipe.name;
       setPickedRecipe(null); setQuery(""); setTicked([]);
       setOrigin(null); setCuisine(null); setRecalled(false);
-      p.onLogged();
+      landed(id, name);
     } catch (e) { setError(String(e)); } finally { setSaving(false); }
   }
 
@@ -960,25 +992,20 @@ export default function Foods(p: Props) {
     const name = foodLabel(food);
     setSaving(true);
     try {
-      if (counted) {
-        // Pieces: the window read a count, and nothing was weighed.
-        await addCountedLogEntry(p.date, p.meal, food.id, name, g, sent);
-      } else if (food.serving_ml != null) {
-        // A can, a carton: the window read millilitres, and nothing was weighed.
-        await addMeasuredLogEntry(p.date, p.meal, food.id, name, g, sent);
-      } else if (weighed) {
-        await addWeighedLogEntry(p.date, p.meal, { customFoodId: food.id }, name,
-          weighed.grossG, weighed.vesselIds, sent);
-      } else {
-        await addLogEntry(p.date, p.meal, { customFoodId: food.id }, name, g, sent);
-      }
+      // Pieces: the window read a count, and nothing was weighed.
+      // A can, a carton: the window read millilitres, and nothing was weighed.
+      const id = counted ? await addCountedLogEntry(p.date, p.meal, food.id, name, g, sent)
+        : food.serving_ml != null ? await addMeasuredLogEntry(p.date, p.meal, food.id, name, g, sent)
+          : weighed ? await addWeighedLogEntry(p.date, p.meal, { customFoodId: food.id }, name,
+            weighed.grossG, weighed.vesselIds, sent)
+            : await addLogEntry(p.date, p.meal, { customFoodId: food.id }, name, g, sent);
       setPickedCustom(null); setQuery(""); setHits([]); setTicked([]);
       setOrigin(null); setCuisine(null); setRecalled(false);
       // The screen stays mounted after a log, and the list it is about to show
       // again has just changed underneath it — this very entry may be what
       // puts the food into the window in the first place.
       loadQuick();
-      p.onLogged();
+      landed(id, name);
     } catch (e) { setError(String(e)); } finally { setSaving(false); }
   }
 
@@ -991,15 +1018,10 @@ export default function Foods(p: Props) {
     }
     setSaving(true);
     try {
-      await addSupplementLogEntry(
-        p.date,
-        p.meal,
-        pickedSupplement.id,
-        supplementLabel(pickedSupplement),
-        u,
-      );
+      const name = supplementLabel(pickedSupplement);
+      const id = await addSupplementLogEntry(p.date, p.meal, pickedSupplement.id, name, u);
       setPickedSupplement(null);
-      p.onLogged();
+      landed(id, name);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -1044,17 +1066,15 @@ export default function Foods(p: Props) {
     try {
       // The gross weight goes over as-is; the backend does the subtraction from the
       // stored vessel weights, so the log can never disagree with the library.
-      if (weighed) {
-        await addWeighedLogEntry(p.date, p.meal, { fdcId: picked.fdc_id }, picked.description,
-          weighed.grossG, weighed.vesselIds, sent);
-      } else {
-        await addLogEntry(p.date, p.meal, { fdcId: picked.fdc_id }, picked.description, g,
-          sent);
-      }
+      const id = weighed
+        ? await addWeighedLogEntry(p.date, p.meal, { fdcId: picked.fdc_id }, picked.description,
+          weighed.grossG, weighed.vesselIds, sent)
+        : await addLogEntry(p.date, p.meal, { fdcId: picked.fdc_id }, picked.description, g, sent);
+      const name = displayName(picked);
       setPicked(null); setFamily(null); setQuery(""); setHits([]); setTicked([]);
       setOrigin(null); setCuisine(null); setRecalled(false);
       loadQuick();
-      p.onLogged();
+      landed(id, name);
     } catch (e) { setError(String(e)); } finally { setSaving(false); }
   }
 
@@ -1292,17 +1312,46 @@ export default function Foods(p: Props) {
 
   /** A row of the list: what leads it, what it is, and what is on its right. */
   const row = (key: string, i: number | null, lead: React.ReactNode, title: string,
-    sub: React.ReactNode, right: React.ReactNode, open: () => void) => (
-    <button key={key} className="tile food__row" data-active={i !== null && i === activeHit}
-      onMouseMove={i === null ? undefined : () => setActiveHit(i)} onClick={open}>
-      {lead}
-      <span className="row__main">
-        <span className="row__title">{title}</span>
-        {sub && <span className="row__sub">{sub}</span>}
-      </span>
-      {right}
-    </button>
-  );
+    sub: React.ReactNode, right: React.ReactNode, open: () => void, had?: FrequentFood) => {
+    const main = (
+      <>
+        {lead}
+        <span className="row__main">
+          <span className="row__title">{title}</span>
+          {sub && <span className="row__sub">{sub}</span>}
+        </span>
+      </>
+    );
+    // Had before: the row still opens the amount step, and the plus at its
+    // end puts it in the tray at the amount it was last had at, printed under
+    // its name. Chosen by the user from rendered options (December 2026).
+    if (had) {
+      const on = tray.some((x) => x.key === had.key);
+      return (
+        <div key={key} className="tile food__row food__row--tick" data-on={on} data-active={i !== null && i === activeHit}
+          onMouseMove={i === null ? undefined : () => setActiveHit(i)}>
+          <button className="food__open" onClick={open}>
+            {lead}
+            <span className="row__main">
+              <span className="row__title">{title}</span>
+              <span className="row__sub">{sub}{sub ? ", " : ""}<span className="tnum">{had.last_amount_label}</span> last time</span>
+            </span>
+          </button>
+          <button className="food__tick" aria-pressed={on} onClick={() => tick(had)}
+            aria-label={`${on ? "Unpick" : "Pick"} ${title}, ${had.last_amount_label}`}>
+            <span className="food__plus" aria-hidden>{on ? "✓" : <PlusGlyph />}</span>
+          </button>
+        </div>
+      );
+    }
+    return (
+      <button key={key} className="tile food__row" data-active={i !== null && i === activeHit}
+        onMouseMove={i === null ? undefined : () => setActiveHit(i)} onClick={open}>
+        {main}
+        {right}
+      </button>
+    );
+  };
   const potLead = <span className="lead lead--cook" aria-hidden><Glyph name="pot" size={20} /></span>;
   const recipeLead = <span className="lead lead--bought" aria-hidden><Glyph name="book" size={20} /></span>;
   const doseLead = <span className="lead lead--dose" aria-hidden><Glyph name="tablet" size={20} /></span>;
@@ -1773,7 +1822,8 @@ export default function Foods(p: Props) {
                           h.data_type === "restaurant_dish"
                             ? <span className="lead lead--bought" aria-hidden><Glyph name="bag" size={20} /></span>
                             : <span className="lead lead--own" aria-hidden>{initials(h.description)}</span>,
-                          h.description, h.note ?? h.brand, chev, () => void pick(h)))}
+                          h.description, h.note ?? h.brand, chev, () => void pick(h),
+                          hadBefore.get(`custom:${h.custom_food_id}`)))}
                       </div>
                     </section>
                   )}
@@ -1801,7 +1851,8 @@ export default function Foods(p: Props) {
                             <span className={`lead lead--ref${fam ? " lead--stack" : ""}`} aria-hidden>
                               {initials(displayName(h))}
                             </span>,
-                            displayName(h), h.note ?? (fam ? formsLine(fam.forms) : null), chev, () => void pick(h));
+                            displayName(h), h.note ?? (fam ? formsLine(fam.forms) : null), chev, () => void pick(h),
+                            hadBefore.get(`food:${h.fdc_id}`));
                         })}
                       </div>
                     </section>
@@ -1835,6 +1886,18 @@ export default function Foods(p: Props) {
                   {scanNote}{" "}
                   <button className="link" onClick={startBarcode}>Try again</button>
                 </p>
+              )}
+              {tray.length > 0 && (
+                <div className="food__tray">
+                  <span className="food__traynames">{tray.map(oneTapName).join(", ")}</span>
+                  <button className="link" onClick={() => setTray([])}>Clear</button>
+                  <button className="btn" disabled={qlog.pending !== null}
+                    onClick={async () => {
+                      if (await qlog.logMany(tray)) { setTray([]); setQuery(""); loadQuick(); }
+                    }}>
+                    Add {tray.length} to {p.meal}
+                  </button>
+                </div>
               )}
               {!typed && (
                 <div className="food__adds">
@@ -1943,7 +2006,7 @@ export default function Foods(p: Props) {
       </Sheet>
 
       <Sheet open={pasteSheet.open} onClose={pasteSheet.hide} title="Restaurant food">
-        <PasteDish date={p.date} meal={p.meal} onLogged={p.onLogged} />
+        <MenuPicker date={p.date} meal={p.meal} onLogged={p.onLogged} />
       </Sheet>
 
       {/* How much, over the list, wherever the panel does not fit beside it. */}

@@ -12,6 +12,7 @@
  */
 import { useCallback, useEffect, useState } from "react";
 import {
+  correctComponent,
   correctEntryAmount,
   correctEntryValue,
   getEntrySnapshot,
@@ -86,6 +87,9 @@ export default function CorrectEntry({
   const [nutrientId, setNutrientId] = useState<number | null>(null);
   const [kind, setKind] = useState<CorrectableKind>("measured");
   const [figure, setFigure] = useState("");
+  /** Which ingredient of the helping is being changed, and to how much. */
+  const [inPart, setInPart] = useState(0);
+  const [inGrams, setInGrams] = useState("");
 
   const load = useCallback(async () => {
     try {
@@ -119,6 +123,7 @@ export default function CorrectEntry({
       ? nounFor(Number(amount) || 0, snap.piece_noun ?? "")
       : measured ? "ml" : "g";
   const chosen = snap.parts[part];
+  const weighedParts = snap.parts.filter((x) => x.grams !== null);
   // Values are stored on the basis their part is measured in, and a person
   // typing a figure has to be told which. Getting this wrong by a factor of the
   // serving size is the easiest mistake available here.
@@ -185,6 +190,46 @@ export default function CorrectEntry({
           themselves are left exactly as they were recorded.
         </p>
       </div>
+
+      {/* One ingredient of this helping, where it is a dish: more or less of
+          it, or none, for the day something was swapped or left out. What
+          went in instead is logged as an entry of its own. */}
+      {weighedParts.length > 1 && (
+        <div className="correct__block">
+          <span className="correct__label">Change one ingredient, this once</span>
+          <div className="correct__row">
+            <select className="field" aria-label="Which ingredient" value={inPart}
+              onChange={(ev) => { setInPart(Number(ev.target.value)); setInGrams(""); }}>
+              {weighedParts.map((x) => (
+                <option key={x.ordinal} value={x.ordinal}>
+                  {displayName(x)}, {round(x.grams as number)} g
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="correct__row">
+            <input className="field num" inputMode="decimal" aria-label="Grams of it in this helping"
+              value={inGrams} onChange={(ev) => setInGrams(ev.target.value)} />
+            <span className="correct__unit">g</span>
+            <button type="button" className="btn" disabled={busy || inGrams.trim() === ""}
+              onClick={() => run(async () => {
+                const n = Number(inGrams);
+                if (!Number.isFinite(n) || n <= 0) throw new Error("that needs to be a positive number");
+                await correctComponent(entryId, inPart, n);
+                setInGrams("");
+              })}>
+              Correct
+            </button>
+            <button type="button" className="btn btn--quiet" disabled={busy}
+              onClick={() => run(async () => {
+                await correctComponent(entryId, inPart, null);
+                setInPart(0);
+              })}>
+              Leave out
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="correct__block">
         <span className="correct__label">Correct one figure</span>
