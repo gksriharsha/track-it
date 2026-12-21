@@ -3,7 +3,6 @@
  *
  *     node src/lib/menus.test.ts
  */
-import { DatabaseSync } from "node:sqlite";
 import { LIKE_IDS, estimated, likeOf } from "./menuLike.ts";
 import { MENUS, MENU_NUTRIENTS, orderOf } from "./menus.ts";
 
@@ -80,14 +79,24 @@ same("what a part is like",
   [likeOf("Burger King", "Sweet", "Chocolate Chip Cookies, 2"), likeOf("Einstein Bros", "Bagel", "Plain"),
     likeOf("Subway", "Salad", "Lettuce"), likeOf("Choolaah", "Snack or side", "Samosa")],
   [2707909, 2707684, 2709789, undefined]);
-{
-  const db = new DatabaseSync("src-tauri/resources/usda_core.db", { readOnly: true });
+/* Node's own modules, reached without its type declarations: the app's
+   type check (`tsc`, in `pnpm build`) has none, and must still pass. */
+const node = globalThis as unknown as { process: { env: Record<string, string | undefined> } };
+const { DatabaseSync } = await import("node:sqlite" as string);
+let db: { prepare(sql: string): { get(id: number): { amount?: unknown } | undefined } } | null = null;
+try {
+  db = new DatabaseSync("src-tauri/resources/usda_core.db", { readOnly: true });
+} catch {
+  // CI tests before it builds the reference database, as the Rust tests do.
+  console.log("menus: skipping the reference-food checks, usda_core.db not built");
+}
+if (db) {
   const kcal = db.prepare("select amount from food_nutrients where fdc_id = ? and nutrient_id = 1008");
   for (const id of LIKE_IDS) same(`reference food ${id} has calories`, ((kcal.get(id)?.amount as number) ?? 0) > 0, true);
   let all = 0, matched = 0;
   for (const m of MENUS) for (const d of m.dishes) for (const it of [...(d.base ? [d.base] : []), ...d.steps.flatMap((s) => s.items)]) {
     all++;
-    if (likeOf(m.place, d.name, it.name)) matched++; else if (process.env.UNMATCHED) console.log(`  no estimate: ${m.place}: ${d.name}: ${it.name}`);
+    if (likeOf(m.place, d.name, it.name)) matched++; else if (node.process.env.UNMATCHED) console.log(`  no estimate: ${m.place}: ${d.name}: ${it.name}`);
   }
   console.log(`menus: ${matched} of ${all} parts have an estimate`);
 }
