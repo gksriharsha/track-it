@@ -58,3 +58,8 @@ dist-ssr
 /src-tauri/gen/android/keystore.properties
 *.jks
 *.keystore
+
+# Chains' own logos, fetched for a local build only. They are the chains'
+# trademarks and are not the project's to publish; without them each place
+# shows its drawing.
+/src/assets/places/

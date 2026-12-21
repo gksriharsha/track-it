@@ -32,6 +32,12 @@ const PATHS = {
   del: "M9.2 5.5h10.3a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H9.2L3.5 12zM12.5 9.5l5 5M17.5 9.5l-5 5",
   /* A camera: what a figure read off a photo carries until it is confirmed. */
   camera: "M4 8.5h3l1.4-2h7.2L17 8.5h3a1 1 0 0 1 1 1v8.5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9.5a1 1 0 0 1 1-1zM15.2 13.5a3.2 3.2 0 1 1-6.4 0a3.2 3.2 0 1 1 6.4 0",
+  /* What is done to entries picked on the day, and at the foot of an entry's sheet. */
+  copy: "M10.5 8.5h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-7a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2zM15.5 8.5v-2a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2",
+  move: "M4 12h15M13.5 6.5 19 12l-5.5 5.5",
+  bin: "M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12",
+  pencil: "M5 19l1-4L16 5l3 3L9 18z",
+  close: "M6 6l12 12M18 6 6 18",
 } as const;
 
 export type GlyphName = keyof typeof PATHS;

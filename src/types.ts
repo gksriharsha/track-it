@@ -737,8 +737,17 @@ export interface Per100g {
  * the amount arrives already written out.
  */
 export interface FrequentFood {
-  /** Only these two. A cook, a recipe, a supplement and water are all excluded. */
-  source_kind: "food" | "custom";
+  /**
+   * A food or one of your own in every list. A sitting's list also offers a
+   * recipe, an open pot of one, and a supplement; water never.
+   */
+  source_kind: "food" | "custom" | "recipe" | "cook" | "supplement";
+  /** What a tap logs, for the three kinds only a sitting's list carries. */
+  recipe_id?: string | null;
+  cook_id?: string | null;
+  supplement_id?: string | null;
+  /** How many were last taken: a supplement is counted, and its `last_grams` is 0. */
+  last_units?: number | null;
   /** "food:16033" / "custom:<uuid>". Stable — use it as the React key. */
   key: string;
   /** Null for one of the user's own foods: it has no USDA identity. */
@@ -781,6 +790,12 @@ export interface FrequentFood {
   place?: string | null;
   /** True for a restaurant dish: counted by the portion, named with its place. */
   restaurant?: boolean;
+}
+
+/** What a copy wrote, and the names of what can no longer be logged. */
+export interface Copied {
+  ids: string[];
+  skipped: string[];
 }
 
 export interface Portion {

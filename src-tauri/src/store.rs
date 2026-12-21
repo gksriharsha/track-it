@@ -105,6 +105,10 @@ CREATE TABLE IF NOT EXISTS log_entries (
   -- count, so never beside a volume measured.
   pieces      REAL CHECK (pieces IS NULL OR (pieces > 0 AND grams IS NOT NULL AND ml IS NULL)),
   piece_noun  TEXT CHECK ((piece_noun IS NULL) = (pieces IS NULL)),
+  -- Where the entry stands in its sitting, once the user has arranged the
+  -- sitting by hand. NULL until then: an entry with none follows those with
+  -- one, in the order it was logged, so a food added later lands at the end.
+  position    INTEGER CHECK (position IS NULL OR position >= 0),
   CHECK ((source_kind = 'food')   = (fdc_id    IS NOT NULL)),
   CHECK ((source_kind = 'recipe') = (recipe_id IS NOT NULL)),
   CHECK ((source_kind = 'cook')   = (cook_id   IS NOT NULL)),
@@ -1485,7 +1489,7 @@ const LABEL_KINDS: [&str; 4] = ["measured", "label_zero", "below_loq", "trace"];
 
 /// The schema version this build expects. Bump it whenever `SCHEMA` changes
 /// shape, and add the corresponding arm to `migrate`.
-pub(crate) const SCHEMA_VERSION: i64 = 26;
+pub(crate) const SCHEMA_VERSION: i64 = 27;
 
 /// Change tracking for the household-shared tables.
 ///
@@ -3370,6 +3374,18 @@ fn migrate(conn: &mut Connection) -> Result<(), String> {
     // v25 -> v26: allergens and reaction days. No arm, for v17 -> v18's reason:
     // two new tables that reference nothing, so SCHEMA creating them is the
     // whole migration.
+
+    // v26 -> v27: a sitting's entries may be put in an order by hand. Plain
+    // ADD COLUMN, for v22 -> v23's reason: nullable, and NULL is what every
+    // existing entry means — "as it was logged". Last, so no rebuild above
+    // can drop it.
+    if !columns(conn, "log_entries")?.iter().any(|c| c == "position") {
+        conn.execute_batch(
+            "ALTER TABLE log_entries ADD COLUMN position INTEGER
+               CHECK (position IS NULL OR position >= 0);",
+        )
+        .map_err(|e| format!("migrating log_entries to v27: {e}"))?;
+    }
 
     // Not in SCHEMA, for the reason `idx_log_cuisine` is not: SCHEMA runs
     // before this function, so on a database still in an older shape the
@@ -5519,7 +5535,8 @@ pub fn day(conn: &Connection, logged_on: &str) -> Result<Vec<LogEntry>, String> 
              LEFT JOIN bottles b ON b.id = e.bottle_id
              LEFT JOIN custom_foods cf ON cf.id = e.custom_food_id
              WHERE e.logged_on = ?1 AND e.deleted_at IS NULL
-             ORDER BY e.created_at",
+             -- Arranged by hand first, in that order; then as logged.
+             ORDER BY e.position IS NULL, e.position, e.created_at, e.rowid",
         )
         .map_err(|e| e.to_string())?;
     let rows = stmt
@@ -6067,7 +6084,9 @@ pub const FREQUENT_WINDOW_DAYS: u32 = 90;
 /// caller must know how to spell.
 #[derive(Debug, Clone, Serialize)]
 pub struct FrequentFood {
-    /// "food" or "custom", the only two kinds this list carries.
+    /// "food" or "custom" in the whole list. A sitting's list also carries
+    /// "recipe", "cook" (a helping from the open pot of a recipe) and
+    /// "supplement": see [`frequent_foods_at`].
     pub source_kind: String,
     /// "food:16033" / "custom:<uuid>". One stable string, because the callers
     /// that have to name a row — a React key, and the widget's deep link —
@@ -6075,6 +6094,11 @@ pub struct FrequentFood {
     pub key: String,
     pub fdc_id: Option<i64>,
     pub custom_food_id: Option<String>,
+    /// The recipe a "recipe" row logs as written.
+    pub recipe_id: Option<String>,
+    /// The open pot a "cook" row takes its helping from.
+    pub cook_id: Option<String>,
+    pub supplement_id: Option<String>,
     /// For a custom food, its name AS IT STANDS NOW. The asymmetry with the
     /// log's own frozen description is deliberate: tapping this row logs the
     /// CURRENT food, so a pack shown under the name it was logged with and
@@ -6100,8 +6124,11 @@ pub struct FrequentFood {
     /// The net weight of the most recent entry, to open the amount step on as
     /// an editable default. Never null, and never to be read as `0`: the
     /// biconditionals on `log_entries` make a supplement the only kind that
-    /// may omit `grams`, and no supplement reaches this list.
+    /// may omit `grams`. For a supplement row this is 0 and means nothing:
+    /// its amount is `last_units`.
     pub last_grams: f64,
+    /// The dose last taken, for a supplement row. `None` for everything else.
+    pub last_units: Option<f64>,
     /// The volume of the most recent entry, where it was measured in ml — one
     /// of the user's own foods whose pack is per ml. A repeat logs this, not
     /// `last_grams`, so it comes back as the volume it was.
@@ -6353,25 +6380,143 @@ pub fn frequent_foods_at(
     limit: u32,
     meal: Option<&str>,
 ) -> Result<Vec<FrequentFood>, String> {
+    let ranked = sitting_tallies(conn, since, meal)?;
+    let mut out = Vec::with_capacity(ranked.len().min(limit as usize));
+    // A supplement is taken every day by construction, so in a ranking it
+    // would hold the top of a two-chip list for good. It does not compete: a
+    // sitting's foods fill the limit, and its supplements follow them, two at
+    // most.
+    let (pills, foods): (Vec<&Tally>, Vec<&Tally>) =
+        ranked.iter().partition(|t| t.source_kind == "supplement");
+    for t in foods {
+        if out.len() >= limit as usize {
+            break;
+        }
+        if let Some(row) = tally_row(conn, t, meal)? {
+            out.push(row);
+        }
+    }
+    for t in pills.into_iter().take(USUAL_SUPPLEMENTS) {
+        if let Some(row) = tally_row(conn, t, meal)? {
+            out.push(row);
+        }
+    }
+    Ok(out)
+}
+
+/// How many supplements follow a sitting's usual foods.
+pub const USUAL_SUPPLEMENTS: usize = 2;
+
+/// How many things a set had together may hold.
+const TOGETHER_MAX: usize = 6;
+
+/// What is usually had TOGETHER at a sitting: the sitting's most usual thing,
+/// and whatever was on the plate with it on at least two days and at least
+/// half the days it was had. Empty when nothing keeps it company that often.
+///
+/// Read off the log, like the list it is built from: nobody saves a meal.
+/// Supplements are left out, since one taken daily would be "with" everything.
+pub fn usual_together(
+    conn: &Connection,
+    since: &str,
+    meal: &str,
+) -> Result<Vec<FrequentFood>, String> {
+    let ranked: Vec<Tally> = sitting_tallies(conn, since, Some(meal))?
+        .into_iter()
+        .filter(|t| t.source_kind != "supplement")
+        .collect();
+    let Some(anchor) = ranked.first() else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for t in &ranked {
+        let shared = t.days.intersection(&anchor.days).count();
+        if shared >= 2 && shared * 2 >= anchor.days.len() && out.len() < TOGETHER_MAX {
+            if let Some(row) = tally_row(conn, t, Some(meal))? {
+                out.push(row);
+            }
+        }
+    }
+    Ok(if out.len() >= 2 { out } else { Vec::new() })
+}
+
+/// One thing had at a sitting, counted over the window.
+struct Tally {
+    source_kind: String,
+    fdc_id: Option<i64>,
+    custom_food_id: Option<String>,
+    /// The recipe of a "recipe" row, and of the pots behind a "cook" row.
+    recipe_id: Option<String>,
+    supplement_id: Option<String>,
+    dish: bool,
+    days: std::collections::HashSet<String>,
+    last_day: String,
+    last_created: String,
+    last_rowid: i64,
+}
+
+/// What the window holds, tallied by thing and ranked: see [`frequent_foods`]
+/// for the order and [`frequent_foods_at`] for what a sitting adds.
+///
+/// A sitting's list carries three kinds the whole list does not, because the
+/// user asked for them there. A recipe is logged as written. A pot is not a
+/// thing that can be had again once it is finished, so helpings from pots
+/// count towards the RECIPE they were cooked from, and the row is offered only
+/// while a pot of it is open (`tally_row`). A supplement is counted by the
+/// dose. The whole list, which the home-screen widget reads, stays food only.
+fn sitting_tallies(
+    conn: &Connection,
+    since: &str,
+    meal: Option<&str>,
+) -> Result<Vec<Tally>, String> {
     let sql = format!(
-        "SELECT e.source_kind, e.fdc_id, e.custom_food_id, e.logged_on, e.created_at, e.rowid
+        "SELECT e.source_kind, e.fdc_id, e.custom_food_id, e.logged_on, e.created_at, e.rowid,
+                e.recipe_id, e.supplement_id,
+                (SELECT c.recipe_id FROM cooks c WHERE c.id = e.cook_id)
            FROM log_entries e
           WHERE e.deleted_at IS NULL
-            AND e.source_kind IN ('food','custom')
+            AND (e.source_kind IN ('food','custom')
+                 OR (?2 IS NOT NULL AND e.source_kind IN ('recipe','cook','supplement')))
             AND e.logged_on >= ?1
             AND (?2 IS NULL OR e.meal = ?2)
             AND (e.custom_food_id IS NULL
                  OR EXISTS (SELECT 1 FROM custom_foods f
                              WHERE f.id = e.custom_food_id
                                AND f.deleted_at IS NULL
-                               AND {}))",
+                               AND {}))
+            AND (e.recipe_id IS NULL
+                 OR EXISTS (SELECT 1 FROM recipes r
+                             WHERE r.id = e.recipe_id AND r.deleted_at IS NULL))
+            AND (e.supplement_id IS NULL
+                 OR EXISTS (SELECT 1 FROM supplements s
+                             WHERE s.id = e.supplement_id AND s.deleted_at IS NULL))",
         offered_again("f"),
     );
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-    type Row = (String, Option<i64>, Option<String>, String, String, i64);
+    type Row = (
+        String,
+        Option<i64>,
+        Option<String>,
+        String,
+        String,
+        i64,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
     let rows: Vec<Row> = stmt
         .query_map(rusqlite::params![since, meal], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+            ))
         })
         .map_err(|e| e.to_string())?
         .collect::<Result<_, _>>()
@@ -6381,30 +6526,44 @@ pub fn frequent_foods_at(
     // several foods — one per paste — and its days count together: two
     // dinners with the same biryani is a habit even when each was a paste of
     // its own. Every other food is grouped by its id, exactly as before.
-    struct Tally {
-        source_kind: String,
-        fdc_id: Option<i64>,
-        custom_food_id: Option<String>,
-        dish: bool,
-        days: std::collections::HashSet<String>,
-        last_day: String,
-        last_created: String,
-        last_rowid: i64,
-    }
     let (dish_of, stands_for) = restaurant_dishes(conn)?;
     let mut tallies: HashMap<String, Tally> = HashMap::new();
-    for (source_kind, fdc_id, custom_food_id, day, created, rowid) in rows {
+    for (source_kind, fdc_id, custom_food_id, day, created, rowid, recipe_id, supplement_id, pot_recipe) in rows {
         let dish = custom_food_id.as_ref().and_then(|id| dish_of.get(id));
-        let (key, custom_food_id) = match (dish, &custom_food_id, fdc_id) {
-            (Some(k), _, _) => (format!("dish:{k}"), stands_for.get(k).cloned()),
-            (None, Some(id), _) => (format!("custom:{id}"), Some(id.clone())),
-            (None, None, Some(id)) => (format!("food:{id}"), None),
-            (None, None, None) => continue,
+        let mut recipe = None;
+        let (key, custom_food_id) = match source_kind.as_str() {
+            "recipe" => match recipe_id {
+                Some(id) => {
+                    recipe = Some(id.clone());
+                    (format!("recipe:{id}"), None)
+                }
+                None => continue,
+            },
+            // A pot made without a recipe is had once and gone.
+            "cook" => match pot_recipe {
+                Some(id) => {
+                    recipe = Some(id.clone());
+                    (format!("pot:{id}"), None)
+                }
+                None => continue,
+            },
+            "supplement" => match &supplement_id {
+                Some(id) => (format!("supplement:{id}"), None),
+                None => continue,
+            },
+            _ => match (dish, &custom_food_id, fdc_id) {
+                (Some(k), _, _) => (format!("dish:{k}"), stands_for.get(k).cloned()),
+                (None, Some(id), _) => (format!("custom:{id}"), Some(id.clone())),
+                (None, None, Some(id)) => (format!("food:{id}"), None),
+                (None, None, None) => continue,
+            },
         };
         let t = tallies.entry(key).or_insert_with(|| Tally {
             source_kind: source_kind.clone(),
             fdc_id,
             custom_food_id,
+            recipe_id: recipe,
+            supplement_id: supplement_id.clone(),
             dish: dish.is_some(),
             days: Default::default(),
             last_day: String::new(),
@@ -6432,17 +6591,117 @@ pub fn frequent_foods_at(
             .then_with(|| b.last_created.cmp(&a.last_created))
             .then_with(|| b.last_rowid.cmp(&a.last_rowid))
     });
+    Ok(ranked)
+}
 
-    let mut out = Vec::with_capacity(ranked.len().min(limit as usize));
-    for t in ranked.into_iter().take(limit as usize) {
-        // A dish is always one portion, and the paste that stands for it may
-        // not have been had at this sitting, so its helping is read unfiltered.
-        let at = if t.dish { None } else { meal };
-        if let Some(row) = frequent_row(conn, t.source_kind, t.fdc_id, t.custom_food_id, at)? {
-            out.push(row);
+/// The one-tap row a tally stands for, or `None` when there is nothing to tap:
+/// a pot row with no pot of its recipe open.
+fn tally_row(conn: &Connection, t: &Tally, meal: Option<&str>) -> Result<Option<FrequentFood>, String> {
+    let blank = |source_kind: &str, key: String, description: String, label: String| FrequentFood {
+        source_kind: source_kind.to_string(),
+        key,
+        fdc_id: None,
+        custom_food_id: None,
+        recipe_id: None,
+        cook_id: None,
+        supplement_id: None,
+        description,
+        name: None,
+        brand: None,
+        last_grams: 0.0,
+        last_units: None,
+        last_ml: None,
+        last_pieces: None,
+        last_amount_label: label,
+        place: None,
+        restaurant: false,
+    };
+    const LAST: &str = "ORDER BY e.logged_on DESC, e.created_at DESC, e.rowid DESC LIMIT 1";
+    match (t.source_kind.as_str(), &t.recipe_id, &t.supplement_id) {
+        ("recipe", Some(id), _) => {
+            let grams: f64 = conn
+                .query_row(
+                    &format!(
+                        "SELECT e.grams FROM log_entries e
+                          WHERE e.deleted_at IS NULL AND e.recipe_id = ?1
+                            AND (?2 IS NULL OR e.meal = ?2) {LAST}"
+                    ),
+                    rusqlite::params![id, meal],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            let name: String = conn
+                .query_row("SELECT name FROM recipes WHERE id = ?1", [id], |r| r.get(0))
+                .map_err(|e| e.to_string())?;
+            let mut row = blank("recipe", format!("recipe:{id}"), name, grams_label(grams));
+            row.recipe_id = Some(id.clone());
+            row.last_grams = grams;
+            Ok(Some(row))
+        }
+        ("cook", Some(id), _) => {
+            // The newest pot of it with food still in it. Without one there is
+            // nothing to take a helping from, and the row is not offered.
+            let pot = conn.query_row(
+                "SELECT id, name FROM cooks
+                  WHERE recipe_id = ?1 AND deleted_at IS NULL AND finished_at IS NULL
+                  ORDER BY cooked_at DESC LIMIT 1",
+                [id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            );
+            let (pot_id, name) = match pot {
+                Ok(p) => p,
+                Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(None),
+                Err(e) => return Err(e.to_string()),
+            };
+            let grams: f64 = conn
+                .query_row(
+                    &format!(
+                        "SELECT e.grams FROM log_entries e JOIN cooks c ON c.id = e.cook_id
+                          WHERE e.deleted_at IS NULL AND c.recipe_id = ?1
+                            AND (?2 IS NULL OR e.meal = ?2) {LAST}"
+                    ),
+                    rusqlite::params![id, meal],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            let mut row = blank("cook", format!("pot:{id}"), name, grams_label(grams));
+            row.cook_id = Some(pot_id);
+            row.last_grams = grams;
+            Ok(Some(row))
+        }
+        ("supplement", _, Some(id)) => {
+            let units: f64 = conn
+                .query_row(
+                    &format!(
+                        "SELECT e.units FROM log_entries e
+                          WHERE e.deleted_at IS NULL AND e.supplement_id = ?1
+                            AND (?2 IS NULL OR e.meal = ?2) {LAST}"
+                    ),
+                    rusqlite::params![id, meal],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            let (name, brand, noun): (String, Option<String>, String) = conn
+                .query_row(
+                    "SELECT name, brand, unit_noun FROM supplements WHERE id = ?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .map_err(|e| e.to_string())?;
+            let mut row = blank("supplement", format!("supplement:{id}"), name, pieces_label(units, &noun));
+            row.supplement_id = Some(id.clone());
+            row.brand = brand;
+            row.last_units = Some(units);
+            Ok(Some(row))
+        }
+        _ => {
+            // A dish is always one portion, and the paste that stands for it
+            // may not have been had at this sitting, so its helping is read
+            // unfiltered.
+            let at = if t.dish { None } else { meal };
+            frequent_row(conn, t.source_kind.clone(), t.fdc_id, t.custom_food_id.clone(), at)
         }
     }
-    Ok(out)
 }
 
 /// One row of a one-tap list: the food as it stands now, and the helping it
@@ -6534,10 +6793,14 @@ fn frequent_row(
         key,
         fdc_id,
         custom_food_id,
+        recipe_id: None,
+        cook_id: None,
+        supplement_id: None,
         description,
         name: None,
         brand,
         last_grams,
+        last_units: None,
         last_ml,
         last_pieces,
         last_amount_label: match (last_pieces, noun.as_deref(), last_ml) {
@@ -15305,5 +15568,221 @@ mod tests {
         let got = get_custom_food(&b, &id).unwrap();
         assert_eq!(got.name, "Fig bars, family pack", "the edit was taken");
         assert_eq!((got.serving_pieces, got.piece_noun.as_deref()), (Some(2.0), Some("fig")));
+    }
+    // -----------------------------------------------------------------------
+    // Rearranging the log, and a sitting's wider one-tap list
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn migrates_a_v26_database_and_only_then_keeps_an_order() {
+        let mut c = db();
+        c.execute_batch(
+            "ALTER TABLE log_entries DROP COLUMN position;
+             INSERT INTO log_entries (id, logged_on, meal, source_kind, fdc_id,
+                                      description, grams, created_at, updated_at)
+               VALUES ('a', '2026-10-01', 'lunch', 'food', 1, 'Rice', 150, 't1', 't1'),
+                      ('b', '2026-10-01', 'lunch', 'food', 2, 'Dal', 200, 't2', 't2');",
+        )
+        .unwrap();
+        c.pragma_update(None, "user_version", 26).unwrap();
+
+        migrate(&mut c).unwrap();
+        let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, SCHEMA_VERSION);
+        let ids = |c: &Connection| -> Vec<String> {
+            day(c, "2026-10-01").unwrap().into_iter().map(|e| e.id).collect()
+        };
+        assert_eq!(ids(&c), ["a", "b"], "an entry never arranged stays as it was logged");
+
+        crate::rearrange::arrange(&mut c, &["b".into(), "a".into()]).unwrap();
+        assert_eq!(ids(&c), ["b", "a"]);
+        // One logged afterwards has no place of its own and follows them.
+        logged_at(&c, 3, "2026-10-01", "lunch", 50.0);
+        assert_eq!(&ids(&c)[..2], ["b", "a"]);
+        assert_eq!(ids(&c).len(), 3);
+    }
+
+    #[test]
+    fn a_moved_entry_is_the_same_entry_somewhere_else() {
+        let mut c = db();
+        logged_at(&c, 1, "2026-10-01", "lunch", 150.0);
+        let id = day(&c, "2026-10-01").unwrap().remove(0).id;
+        let snap = Snapshot {
+            basis: SnapBasis::Logged,
+            frozen_at: "then".into(),
+            corrected_at: None,
+            recipe: None,
+            components: vec![SnapComponent {
+                description: "Rice".into(),
+                fdc_id: Some(1),
+                quantity: SnapQuantity::Grams(150.0),
+                has_data: true,
+                values: vec![(1008, NutrientValue::Measured { amount: 130.0 })],
+            }],
+        };
+        freeze_entry(&mut c, &id, &snap).unwrap();
+        crate::rearrange::arrange(&mut c, &[id.clone()]).unwrap();
+
+        crate::rearrange::relocate(&mut c, &[id.clone()], "2026-10-02", Some("dinner")).unwrap();
+        assert!(day(&c, "2026-10-01").unwrap().is_empty());
+        let moved = day(&c, "2026-10-02").unwrap();
+        assert_eq!((moved[0].id.as_str(), moved[0].meal.as_deref()), (id.as_str(), Some("dinner")));
+        assert_eq!(snapshot_of(&c, &id).unwrap(), Some(snap), "what it was worth did not move");
+        let position: Option<i64> = c
+            .query_row("SELECT position FROM log_entries WHERE id = ?1", [&id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(position, None, "it joins the end of the sitting it arrives in");
+
+        // Without a meal it keeps its own; and all or none.
+        crate::rearrange::relocate(&mut c, &[id.clone()], "2026-10-03", None).unwrap();
+        assert_eq!(day(&c, "2026-10-03").unwrap()[0].meal.as_deref(), Some("dinner"));
+        assert!(crate::rearrange::relocate(&mut c, &[id.clone(), "nope".into()], "2026-10-04", None).is_err());
+        assert_eq!(day(&c, "2026-10-03").unwrap().len(), 1, "a move that fails moves nothing");
+        assert!(crate::rearrange::relocate(&mut c, &[id], "not a day", None).is_err());
+    }
+
+    #[test]
+    fn one_ingredient_of_one_helping_is_changed_or_left_out_as_a_correction() {
+        let mut c = db();
+        logged_at(&c, 1, "2026-10-01", "lunch", 300.0);
+        let id = day(&c, "2026-10-01").unwrap().remove(0).id;
+        let part = |name: &str, g: f64| SnapComponent {
+            description: name.into(),
+            fdc_id: None,
+            quantity: SnapQuantity::Grams(g),
+            has_data: true,
+            values: vec![(1008, NutrientValue::Measured { amount: 100.0 })],
+        };
+        let snap = Snapshot {
+            basis: SnapBasis::Logged,
+            frozen_at: "then".into(),
+            corrected_at: None,
+            recipe: None,
+            components: vec![part("Dal", 80.0), part("Ghee", 10.0), part("Onion", 40.0)],
+        };
+        freeze_entry(&mut c, &id, &snap).unwrap();
+
+        crate::rearrange::correct_part(&mut c, &id, 2, Some(25.0)).unwrap();
+        crate::rearrange::correct_part(&mut c, &id, 1, None).unwrap();
+        let now = snapshot_of(&c, &id).unwrap().unwrap();
+        let parts: Vec<(&str, SnapQuantity)> =
+            now.components.iter().map(|p| (p.description.as_str(), p.quantity)).collect();
+        assert_eq!(parts, [("Dal", SnapQuantity::Grams(80.0)), ("Onion", SnapQuantity::Grams(25.0))]);
+        assert_eq!(now.basis, SnapBasis::Corrected);
+        assert_eq!(now.frozen_at, "then", "when it was first valued is kept");
+        assert!(now.corrected_at.is_some());
+        assert_eq!(now.components[0].values, snap.components[0].values);
+        assert_eq!(entry_by_id(&c, &id).unwrap().grams, Some(300.0), "the plate weighed what it weighed");
+
+        assert!(crate::rearrange::correct_part(&mut c, &id, 5, None).is_err());
+        assert!(crate::rearrange::correct_part(&mut c, &id, 0, Some(0.0)).is_err());
+        crate::rearrange::correct_part(&mut c, &id, 1, None).unwrap();
+        assert!(
+            crate::rearrange::correct_part(&mut c, &id, 0, None).is_err(),
+            "the last thing in an entry is the entry"
+        );
+    }
+
+    #[test]
+    fn a_sittings_list_also_offers_a_recipe_an_open_pot_and_its_supplements() {
+        let mut c = db();
+        let rid = save_recipe(
+            &mut c, "Rajma", 900.0, None, None,
+            &[ing("Kidney beans, dry", Some(16033), 300.0)], &[], &Tags::default(),
+        )
+        .unwrap();
+        let sid = save_supplement(&mut c, None, &multivit()).unwrap();
+        for on in ["2026-09-01", "2026-09-02", "2026-09-03"] {
+            add(&c, on, Some("dinner"), Source::Supplement(&sid), "Multivitamin",
+                Quantity::Units(2.0), None, &Tags::default()).unwrap();
+        }
+        for on in ["2026-09-01", "2026-09-02"] {
+            add(&c, on, Some("dinner"), Source::Recipe(&rid), "Rajma",
+                Quantity::Grams(250.0), None, &Tags::default()).unwrap();
+        }
+        logged_at(&c, 111, "2026-09-01", "dinner", 120.0);
+        logged_at(&c, 111, "2026-09-02", "dinner", 120.0);
+        logged_at(&c, 111, "2026-09-03", "dinner", 120.0);
+
+        let kinds = |rows: &[FrequentFood]| -> Vec<String> {
+            rows.iter().map(|r| r.source_kind.clone()).collect()
+        };
+        let dinner = frequent_foods_at(&c, SINCE, 1, Some("dinner")).unwrap();
+        assert_eq!(kinds(&dinner), ["food", "supplement"], "a supplement follows the foods, outside the limit");
+        assert_eq!(dinner[1].last_units, Some(2.0));
+        assert_eq!(dinner[1].last_amount_label, "2 tablets");
+
+        let dinner = frequent_foods_at(&c, SINCE, 6, Some("dinner")).unwrap();
+        assert_eq!(kinds(&dinner), ["food", "recipe", "supplement"]);
+        assert_eq!((dinner[1].recipe_id.as_deref(), dinner[1].last_grams), (Some(rid.as_str()), 250.0));
+        assert_eq!(
+            kinds(&frequent_foods(&c, SINCE, 6).unwrap()), ["food"],
+            "the whole list, which the widget reads, is food only"
+        );
+
+        // Helpings from pots of a recipe are a habit of that recipe, offered
+        // only while a pot of it has food in it.
+        let cook = |c: &mut Connection| {
+            save_cook(c, None, &CookInput {
+                recipe_id: Some(rid.clone()),
+                name: "Rajma".into(),
+                cooked_on: "2026-09-04".into(),
+                scale: 1.0,
+                gross_g: None,
+                vessel_ids: Vec::new(),
+                weighed_yield_g: Some(900.0),
+                expected_yield_g: 900.0,
+                notes: None,
+                defaults: Tags::default(),
+                ingredients: vec![CookIngredient {
+                    id: String::new(), position: 0, fdc_id: Some(16033), custom_food_id: None,
+                    description: "Kidney beans, dry".into(), planned_g: 300.0, raw_g: 300.0,
+                    substituted_for: None, to_taste: false, taste_factor: None,
+                }],
+            })
+            .unwrap()
+        };
+        let old = cook(&mut c);
+        for on in ["2026-09-04", "2026-09-05"] {
+            add(&c, on, Some("lunch"), Source::Cook(&old), "Rajma",
+                Quantity::Grams(300.0), None, &Tags::default()).unwrap();
+        }
+        let lunch = frequent_foods_at(&c, SINCE, 6, Some("lunch")).unwrap();
+        assert_eq!((kinds(&lunch), lunch[0].cook_id.as_deref()), (vec!["cook".to_string()], Some(old.as_str())));
+        finish_cook(&c, &old, true).unwrap();
+        assert!(frequent_foods_at(&c, SINCE, 6, Some("lunch")).unwrap().is_empty(), "no pot, no helping");
+        let new = cook(&mut c);
+        let lunch = frequent_foods_at(&c, SINCE, 6, Some("lunch")).unwrap();
+        assert_eq!(lunch[0].cook_id.as_deref(), Some(new.as_str()), "the next pot of it takes the row over");
+
+        delete_recipe(&c, &rid).unwrap();
+        assert_eq!(kinds(&frequent_foods_at(&c, SINCE, 6, Some("dinner")).unwrap()), ["food", "supplement"]);
+    }
+
+    #[test]
+    fn what_is_had_together_is_the_usual_thing_and_its_company() {
+        let c = db();
+        // Idli and sambar on three breakfasts, chutney on two of them, and a
+        // banana once with them and once alone.
+        for on in ["2026-09-01", "2026-09-02", "2026-09-03"] {
+            logged_at(&c, 1, on, "breakfast", 150.0);
+            logged_at(&c, 2, on, "breakfast", 200.0);
+        }
+        logged_at(&c, 3, "2026-09-01", "breakfast", 30.0);
+        logged_at(&c, 3, "2026-09-02", "breakfast", 30.0);
+        logged_at(&c, 4, "2026-09-03", "breakfast", 100.0);
+        logged_at(&c, 4, "2026-09-04", "breakfast", 100.0);
+
+        let mut set: Vec<Option<i64>> =
+            usual_together(&c, SINCE, "breakfast").unwrap().iter().map(|r| r.fdc_id).collect();
+        set.sort();
+        assert_eq!(set, [Some(1), Some(2), Some(3)], "the banana kept them company once");
+        assert!(usual_together(&c, SINCE, "dinner").unwrap().is_empty());
+
+        // One usual thing with nothing beside it is a chip, not a set.
+        let c = db();
+        logged_at(&c, 1, "2026-09-01", "lunch", 150.0);
+        logged_at(&c, 1, "2026-09-02", "lunch", 150.0);
+        assert!(usual_together(&c, SINCE, "lunch").unwrap().is_empty());
     }
 }

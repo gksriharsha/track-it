@@ -1008,7 +1008,7 @@ function Shell() {
     { id: "add-activity", label: "Add activity", hint: "a walk, a class, a gym session", group: "Do", run: () => open("foods", { pick: "activity" }) },
     // The Food screen's two ways of adding, by the names its buttons give them.
     { id: "new-own", label: "Packaged food", hint: "from the pack in front of you", group: "Do", run: () => open("custom-food", { from: "custom-foods" }) },
-    { id: "restaurant", label: "Restaurant food", hint: "an assistant's estimate, pasted in", group: "Do", run: openRestaurant },
+    { id: "restaurant", label: "Restaurant food", hint: "a chain's menu, or a pasted estimate", group: "Do", run: openRestaurant },
     { id: "prev", label: "Previous day", hint: humanDate(shiftIso(date, -1)), group: "Do", run: () => { setDate(shiftIso(date, -1)); toTab("today"); } },
     ...(canGoForward
       ? [{ id: "next", label: "Next day", hint: humanDate(shiftIso(date, 1)), group: "Do", run: () => { setDate(shiftIso(date, 1)); toTab("today"); } }]

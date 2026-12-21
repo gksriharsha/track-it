@@ -524,6 +524,48 @@ export const DAY_TABLE: Record<string, (a: Record<string, unknown>) => unknown> 
     l.removedAt = null;
     return undefined;
   },
+  // A copy is a new entry with the old one's parts; a move is the same entry
+  // elsewhere; an order is the log's own, so the ids given go last in it.
+  copy_entries: (a) => {
+    const ids = (a.ids as string[]).map((id) => {
+      const l = find(id);
+      addSeq += 1;
+      const e = { ...l.entry, id: `a-${addSeq}`, logged_on: String(a.loggedOn), meal: (a.meal as Meal | null) ?? l.entry.meal };
+      LOG.push(logged(e, l.parts.map((x) => ({ ...x })), l.recipe));
+      return e.id;
+    });
+    return { ids, skipped: [] };
+  },
+  move_entries: (a) => {
+    for (const id of a.ids as string[]) {
+      const e = find(id).entry;
+      e.logged_on = String(a.loggedOn);
+      if (e.meal !== null && a.meal != null) e.meal = a.meal as Meal;
+    }
+    return undefined;
+  },
+  reorder_entries: (a) => {
+    const moved = (a.ids as string[]).map(find);
+    for (const l of moved) LOG.splice(LOG.indexOf(l), 1);
+    LOG.push(...moved);
+    return undefined;
+  },
+  correct_component: (a) => {
+    const l = find(String(a.entryId));
+    const i = Number(a.ordinal);
+    const part = l.parts[i];
+    if (!part || l.parts.length < 2 || part.grams === null) throw new Error("that part is not in this entry");
+    if (a.grams == null) l.parts.splice(i, 1);
+    else {
+      const r = Number(a.grams) / part.grams;
+      if (!(r > 0)) throw new Error("that needs to be a positive number");
+      part.lower *= r;
+      part.upper = part.upper === null ? null : part.upper * r;
+      part.grams = Number(a.grams);
+    }
+    corrected(l);
+    return undefined;
+  },
   log_water: (a) => logBottle(a, null),
   log_whole_bottle: (a) => logBottle(a, 1),
   log_bottle_share: (a) => logBottle(a, Number(a.share)),

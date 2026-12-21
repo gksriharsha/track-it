@@ -15,6 +15,7 @@ mod family_tests;
 mod keystore;
 mod kitchen;
 mod nudge;
+mod rearrange;
 #[cfg(test)]
 mod percent_tests;
 #[cfg(test)]
@@ -1621,7 +1622,14 @@ fn resolve_frequent(
     want: u32,
 ) -> Vec<store::FrequentFood> {
     let mut out: Vec<store::FrequentFood> = Vec::with_capacity(want as usize);
+    // A sitting's supplements follow its foods and are not counted against
+    // `want`: see `store::frequent_foods_at`.
+    let mut foods = 0;
     for mut f in candidates {
+        let pill = f.source_kind == "supplement";
+        if !pill && foods >= want {
+            continue;
+        }
         if let Some(id) = f.fdc_id {
             if overridden.contains(&id) {
                 continue;
@@ -1633,11 +1641,33 @@ fn resolve_frequent(
             f.name = index.and_then(|ix| ix.entry_name(id, &f.description));
         }
         out.push(f);
-        if out.len() >= want as usize {
-            break;
+        if !pill {
+            foods += 1;
         }
     }
     out
+}
+
+/// What is usually had together at a sitting, as rows ready to log in one
+/// tap: see `store::usual_together`. Empty when there is no such set.
+#[tauri::command(async)]
+fn usual_together(
+    meal: String,
+    refdb: State<'_, db::Db>,
+    user: State<'_, store::Store>,
+) -> Result<Vec<store::FrequentFood>, String> {
+    check_meal_filter(Some(&meal))?;
+    let index = family_index(&refdb);
+    let refconn = refdb.0.lock().map_err(|e| e.to_string())?;
+    let conn = user.0.lock().map_err(|e| e.to_string())?;
+    let since = store::days_ago_iso(&conn, store::FREQUENT_WINDOW_DAYS)?;
+    let set = store::usual_together(&conn, &since, &meal)?;
+    let mut overridden = store::overridden_fdc_ids(&conn)?;
+    overridden.extend(db::replaced_ids(&refconn)?);
+    let want = set.len() as u32;
+    let set = resolve_frequent(&refconn, index.as_deref(), set, &overridden, want);
+    // A set that lost a food to the reference data is no longer the set.
+    Ok(if set.len() >= 2 { set } else { Vec::new() })
 }
 
 // ---------------------------------------------------------------------------
@@ -5755,6 +5785,11 @@ pub fn run() {
             get_food_detail,
             get_typical_recipe,
             add_log_entry,
+            rearrange::copy_entries,
+            rearrange::move_entries,
+            rearrange::reorder_entries,
+            rearrange::correct_component,
+            usual_together,
             delete_log_entry,
             restore_log_entry,
             logged_dates,

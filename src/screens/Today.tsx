@@ -1,20 +1,27 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { frequentFoods, getRange, shiftIso, todayIso } from "../api";
+import {
+  copyEntries, deleteLogEntry, frequentFoods, getDay, getRange, humanDate, moveEntries, reorderEntries,
+  restoreLogEntry, shiftIso, todayIso, usualTogether,
+} from "../api";
 import type { DayView, EntryBreakdown, FrequentFood, LogEntry, Meal } from "../types";
 import { MEALS } from "../types";
 import { dayFigure, energyShares, mealFigure, rowFigure } from "../lib/energy";
 import { leadOf, rowSub } from "../lib/entryText";
 import { displayName, oneTapName } from "../lib/foodForms";
 import { useHashSheet, useHashSheetValue } from "../lib/hashSheet";
+import { byPlace, shifted } from "../lib/rearrange";
 import ActivityCard from "../components/ActivityCard";
 import DayNote from "../components/DayNote";
+import { SelectBar, TargetSheet } from "../components/DaySelect";
 import DaySheet from "../components/DaySheet";
 import DayWater, { PlusGlyph } from "../components/DayWater";
 import EntrySheet from "../components/EntrySheet";
+import Flap from "../components/Flap";
 import Glyph from "../components/Glyph";
 import Info from "../components/Info";
 import { useQuickLog } from "../components/QuickLog";
 import { summarise } from "../components/Spread";
+import { useAnnounce } from "../components/UndoBar";
 import WeekStrip, { stripDays } from "../components/WeekStrip";
 
 interface Props {
@@ -60,15 +67,42 @@ interface Props {
  * - Logging again is one tap from the meal it belongs to: an empty sitting
  *   offers what is usually had at it.
  * - What each figure means and how it was arrived at is behind an (i).
+ * - A long press lifts an entry: dragged, it goes where it is let go, up or
+ *   down its sitting or into another one. Let go where it was (or right
+ *   clicked, with a mouse), it starts picking instead: entries are then
+ *   ticked, a sitting's by its "All", and the bar at the foot copies them to
+ *   other days, moves them, or removes them.
  *
  * Nothing unfolds in place, so the day never moves under your thumb.
  */
+/** The entries each day showed last, so one logged since can turn over into its meal. */
+const SEEN = new Map<string, Set<string>>();
+/** An entry is lifted: the page under the finger holds still. Read by a listener, so not state. */
+let LIFTED = false;
+/** Where a lifted entry would land: a sitting, and the entry it would stand before (null: last). */
+type Drag = { id: string; meal: Meal; before: string | null };
+
 export default function Today(p: Props) {
   const day = p.day;
   const entries = day?.entries ?? [];
 
+  // After the day is drawn, so an entry not in it last time is drawn fresh once.
+  const loading = p.loading;
+  useEffect(() => {
+    if (day && !loading) SEEN.set(p.date, new Set(day.entries.map((e) => e.id)));
+  }, [day, loading, p.date]);
+
   const entrySheet = useHashSheetValue("entry");
   const daySheet = useHashSheet("sheet", "nutrients");
+  const announce = useAnnounce();
+  /* Picking entries, and where they are being sent. Both in the hash, so Back
+     shuts the sheet and then ends the picking, in that order. */
+  const select = useHashSheet("sel", "1");
+  const target = useHashSheetValue("to");
+  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const [selError, setSelError] = useState<string | null>(null);
+  useEffect(() => { if (!select.open) { setPicked(new Set()); setSelError(null); } }, [select.open]);
 
   /* The days the strip is going to draw. `stripDays` is the single definition
      of its reach, decided here from the day being read. */
@@ -113,6 +147,152 @@ export default function Today(p: Props) {
     return () => { live = false; };
   }, []);
 
+  /* What is usually had together at each sitting, and the day before this
+     one: the two things an empty sitting offers in one tap beside its usual. */
+  const [together, setTogether] = useState<Partial<Record<Meal, FrequentFood[]>>>({});
+  useEffect(() => {
+    let live = true;
+    Promise.all(MEALS.map((m) => usualTogether(m).catch(() => [] as FrequentFood[])))
+      .then((lists) => { if (live) setTogether(Object.fromEntries(MEALS.map((m, i) => [m, lists[i]]))); });
+    return () => { live = false; };
+  }, []);
+  const [before, setBefore] = useState<DayView | null>(null);
+  useEffect(() => {
+    let live = true;
+    setBefore(null);
+    getDay(shiftIso(p.date, -1)).then((d) => { if (live) setBefore(d); }).catch(() => {});
+    return () => { live = false; };
+  }, [p.date]);
+
+  /* A touch that has lifted an entry must not also scroll the day. Not
+     `touch-action`, which would stop a scroll from ever starting on a tile. */
+  useEffect(() => {
+    const still = (ev: TouchEvent) => { if (LIFTED && ev.cancelable) ev.preventDefault(); };
+    document.addEventListener("touchmove", still, { passive: false });
+    return () => document.removeEventListener("touchmove", still);
+  }, []);
+
+  /* What Copy, Move and Remove act on: the entry whose sheet is open, when
+     the move was asked for there, and otherwise what is ticked, in day order. */
+  const food = entries.filter((e) => e.meal !== null);
+  const acting = entrySheet.value !== null
+    ? food.filter((e) => e.id === entrySheet.value)
+    : food.filter((e) => picked.has(e.id));
+  const toggle = (ids: string[]) => setPicked((was) => {
+    const next = new Set(was);
+    const all = ids.every((id) => next.has(id));
+    for (const id of ids) if (all) next.delete(id); else next.add(id);
+    return next;
+  });
+  const hold = (id: string) => {
+    if (select.open) return toggle([id]);
+    setPicked(new Set([id]));
+    select.show();
+  };
+
+  const [drag, setDrag] = useState<Drag | null>(null);
+  const dragNow = useRef(drag);
+  dragNow.current = drag;
+  /** The sitting under the finger, and the entry there whose middle it is above. */
+  const dragAt = (id: string, x: number, y: number) => {
+    const sec = document.elementsFromPoint(x, y).find((n) => !n.closest(".is-lifted"))?.closest<HTMLElement>("[data-meal]");
+    if (!sec) return;
+    const next = [...sec.querySelectorAll<HTMLElement>("[data-entry]")]
+      .filter((t) => t.dataset.entry !== id)
+      .find((t) => { const r = t.getBoundingClientRect(); return y < r.top + r.height / 2; });
+    const d: Drag = { id, meal: sec.dataset.meal as Meal, before: next?.dataset.entry ?? null };
+    setDrag((was) => (was && was.meal === d.meal && was.before === d.before ? was : d));
+  };
+  async function dragEnd(id: string, how: "hold" | "drop" | "cancel") {
+    const d = dragNow.current;
+    setDrag(null);
+    if (how === "hold") return hold(id);
+    const e = food.find((x) => x.id === id);
+    if (how === "cancel" || !d || !e || e.meal === null) return;
+    const from = e.meal;
+    const there = food.filter((x) => x.meal === d.meal && x.id !== id).map((x) => x.id);
+    const at = d.before === null ? there.length : there.indexOf(d.before);
+    const next = [...there.slice(0, at), id, ...there.slice(at)];
+    if (from === d.meal && next.join() === food.filter((x) => x.meal === from).map((x) => x.id).join()) return;
+    try {
+      if (from !== d.meal) await moveEntries([id], p.date, d.meal);
+      await reorderEntries(next);
+    } catch (err) {
+      setSelError(String(err));
+    }
+    onChanged();
+    if (from !== d.meal) {
+      announce({
+        message: `Moved ${displayName(e)} to ${d.meal}`,
+        undo: async () => { await moveEntries([id], p.date, from); onChanged(); },
+      });
+    }
+  }
+  /** Both sheets and the picking go: the day is what there is to look at next. */
+  const settle = () => { target.hide(); entrySheet.hide(); select.hide(); onChanged(); };
+  const many = (n: number) => `${n} ${n === 1 ? "entry" : "entries"}`;
+  const dayWord = (iso: string) => {
+    const h = humanDate(iso);
+    return h === "Today" || h === "Yesterday" ? h.toLowerCase() : h;
+  };
+
+  async function place(days: string[], meal: Meal | null) {
+    const from = acting;
+    const ids = from.map((e) => e.id);
+    const where = days.length === 1 ? dayWord(days[0]) : `${days.length} days`;
+    if (target.value === "copy") {
+      const made: string[] = [];
+      const skipped = new Set<string>();
+      for (const d of days) {
+        const r = await copyEntries(ids, d, meal);
+        made.push(...r.ids);
+        r.skipped.forEach((s) => skipped.add(s));
+      }
+      announce({
+        message: `Copied ${many(made.length)} to ${where}`
+          + (skipped.size > 0 ? `. No longer there to log: ${[...skipped].join(", ")}` : ""),
+        undo: async () => {
+          for (const id of made) await deleteLogEntry(id);
+          onChanged();
+        },
+      });
+    } else {
+      await moveEntries(ids, days[0], meal);
+      announce({
+        message: `Moved ${many(ids.length)} to ${where}${meal ? `, ${meal}` : ""}`,
+        // Back to the day and sitting each stood in, with the values it always had.
+        undo: async () => {
+          for (const g of byPlace(from)) await moveEntries(g.ids, g.logged_on, g.meal);
+          onChanged();
+        },
+      });
+    }
+    settle();
+  }
+
+  async function removePicked() {
+    const from = acting;
+    setBusy(true);
+    setSelError(null);
+    try {
+      for (const e of from) await deleteLogEntry(e.id);
+    } catch (err) {
+      setSelError(String(err));
+      onChanged();
+      return;
+    } finally {
+      setBusy(false);
+    }
+    announce({
+      message: `Removed ${many(from.length)}`,
+      undo: async () => {
+        for (const e of from) await restoreLogEntry(e.id);
+        onChanged();
+      },
+    });
+    settle();
+  }
+
   const breakdown = (e: LogEntry) => day?.breakdowns.find((b) => b.entry_id === e.id);
   // Water is the one thing on the day that belongs to no sitting — see the
   // `meal` column in store.rs, which enforces it. Keyed on the missing meal
@@ -146,11 +326,17 @@ export default function Today(p: Props) {
           (see styles.css, `.daybar` is hidden there). */}
       <div className="daybar">
         <div className="daybar__row">
+          {/* While entries are picked the title is how many, with the way out of it. */}
+          {select.open && (
+            <button className="daybar__close" onClick={select.hide} aria-label="Stop picking">
+              <Glyph name="close" size={22} />
+            </button>
+          )}
           <div className="daybar__title">
-            <h1>{title}</h1>
+            <h1 aria-live="polite">{select.open ? `${acting.length} picked` : title}</h1>
             <p className="daybar__date">{dateLine}</p>
           </div>
-          {p.canGoForward && (
+          {p.canGoForward && !select.open && (
             <button className="btn btn--quiet daybar__today" onClick={p.onToday}>Today</button>
           )}
         </div>
@@ -186,6 +372,16 @@ export default function Today(p: Props) {
             breakdown={breakdown}
             subtotal={day?.meals.find((x) => x.meal === m)?.energy ?? null}
             usual={usual[m] ?? []}
+            together={together[m] ?? []}
+            before={(before?.entries ?? []).filter((e) => e.meal === m)}
+            beforeBreakdown={(e) => before?.breakdowns.find((b) => b.entry_id === e.id)}
+            beforeLabel={isToday ? "yesterday" : "the day before"}
+            picked={select.open ? picked : null}
+            onPick={toggle}
+            onHold={hold}
+            drag={drag}
+            onDragAt={dragAt}
+            onDragEnd={dragEnd}
             onOpen={entrySheet.show}
             onAdd={p.onAddFood}
             onChanged={onChanged}
@@ -207,7 +403,16 @@ export default function Today(p: Props) {
         <DayNote date={p.date} />
       </div>
 
-      <EntrySheet day={day} id={entrySheet.value} onClose={entrySheet.hide} onChanged={onChanged} />
+      {select.open && target.value === null && (
+        <SelectBar count={acting.length} busy={busy}
+          onCopy={() => target.show("copy")} onMove={() => target.show("move")}
+          onRemove={removePicked} onDone={select.hide} />
+      )}
+      {selError && <p className="alert" role="alert">{selError}</p>}
+      <EntrySheet day={day} id={target.value === null ? entrySheet.value : null} onClose={entrySheet.hide}
+        onChanged={onChanged} onMove={() => target.show("move")} />
+      <TargetSheet mode={target.value === "copy" || target.value === "move" ? target.value : null}
+        count={acting.length} date={p.date} onClose={target.hide} onConfirm={place} />
       <DaySheet day={day} label={p.label} open={daySheet.open} onClose={daySheet.hide}
         onOpenProfile={p.onOpenProfile} />
     </div>
@@ -254,7 +459,7 @@ function DayFigure({ day, isToday, middle, onOpen }: {
     <div className="dayfig">
       <button className="dayfig__open" onClick={onOpen} aria-haspopup="dialog"
         aria-label={`Every nutrient for the day: ${kcal} kcal, ${parts.map((x) => `${x.name.toLowerCase()} ${x.grams} grams`).join(", ")}`}>
-        <span className="dayfig__kcal tnum">{kcal}<span className="dayfig__unit">kcal</span></span>
+        <span className="dayfig__kcal tnum"><Flap value={kcal} id="day" /><span className="dayfig__unit">kcal</span></span>
         {sub && <span className="dayfig__sub">{sub}</span>}
         {shares && (
           <span className="share" aria-hidden>
@@ -323,33 +528,124 @@ function MealGroup(p: {
    */
   subtotal: NonNullable<EntryBreakdown["energy"]> | null;
   usual: FrequentFood[];
+  /** What is usually had together here: one tap for the lot. Empty, or two and more. */
+  together: FrequentFood[];
+  /** What this sitting held the day before, each one's figures, and what that day is called. */
+  before: LogEntry[];
+  beforeBreakdown: (e: LogEntry) => EntryBreakdown | undefined;
+  beforeLabel: string;
+  /** An entry lifted off the day, and where it is over. */
+  drag: Drag | null;
+  onDragAt: (id: string, x: number, y: number) => void;
+  onDragEnd: (id: string, how: "hold" | "drop" | "cancel") => void;
+  /** What is ticked while entries are being picked; null when they are not. */
+  picked: ReadonlySet<string> | null;
+  onPick: (ids: string[]) => void;
+  onHold: (id: string) => void;
   onOpen: (id: string) => void;
   onAdd: (meal: Meal) => void;
   onChanged: () => void;
 }) {
   const q = useQuickLog(p.date, p.meal, p.onChanged);
+  const announce = useAnnounce();
+  const [error, setError] = useState<string | null>(null);
+  const ids = p.entries.map((e) => e.id);
+  /** One place up or down its sitting, from the keyboard. */
+  const step = (eid: string, by: -1 | 1) => {
+    const onto = ids[ids.indexOf(eid) + by];
+    if (onto !== undefined) reorderEntries(shifted(ids, eid, onto)).then(p.onChanged, (err) => setError(String(err)));
+  };
+  /** The day before, again, or one thing from it: new entries, with one way back. */
+  async function again(from: LogEntry[]) {
+    try {
+      const r = await copyEntries(from.map((e) => e.id), p.date);
+      p.onChanged();
+      announce({
+        message: `${r.ids.length === 1 && from.length === 1 ? displayName(from[0]) : r.ids.length} added to ${p.meal}`
+          + (r.skipped.length > 0 ? `. No longer there to log: ${r.skipped.join(", ")}` : ""),
+        undo: async () => {
+          for (const eid of r.ids) await deleteLogEntry(eid);
+          p.onChanged();
+        },
+      });
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+  /* What an empty sitting is drawn with, faintly: the day before's, or failing
+     that what is usually had together. Chosen by the user from rendered options. */
+  const ghost = p.entries.length > 0 ? null : p.before.length > 0 ? "before" : p.together.length > 1 ? "usual" : null;
+  // Over this sitting, from another one: the whole of it is where it lands.
+  const over = p.drag !== null && p.drag.meal === p.meal;
+  const last = ids.filter((x) => x !== p.drag?.id).pop();
   // Capitalised here rather than by CSS: the heading is sentence case, so
   // "breakfast" would print as the meal's id.
   const name = p.meal.charAt(0).toUpperCase() + p.meal.slice(1);
   const id = `meal-${p.meal}`;
   const fig = mealFigure(p.subtotal);
   return (
-    <section className="day-sec meal" aria-labelledby={id}>
+    <section className={over && !ids.includes(p.drag!.id) ? "day-sec meal is-drop" : "day-sec meal"}
+      aria-labelledby={id} data-meal={p.meal}>
       <div className="day-sec__head">
         <span className="meal__glyph"><Glyph name={p.meal} size={18} /></span>
         <h2 id={id}>{name}</h2>
-        <button className="day-add" onClick={() => p.onAdd(p.meal)} aria-label={`Add to ${p.meal}`}>
-          <PlusGlyph />
-        </button>
+        {p.picked !== null && ids.length > 0 ? (
+          <button className="link" onClick={() => p.onPick(ids)} aria-label={`Select all of ${p.meal}`}>All</button>
+        ) : (
+          <button className="day-add" onClick={() => p.onAdd(p.meal)} aria-label={`Add to ${p.meal}`}>
+            <PlusGlyph />
+          </button>
+        )}
         {/* A dash alone, not "— kcal": a unit beside no figure reads as a figure. */}
-        {fig !== null && <span className="day-sec__fig tnum">{fig === "—" ? fig : `${fig} kcal`}</span>}
+        {fig !== null && <span className="day-sec__fig tnum">{fig === "—" ? fig : <><Flap value={fig} id={id} /> kcal</>}</span>}
+        {ghost !== null && (
+          <button className="link meal__again" disabled={q.pending !== null}
+            onClick={() => (ghost === "before" ? again(p.before) : q.logMany(p.together))}
+            aria-label={ghost === "before" ? `Log the same as ${p.beforeLabel} to ${p.meal}` : `Log what is usually had together to ${p.meal}`}>
+            {ghost === "before" ? "Same again" : "The usual"}
+          </button>
+        )}
       </div>
 
       {p.entries.length > 0 ? (
         <div className="tiles">
-          {p.entries.map((e) => <EntryTile key={e.id} e={e} b={p.breakdown(e)} onOpen={p.onOpen} />)}
+          {p.entries.map((e) => (
+            <EntryTile key={e.id} e={e} b={p.breakdown(e)} onOpen={p.onOpen} onHold={p.onHold}
+              picked={p.picked === null ? null : p.picked.has(e.id)} onPick={() => p.onPick([e.id])}
+              onDragAt={p.onDragAt} onDragEnd={p.onDragEnd} onStep={(by) => step(e.id, by)}
+              drop={!over || p.drag!.id === e.id ? undefined
+                : p.drag!.before === e.id ? "before" : p.drag!.before === null && e.id === last ? "after" : undefined}
+              fresh={SEEN.has(p.date) && !SEEN.get(p.date)!.has(e.id)} />
+          ))}
         </div>
-      ) : p.usual.length > 0 ? (
+      ) : ghost === "before" ? (
+        <div className="tiles tiles--ghost">
+          {p.before.map((e) => (
+            <button key={e.id} className="tile entry" onClick={() => again([e])}
+              aria-label={`Log ${displayName(e)} to ${p.meal}, as ${p.beforeLabel}`}>
+              <Lead e={e} />
+              <span className="row__main">
+                <span className="row__title">{displayName(e)}</span>
+                <span className="row__sub entry__sub">{rowSub(e, p.beforeBreakdown(e))}</span>
+              </span>
+              <span className="entry__fig tnum">{rowFigure(p.beforeBreakdown(e)?.energy ?? null)}</span>
+            </button>
+          ))}
+        </div>
+      ) : ghost === "usual" ? (
+        <div className="tiles tiles--ghost">
+          {p.together.map((f) => (
+            <button key={f.key} className="tile entry" onClick={() => q.log(f)} disabled={q.pending !== null}
+              aria-label={`Log ${oneTapName(f)}, ${f.last_amount_label}, to ${p.meal}`}>
+              <span className="lead lead--bought" aria-hidden><PlusGlyph /></span>
+              <span className="row__main">
+                <span className="row__title">{oneTapName(f)}</span>
+                <span className="row__sub entry__sub">{f.last_amount_label}</span>
+              </span>
+            </button>
+          ))}
+        </div>
+      ) : p.usual.length > 0 && (
         <div className="usual">
           <span className="usual__label">Usually</span>
           {/* Their own box, so a chip that wraps lines up under the first
@@ -371,9 +667,9 @@ function MealGroup(p: {
             ))}
           </div>
         </div>
-      ) : null}
+      )}
 
-      {q.error && <p className="alert" role="alert">{q.error}</p>}
+      {(q.error ?? error) && <p className="alert" role="alert">{q.error ?? error}</p>}
     </section>
   );
 }
@@ -388,14 +684,105 @@ function MealGroup(p: {
  * run of them rounder at its ends, so a meal reads as one group without a
  * line drawn between every pair of foods.
  */
-function EntryTile({ e, b, onOpen }: {
+function EntryTile({ e, b, onOpen, onHold, picked, onPick, onDragAt, onDragEnd, onStep, drop, fresh }: {
+  fresh: boolean;
   e: LogEntry;
   b: EntryBreakdown | undefined;
   onOpen: (id: string) => void;
+  /** A right click: start picking with this one. */
+  onHold: (id: string) => void;
+  /** Whether it is ticked, while entries are being picked; null when they are not. */
+  picked: boolean | null;
+  onPick: () => void;
+  /** Lifted by a long press: where the finger is, and how it was let go. */
+  onDragAt: (id: string, x: number, y: number) => void;
+  onDragEnd: (id: string, how: "hold" | "drop" | "cancel") => void;
+  /** One place up or down, from the keyboard. */
+  onStep: (by: -1 | 1) => void;
+  /** A lifted entry would land before or after this one. */
+  drop: "before" | "after" | undefined;
 }) {
+  const lift = useRef<{
+    x: number; y: number; timer: number; up: boolean; moved: boolean;
+    /** Where the page stood when it lifted, where the finger is now, and the frame that scrolls under it. */
+    top: number; at: [number, number]; frame: number;
+  } | null>(null);
+  /* The click that ends a lift is the lift's, not a press on the tile. */
+  const lifted = useRef(false);
+  const end = (el: HTMLElement, cancelled: boolean) => {
+    const l = lift.current;
+    if (!l) return;
+    lift.current = null;
+    window.clearTimeout(l.timer);
+    cancelAnimationFrame(l.frame);
+    if (!l.up) return;
+    LIFTED = false;
+    el.classList.remove("is-lifted");
+    el.style.transform = "";
+    lifted.current = true;
+    window.setTimeout(() => { lifted.current = false; }, 300);
+    onDragEnd(e.id, cancelled ? "cancel" : l.moved ? "drop" : "hold");
+  };
   return (
-    <button className="tile entry" onClick={() => onOpen(e.id)} aria-haspopup="dialog">
-      <Lead e={e} />
+    <button
+      className={`tile entry${fresh ? " is-fresh" : ""}${picked ? " is-picked" : ""}`}
+      data-entry={e.id} data-drop={drop}
+      aria-haspopup={picked === null ? "dialog" : undefined} aria-pressed={picked ?? undefined}
+      aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+      onClick={() => { if (lifted.current) return; if (picked === null) onOpen(e.id); else onPick(); }}
+      onContextMenu={(ev) => { ev.preventDefault(); if (!lift.current && !lifted.current) onHold(e.id); }}
+      onPointerDown={(ev) => {
+        if (ev.button !== 0) return;
+        const el = ev.currentTarget;
+        const id = ev.pointerId;
+        const l = {
+          x: ev.clientX, y: ev.clientY, up: false, moved: false,
+          top: 0, at: [ev.clientX, ev.clientY] as [number, number], frame: 0,
+          timer: window.setTimeout(() => {
+            l.up = true;
+            l.top = window.scrollY;
+            LIFTED = true;
+            try { el.setPointerCapture(id); } catch { /* the finger has already gone */ }
+            el.classList.add("is-lifted");
+            /* Held near the top or the foot, the day scrolls under the entry,
+               faster the nearer the edge, so it can reach a sitting off screen. */
+            const follow = () => {
+              const [x, y] = l.at;
+              // Deeper at the foot, where the app's bar already takes a strip of the screen.
+              const edge = 96;
+              const foot = window.innerHeight - 170;
+              const by = !l.moved ? 0 : y < edge ? y - edge : y > foot ? y - foot : 0;
+              if (by !== 0) window.scrollBy(0, by / 6);
+              if (l.moved) {
+                el.style.transform = `translateY(${y - l.y + window.scrollY - l.top}px)`;
+                if (by !== 0) onDragAt(e.id, x, y);
+              }
+              l.frame = requestAnimationFrame(follow);
+            };
+            l.frame = requestAnimationFrame(follow);
+          }, 400),
+        };
+        lift.current = l;
+      }}
+      onPointerMove={(ev) => {
+        const l = lift.current;
+        if (!l) return;
+        const far = Math.hypot(ev.clientX - l.x, ev.clientY - l.y) > 8;
+        // Moved before it lifted: a scroll, or a mouse on its way somewhere else.
+        if (!l.up) { if (far) { window.clearTimeout(l.timer); lift.current = null; } return; }
+        if (far) l.moved = true;
+        if (!l.moved) return;
+        l.at = [ev.clientX, ev.clientY];
+        onDragAt(e.id, ev.clientX, ev.clientY);
+      }}
+      onPointerUp={(ev) => end(ev.currentTarget, false)}
+      onPointerCancel={(ev) => end(ev.currentTarget, true)}
+      onKeyDown={(ev) => {
+        if (!ev.altKey || (ev.key !== "ArrowUp" && ev.key !== "ArrowDown")) return;
+        ev.preventDefault();
+        onStep(ev.key === "ArrowUp" ? -1 : 1);
+      }}>
+      {picked ? <span className="lead lead--picked" aria-hidden>✓</span> : <Lead e={e} />}
       <span className="row__main">
         <span className="row__title">{displayName(e)}</span>
         <span className="row__sub entry__sub">{rowSub(e, b)}</span>
