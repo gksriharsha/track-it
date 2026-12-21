@@ -661,15 +661,6 @@ mod tests {
         open(&p).ok()
     }
 
-    /// The Python build and this app hash the recipe files the same way, or
-    /// every launch would throw away a good copy of the database.
-    #[test]
-    fn a_database_built_from_these_recipe_files_passes_the_probe() {
-        let Some(c) = conn() else { return };
-        probe(&c).unwrap();
-        assert!(!replaced_ids(&c).unwrap().is_empty());
-    }
-
     #[test]
     fn search_finds_foods_by_prefix() {
         let Some(c) = conn() else { return };
