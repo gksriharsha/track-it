@@ -3,10 +3,12 @@ import { getGoals } from "../api";
 import { ACTIVITY_CHANGED, byLift, listSessions, sessionSub, sessionTitle, setText } from "../lib/activity";
 import type { Load, Session, SessionSet } from "../lib/activity";
 import { MINUTES_PER_SET, dayEnergy, energyUsed, kcalText } from "../lib/activityEnergy";
+import { useHashSheet } from "../lib/hashSheet";
 import { PlusGlyph } from "./DayWater";
 import Glyph from "./Glyph";
 import Info from "./Info";
 import LiftFigure from "./LiftFigure";
+import Sheet from "./Sheet";
 
 /**
  * What was done on the day, under what was eaten (D26).
@@ -72,47 +74,39 @@ export default function ActivityCard(p: {
     return () => { live = false; };
   }, []);
 
+  const sheet = useHashSheet("sheet", "activity");
   const kg = weight ?? null;
   const day = sessions !== null ? dayEnergy(sessions, kg) : null;
 
+  const minutes = (sessions ?? []).reduce((n, s) => n + (s.minutes ?? 0), 0);
+  const count = sessions?.length ?? 0;
+  const said = minutes > 0 ? `${minutes} minutes` : count === 0 ? "none logged yet" : `${count} ${count === 1 ? "session" : "sessions"}`;
+
   return (
-    <section className="day-sec activity-card" aria-labelledby="day-activity">
-      <div className="day-sec__head">
-        <span className="meal__glyph"><Glyph name="walk" size={18} /></span>
-        <h2 id="day-activity">Activity</h2>
-        {/* The same + every group on Today has beside its name, in plum
-            because the section is an activity area (see styles.css). */}
+    /* The tile beside the plate: what the day's activity came to, and a +.
+       The sessions themselves are one tap in, where water's entries are. */
+    <section className="activity-card btile btile--act" aria-label="Activity">
+      <div className="water__row">
+        <button className="btile__open" onClick={count > 0 ? sheet.show : p.onAdd}
+          aria-haspopup={count > 0 ? "dialog" : undefined} aria-label={`Activity, ${said}`}>
+          <span className="btile__name">Activity</span>
+          <span className="btile__fig fig tnum">
+            {minutes > 0 ? minutes : count}
+            <span className="btile__u"> {minutes > 0 ? "min" : count === 1 ? "session" : "sessions"}</span>
+          </span>
+          <span className="btile__art"><Glyph name="walk" size={34} /></span>
+        </button>
         {p.canAdd && (
-          <button className="day-add" onClick={p.onAdd} aria-label="Add activity">
+          <button className="day-add btile__add" onClick={p.onAdd} aria-label="Add activity">
             <PlusGlyph />
           </button>
         )}
-        {sessions !== null && sessions.length > 0 && (
-          <Info title="How activity's energy is worked out">
-            <p>
-              A rough figure for the energy an activity used above what resting uses, worked out
-              from your weight and published averages for activities like these. For any one
-              person it is out by about a third either way, which is why it reads “about” and is
-              rounded to the nearest 10 kcal.
-            </p>
-            <p>
-              It is not taken off what you ate. The estimate of what you need already allows for
-              your usual exercise, through the activity level in About you.
-            </p>
-            {day?.fromSets && (
-              <p>A strength session with no time is counted at {MINUTES_PER_SET} minutes a set.</p>
-            )}
-          </Info>
-        )}
-        {/* The day's rough figure, where a meal's total sits — only for more
-            than one session: with one, it IS the session's, already on its
-            tile. */}
-        {day !== null && sessions !== null && sessions.length > 1 && (
-          <span className="day-sec__fig tnum">{kcalText(day.kcal)}</span>
-        )}
       </div>
-      {sessions !== null && sessions.length > 0 && (
-        <>
+
+      <Sheet open={sheet.open && count > 0} onClose={sheet.hide} className="activity-card"
+        title={day !== null && count > 1 ? `Activity, ${kcalText(day.kcal)}` : "Activity"}>
+        {sessions !== null && (
+        <div className="act-sheet">
           <div className="tiles">
             {sessions.map((s) => {
               const used = energyUsed(s, kg);
@@ -154,8 +148,24 @@ export default function ActivityCard(p: {
           {day === null && weight === null && (
             <p className="day-sec__note">Add your weight in About you to see roughly what this used.</p>
           )}
-        </>
-      )}
+          <Info title="How activity's energy is worked out">
+            <p>
+              A rough figure for the energy an activity used above what resting uses, worked out
+              from your weight and published averages for activities like these. For any one
+              person it is out by about a third either way, which is why it reads “about” and is
+              rounded to the nearest 10 kcal.
+            </p>
+            <p>
+              It is not taken off what you ate. The estimate of what you need already allows for
+              your usual exercise, through the activity level in About you.
+            </p>
+            {day?.fromSets && (
+              <p>A strength session with no time is counted at {MINUTES_PER_SET} minutes a set.</p>
+            )}
+          </Info>
+        </div>
+        )}
+      </Sheet>
     </section>
   );
 }

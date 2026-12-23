@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { deleteRecipe, listRecipes } from "../api";
 import RecipeBuilder from "./RecipeBuilder";
-import { useHashSheet } from "../lib/hashSheet";
+import { useHashSheet, useHashSheetValue } from "../lib/hashSheet";
 import { plural } from "../lib/nutrient";
 import type { Recipe } from "../types";
+import { AddRow, BoardRow, RowSheet, useFresh } from "../components/Board";
 import ScreenHead from "../components/ScreenHead";
 
 /**
@@ -62,6 +63,10 @@ export default function Recipes(p: Props) {
   }
 
   const list = recipes;
+  /** The recipe whose row was tapped, in the hash so Back closes its sheet. */
+  const row = useHashSheetValue("row");
+  const picked = list.find((r) => r.id === row.value) ?? null;
+  const fresh = useFresh(list.map((r) => r.id));
 
   if (builder.open) {
     return (
@@ -77,26 +82,13 @@ export default function Recipes(p: Props) {
 
   return (
     <div className="screen">
-      <ScreenHead
-        title="Recipes"
-        onBack={p.onBack}
-        action={
-          list.length > 0 ? (
-            <button className="btn" onClick={builder.show}>New recipe</button>
-          ) : null
-        }
-      />
+      <ScreenHead title="Recipes" onBack={p.onBack} />
 
       {error && <p className="alert" role="alert">{error}</p>}
 
       {loading ? (
-        <div className="rgrid">
-          {[0, 1, 2].map((i) => (
-            <div className="card" key={i}>
-              <div className="skel skel--row" style={{ width: "60%", height: 22 }} />
-              <div className="skel skel--row" style={{ width: "40%" }} />
-            </div>
-          ))}
+        <div className="tiles">
+          {[0, 1, 2].map((i) => <div className="tile" key={i}><div className="skel skel--row" style={{ width: `${70 - i * 12}%` }} /></div>)}
         </div>
       ) : list.length === 0 ? (
         <div className="empty">
@@ -105,55 +97,48 @@ export default function Recipes(p: Props) {
           <button className="btn" onClick={builder.show}>Build your first recipe</button>
         </div>
       ) : (
-        // The count the title used to carry as a subtitle, heading the grid
-        // it counts instead.
-        <section aria-label="Saved recipes">
-          <h2 className="group__name" style={{ marginBottom: "var(--s2)" }}>{list.length} saved</h2>
-          <div className="rgrid">
-            {list.map((r) => {
-              const missing = r.ingredients.filter((i) => i.fdc_id === null);
-              const optional = r.ingredients.filter((i) => i.optional).length;
-              return (
-                <div className="card rcard" key={r.id}>
-                  <div className="rcard__name">{r.name}</div>
-                  {/* The written batch, not a promise about the next one. The
-                      servings count is shown only where the user gave one, and
-                      reads as their note rather than as a property of the dish —
-                      never write `?? 4` here to make the sentence tidier. */}
-                  <div className="rcard__meta tnum">
-                    comes out at {Math.round(r.yield_g).toLocaleString()} g ·{" "}
-                    {plural(r.ingredients.length, "ingredient")}
-                    {optional > 0 && `, ${optional} optional`}
-                    {r.servings !== null && ` · usually feeds ${r.servings}`}
-                  </div>
-                  <div className="rcard__ing">
-                    {r.ingredients.slice(0, 4).map((i) => i.description).join(", ")}
-                    {r.ingredients.length > 4 && ` +${r.ingredients.length - 4} more`}
-                  </div>
-                  {missing.length > 0 && (
-                    <div className="card__foot">
-                      {plural(missing.length, "ingredient")}{" "}
-                      {missing.length > 1 ? "have" : "has"} no composition data, so anything they
-                      contribute counts as unmeasured.
-                    </div>
-                  )}
-                  <div style={{ marginTop: "var(--s3)", display: "flex", gap: "var(--s2)" }}>
-                    {/* The primary action on a recipe is to cook it. Logging
-                        straight off the written batch is still there in Add
-                        food, for a day you followed it exactly. */}
-                    <button className="btn" onClick={() => p.onCook(r.id)}>
-                      Cook this
-                    </button>
-                    <button className="btn btn--danger" onClick={() => remove(r.id, r.name)}>
-                      Delete
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </section>
+        <div className="tiles" aria-label="Saved recipes">
+          {list.map((r) => (
+            <BoardRow key={r.id} glyph="pot" tone="cook" fresh={fresh.has(r.id)}
+              title={r.name}
+              sub={r.ingredients.slice(0, 3).map((i) => i.description).join(", ")
+                + (r.ingredients.length > 3 ? ` +${r.ingredients.length - 3}` : "")}
+              // The written batch, not a promise about the next one.
+              figure={Math.round(r.yield_g).toLocaleString()} unit="g"
+              onClick={() => row.show(r.id)} />
+          ))}
+          <AddRow label="New recipe" onClick={builder.show} />
+        </div>
       )}
+
+      <RowSheet open={picked !== null} onClose={row.hide} title={picked?.name ?? ""}
+        actions={picked ? [
+          // The primary action on a recipe is to cook it. Logging straight off
+          // the written batch is still there in Add food.
+          { label: "Cook this", glyph: "pot", onClick: () => p.onCook(picked.id) },
+          { label: "Delete", glyph: "bin", danger: true, onClick: () => { row.hide(); remove(picked.id, picked.name); } },
+        ] : []}>
+        {picked && (
+          <div className="info__body" style={{ marginBottom: "var(--s4)" }}>
+            {/* The servings count is shown only where the user gave one, and
+                reads as their note rather than a property of the dish: never
+                write `?? 4` here to make the sentence tidier. */}
+            <p className="tnum">
+              Comes out at {Math.round(picked.yield_g).toLocaleString()} g,{" "}
+              {plural(picked.ingredients.length, "ingredient")}
+              {picked.ingredients.some((i) => i.optional) && `, ${picked.ingredients.filter((i) => i.optional).length} optional`}
+              {picked.servings !== null && `, usually feeds ${picked.servings}`}.
+            </p>
+            <p>{picked.ingredients.map((i) => i.description).join(", ")}</p>
+            {picked.ingredients.some((i) => i.fdc_id === null) && (
+              <p>
+                {plural(picked.ingredients.filter((i) => i.fdc_id === null).length, "ingredient")} without
+                composition data, so what they add counts as unmeasured.
+              </p>
+            )}
+          </div>
+        )}
+      </RowSheet>
     </div>
   );
 }

@@ -1,9 +1,20 @@
-import Glyph from "../components/Glyph";
+import { useEffect, useState } from "react";
+import { ANY_FOOD, listBottles, listCustomFoods, listMeasures, listRecipes, listSupplements, listVessels } from "../api";
+import { BoardRow } from "../components/Board";
+import Sheet from "../components/Sheet";
+import Flap from "../components/Flap";
+import Info from "../components/Info";
+import Jars, { potMeasure } from "../components/Jars";
+import { Rows, Thing } from "../components/KitchenArt";
+import ThinPot from "../components/ThinPot";
 import ScreenHead from "../components/ScreenHead";
 import Unpack from "../components/Unpack";
-import { useHashSheet } from "../lib/hashSheet";
+import { useHashSheet, useHashSheetValue } from "../lib/hashSheet";
+import { faded, guess, nameOf, shelvesOf, usedLine } from "../lib/kitchen";
 import { shortDate } from "../lib/pantry";
-import { useKitchen } from "../lib/useKitchen";
+import { pluralNoun } from "../lib/pieces";
+import { keyOf, useKitchen } from "../lib/useKitchen";
+import type { Measure } from "../types";
 
 interface Props {
   onBack?: () => void;
@@ -11,100 +22,126 @@ interface Props {
   onOpenFridge: () => void;
   onOpenJars: () => void;
   onOpenPot: (cookId: string) => void;
+  /** Add, opened on a pot, to serve from it. */
+  onServePot: (cookId: string) => void;
+  onOpenRecipes: () => void;
+  onOpenCustomFoods: () => void;
+  onOpenSupplements: () => void;
+  onOpenVessels: () => void;
+  onOpenBottles: () => void;
 }
+
+/** A count that turns over when it changes, or a dash while it is being read. */
+const count = (n: number | undefined, id: string) =>
+  n === undefined ? "…" : <Flap value={String(n)} id={`kit-${id}`} />;
 
 const things = (n: number) => (n === 1 ? "1 thing" : `${n} things`);
 
 /**
- * The kitchen: the cupboard and the fridge drawn side by side, each opening on
- * what is in it, and the pots underneath, since a pot is what a meal is most
- * often taken from. Everything here fills itself from cooking and logging.
+ * The kitchen: the fridge with its pots as jars on a shelf, the pantry's
+ * first shelf under it, each opening on everything in it. A pot's sheet
+ * serves from it, loosens it with water, or adjusts it. Everything here fills
+ * itself from cooking and logging.
+ *
+ * Under those, everything else you own: this is a tab now, and what used to
+ * sit behind "More" as a separate Library is the list at its foot.
  */
 export default function Kitchen(p: Props) {
   const k = useKitchen();
   const { counts, pots } = k;
   const put = useHashSheet("put", "away");
+  /** The pot whose sheet is open. In the hash, so Back closes it. */
+  const pot = useHashSheetValue("pot");
+  const [measures, setMeasures] = useState<Measure[]>([]);
+  useEffect(() => { listMeasures().then(setMeasures).catch(() => undefined); }, []);
+  const open = pots?.find((c) => c.id === pot.value) ?? null;
+  const measure = open ? potMeasure(open, measures) : null;
+  /* The pantry's first two rows: what was used last, and the door to the rest. */
+  const pantry = shelvesOf(k.foods ?? [], "pantry", k.today).flatMap((x) => x.items).slice(0, 9);
+  const [own, setOwn] = useState<Record<string, number>>({});
+  const [ownError, setOwnError] = useState<string | null>(null);
+  useEffect(() => {
+    Promise.all([listRecipes(), listCustomFoods(), listSupplements(), listVessels(), listBottles()])
+      .then(([recipes, foods, sups, vessels, bottles]) => setOwn({
+        recipes: recipes.length, foods: foods.length, sups: sups.length,
+        vessels: vessels.length, bottles: bottles.length,
+      }))
+      .catch((e) => setOwnError(String(e)));
+  }, []);
 
   return (
     <div className="screen">
       <ScreenHead title="Kitchen" onBack={p.onBack} action={<button className="btn btn--quiet" onClick={put.show}>Put away</button>} />
-      {k.error && <p className="alert" role="alert">{k.error}</p>}
+      {(k.error ?? ownError) && <p className="alert" role="alert">{k.error ?? ownError}</p>}
 
-      <section className="kit" aria-label="Your cupboard and fridge">
-        <div className="kit__scene">
-          <button className="kit__piece" style={{ ["--i" as string]: 0 }} onClick={p.onOpenPantry}>
-            <CupboardArt />
-            <span className="kit__name"><b>Pantry</b><span>{counts ? things(counts.pantry) : "…"}</span></span>
+      {/* The fridge: the pots, each a jar on the shelf. A tap is the pot's sheet. */}
+      <section className="shelf-tile" aria-labelledby="kit-fridge">
+        <div className="shelf-tile__head">
+          <h2 id="kit-fridge" className="sf-h">Fridge</h2>
+          <button className="link" onClick={p.onOpenFridge}>
+            {counts ? (counts.freezer > 0 ? `${counts.fridge}, and ${counts.freezer} frozen` : things(counts.fridge)) : "…"}
           </button>
-          <button className="kit__piece kit__piece--fridge" style={{ ["--i" as string]: 1 }} onClick={p.onOpenFridge}>
-            <FridgeArt />
-            <span className="kit__name">
-              <b>Fridge</b>
-              <span>{counts ? (counts.freezer > 0 ? `${counts.fridge}, and ${counts.freezer} frozen` : things(counts.fridge)) : "…"}</span>
-            </span>
-          </button>
+        </div>
+        {pots && pots.length > 0
+          ? <Jars pots={pots} measures={measures} onOpen={(c) => pot.show(c.id)} />
+          : <p className="shelf-tile__none">No pots yet. Cook a recipe and it stands here.</p>}
+      </section>
+
+      <section className="shelf-tile" aria-labelledby="kit-pantry">
+        <div className="shelf-tile__head">
+          <h2 id="kit-pantry" className="sf-h">Pantry</h2>
+          <button className="link" onClick={p.onOpenPantry}>{counts ? things(counts.pantry) : "…"}</button>
+        </div>
+        {pantry.length > 0
+          ? <Rows items={pantry} per={3} render={(f, j) => (
+              <Thing key={keyOf(f)} j={j} art={guess(nameOf(f)).art} name={nameOf(f)} line={usedLine(f, k.today)}
+                old={faded(f, k.today)} onClick={p.onOpenPantry} />
+            )} />
+          : <p className="shelf-tile__none">Nothing put away yet.</p>}
+      </section>
+
+      <section>
+        <h2 className="kit__h">
+          Yours
+          <Info title="Where the figures come from">
+            <p>
+              13,694 reference foods are bundled: USDA Foundation, SR Legacy and FNDDS, with
+              Indian-name aliases so <em>urad dal</em> finds the right entry.
+            </p>
+            <p>
+              38 everyday Indian dishes are typical home recipes, valued from their ingredients.
+              Proportions follow INDB's recipes (Jaacks et al., 2024) where it has the dish.
+            </p>
+          </Info>
+        </h2>
+        <div className="tiles yours">
+          <BoardRow glyph="book" title="Recipes" sub="Dishes you cook again" figure={count(own.recipes, "recipes")} onClick={p.onOpenRecipes} />
+          <BoardRow glyph="tag" title="Foods you added" sub="Read off a pack" figure={count(own.foods, "foods")} onClick={p.onOpenCustomFoods} />
+          <BoardRow glyph="tablet" title="Supplements" sub="Taken by count" figure={count(own.sups, "sups")} onClick={p.onOpenSupplements} />
+          <BoardRow glyph="bowl" title="Bowls and ladles" sub="Weighed once" figure={count(own.vessels, "vessels")} onClick={p.onOpenVessels} />
+          <BoardRow glyph="drop" tone="water" title="Water bottles" sub="Weighed full once" figure={count(own.bottles, "bottles")} onClick={p.onOpenBottles} />
+          <BoardRow glyph="jar" title="Jars you weigh" sub="Salt, oil and the rest" onClick={p.onOpenJars} />
         </div>
       </section>
 
-      {pots && pots.length > 0 && (
-        <section>
-          <h2 className="kit__h">Pots in the fridge</h2>
-          <div className="tiles">
-            {pots.map((c) => (
-              <button key={c.id} className="tile kit__row" onClick={() => p.onOpenPot(c.id)}>
-                <span className="lead lead--cook" aria-hidden><Glyph name="pot" size={20} /></span>
-                <span className="row__main">
-                  <span className="row__title">{c.name}</span>
-                  <span className="row__sub">Cooked {shortDate(c.cooked_on)}</span>
-                </span>
-                <span className="kit__left tnum">{Math.round(c.remaining_g)} g left</span>
-              </button>
-            ))}
+      <Sheet open={open !== null} onClose={pot.hide} title={open?.name ?? ""}>
+        {open && (
+          <div className="potsheet">
+            <p className="amount__note">
+              Cooked {shortDate(open.cooked_on)}, about {Math.round(open.remaining_g).toLocaleString()} g left
+              {measure ? `, about ${Math.floor(open.remaining_g / measure.grams)} ${pluralNoun(measure.noun)}` : ""}.
+            </p>
+            <ThinPot cook={open} ladle={measures.find((m) => m.food === ANY_FOOD) ?? null}
+              onChange={() => void k.load()} onError={setOwnError}
+              actions={[
+                { label: "Serve some", glyph: "bowl", onClick: () => p.onServePot(open.id) },
+                { label: "Adjust", glyph: "pencil", onClick: () => p.onOpenPot(open.id) },
+              ]} />
           </div>
-        </section>
-      )}
-
-      <div className="tiles">
-        <button className="tile kit__row" onClick={p.onOpenJars}>
-          <span className="lead lead--own" aria-hidden><Glyph name="jar" size={20} /></span>
-          <span className="row__main">
-            <span className="row__title">Jars you weigh</span>
-            <span className="row__sub">Salt, oil and the rest, read by the jar</span>
-          </span>
-          <span className="row__chev" aria-hidden>›</span>
-        </button>
-      </div>
+        )}
+      </Sheet>
 
       <Unpack open={put.open} onClose={put.hide} foods={k.foods ?? []} today={k.today} counts={counts} onChanged={k.load} />
     </div>
-  );
-}
-
-function CupboardArt() {
-  return (
-    <svg className="kit__art" viewBox="0 0 140 196" width="140" height="196" aria-hidden>
-      <rect x="2" y="2" width="136" height="180" rx="10" fill="var(--k-body)" stroke="var(--k-ink)" strokeWidth="1.6" />
-      <rect x="10" y="10" width="57" height="164" rx="6" fill="var(--k-door)" stroke="var(--line)" strokeWidth="1.5" />
-      <rect x="73" y="10" width="57" height="164" rx="6" fill="var(--k-door)" stroke="var(--line)" strokeWidth="1.5" />
-      <circle cx="59" cy="92" r="4" fill="var(--k-plank)" />
-      <circle cx="81" cy="92" r="4" fill="var(--k-plank)" />
-      <rect x="16" y="182" width="16" height="12" rx="3" fill="var(--k-plank)" />
-      <rect x="108" y="182" width="16" height="12" rx="3" fill="var(--k-plank)" />
-    </svg>
-  );
-}
-
-function FridgeArt() {
-  return (
-    <svg className="kit__art" viewBox="0 0 120 232" width="120" height="232" aria-hidden>
-      <rect x="2" y="2" width="116" height="226" rx="14" fill="var(--k-body)" stroke="var(--k-ink)" strokeWidth="1.6" />
-      <rect className="kit__slit" x="9" y="74" width="102" height="148" rx="8" fill="var(--k-glow)" />
-      <g className="kit__door">
-        <rect x="7" y="72" width="106" height="151" rx="9" fill="var(--k-door)" stroke="var(--line)" strokeWidth="1.5" />
-        <rect x="15" y="86" width="6" height="56" rx="3" fill="var(--k-plank)" />
-      </g>
-      <rect x="7" y="7" width="106" height="60" rx="9" fill="var(--k-door)" stroke="var(--line)" strokeWidth="1.5" />
-      <rect x="15" y="34" width="6" height="26" rx="3" fill="var(--k-plank)" />
-    </svg>
   );
 }

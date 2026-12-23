@@ -22,6 +22,8 @@ const PATHS = {
   lift: "M6.5 8v8M17.5 8v8M4 10v4M20 10v4M6.5 12h11",
   /* Food in general, for the + sheet's Food choice: no one sitting. */
   bowl: "M3.5 11.5h17a8.5 8.5 0 0 1-17 0zM9 19.5h6",
+  /* A ladle: the amount itself, where a bowl is taken off one. */
+  ladle: "M4 13h9a4.5 4.5 0 0 1-9 0zM12.6 13 19.5 4.5",
   /* A recipe: what is written down, before it is cooked into a pot. */
   book: "M5 5.5h4.8A2.2 2.2 0 0 1 12 7.7V19a2 2 0 0 0-2-2H5zM19 5.5h-4.8A2.2 2.2 0 0 0 12 7.7V19a2 2 0 0 1 2-2h5z",
   /* Something done before, done again: a session repeated in one tap. */
@@ -38,6 +40,7 @@ const PATHS = {
   bin: "M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12",
   pencil: "M5 19l1-4L16 5l3 3L9 18z",
   close: "M6 6l12 12M18 6 6 18",
+  tick: "M5 12.5 9.5 17 19 7.5",
 } as const;
 
 export type GlyphName = keyof typeof PATHS;

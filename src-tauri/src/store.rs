@@ -359,6 +359,11 @@ CREATE TABLE IF NOT EXISTS cooks (
   -- readable, because entries logged from it still name it. Never set
   -- automatically: a pot reading 4 g left is not a claim that it is empty.
   finished_at TEXT,
+  -- Water stirred into what was left, to loosen a batter gone stiff in the
+  -- fridge: the grams added in all, and how far that has spread what the pot
+  -- held (`thin` 1.2: a gram now carries 1/1.2 of what it did). See `thin_cook`.
+  water_g     REAL NOT NULL DEFAULT 0 CHECK (water_g >= 0),
+  thin        REAL NOT NULL DEFAULT 1 CHECK (thin >= 1),
   created_at  TEXT NOT NULL,
   updated_at  TEXT NOT NULL,
   deleted_at  TEXT,
@@ -1352,6 +1357,11 @@ pub struct Cook {
     pub default_cuisine: Option<String>,
     pub notes: Option<String>,
     pub finished_at: Option<String>,
+    /// Water stirred into what was left, in grams, all told. See [`thin_cook`].
+    pub water_g: f64,
+    /// How far that water has spread what the pot held: 1 untouched, 1.2 where
+    /// a gram now carries 1/1.2 of what it did.
+    pub thin: f64,
     pub ingredients: Vec<CookIngredient>,
     /// How much of the pot has been logged already, in grams. Summed from the
     /// live entries against this cook rather than stored, so deleting an entry
@@ -1384,11 +1394,51 @@ impl Cook {
     /// `remaining_g` never goes negative. Logging more than the pot held is
     /// allowed: grams are estimates, and going over says the yield was
     /// under-read, not that the fridge owes you food.
+    ///
+    /// **Water stirred in afterwards** adds weight and no food. It widens the
+    /// divisor by `thin`, so a ladle of loosened batter is valued as less
+    /// batter, and it is in the pot, so it counts toward what is left.
     pub fn seal(mut self) -> Self {
-        self.yield_g = self.weighed_yield_g.unwrap_or(self.expected_yield_g);
-        self.remaining_g = (self.yield_g - self.logged_g).max(0.0);
+        let made = self.weighed_yield_g.unwrap_or(self.expected_yield_g);
+        self.yield_g = made * self.thin;
+        self.remaining_g = (made + self.water_g - self.logged_g).max(0.0);
         self
     }
+}
+
+/// Water stirred into what is left of a pot: the water it now holds in all,
+/// and its new dilution.
+///
+/// Only what is LEFT is diluted, which is why this is a factor and not just a
+/// bigger yield: 300 g of water into the 1500 g left of a 2000 g pot makes
+/// every gram from here on 1500/1800 of what it was, whatever was eaten first.
+pub fn thinned(remaining_g: f64, water_g: f64, thin: f64, added_g: f64) -> (f64, f64) {
+    (water_g + added_g, thin * (remaining_g + added_g) / remaining_g)
+}
+
+/// Stir `added_g` of water into what is left of a pot, or with `None` take all
+/// of its water back out (a mistyped amount). Entries already logged keep the
+/// values they were frozen with either way.
+pub fn thin_cook(conn: &Connection, id: &str, added_g: Option<f64>) -> Result<Cook, String> {
+    let cook = get_cook(conn, id)?;
+    let (water_g, thin) = match added_g {
+        None => (0.0, 1.0),
+        Some(w) => {
+            if !(w.is_finite() && w > 0.0) {
+                return Err("water added must be more than nothing".into());
+            }
+            if cook.remaining_g <= 0.0 {
+                return Err(format!("{} has nothing left to loosen", cook.name));
+            }
+            thinned(cook.remaining_g, cook.water_g, cook.thin, w)
+        }
+    };
+    conn.execute(
+        "UPDATE cooks SET water_g = ?2, thin = ?3, updated_at = ?4 WHERE id = ?1",
+        rusqlite::params![id, water_g, thin, now_iso(conn)?],
+    )
+    .map_err(|e| e.to_string())?;
+    get_cook(conn, id)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1489,7 +1539,7 @@ const LABEL_KINDS: [&str; 4] = ["measured", "label_zero", "below_loq", "trace"];
 
 /// The schema version this build expects. Bump it whenever `SCHEMA` changes
 /// shape, and add the corresponding arm to `migrate`.
-pub(crate) const SCHEMA_VERSION: i64 = 27;
+pub(crate) const SCHEMA_VERSION: i64 = 28;
 
 /// Change tracking for the household-shared tables.
 ///
@@ -1831,6 +1881,7 @@ fn prepare(mut conn: Connection) -> Result<Connection, String> {
         .map_err(|e| e.to_string())?;
     conn.execute_batch(crate::kitchen::SCHEMA)
         .map_err(|e| e.to_string())?;
+    crate::measures::init(&conn)?;
     // Belt and braces against a sync run that somehow left the flag raised.
     // Rolling back the apply transaction is what is supposed to clear it; this
     // costs one UPDATE at launch and closes the case where it did not, which
@@ -3387,6 +3438,17 @@ fn migrate(conn: &mut Connection) -> Result<(), String> {
         .map_err(|e| format!("migrating log_entries to v27: {e}"))?;
     }
 
+    // v27 -> v28: water stirred into a stored pot. Plain ADD COLUMN with
+    // constant defaults: every pot so far has had none. Last, so the older
+    // rebuild of `cooks` above cannot drop the columns.
+    if !columns(conn, "cooks")?.iter().any(|c| c == "thin") {
+        conn.execute_batch(
+            "ALTER TABLE cooks ADD COLUMN water_g REAL NOT NULL DEFAULT 0 CHECK (water_g >= 0);
+             ALTER TABLE cooks ADD COLUMN thin REAL NOT NULL DEFAULT 1 CHECK (thin >= 1);",
+        )
+        .map_err(|e| format!("migrating cooks to v28: {e}"))?;
+    }
+
     // Not in SCHEMA, for the reason `idx_log_cuisine` is not: SCHEMA runs
     // before this function, so on a database still in an older shape the
     // column this indexes does not exist yet and the whole batch would fail.
@@ -4522,12 +4584,12 @@ fn get_cook_inner(conn: &Connection, id: &str, include_deleted: bool) -> Result<
     let sql = if include_deleted {
         "SELECT recipe_id, name, cooked_on, cooked_at, scale, weighed_yield_g,
                 gross_g, tare_g, tare_note, default_origin, default_cuisine, notes,
-                finished_at, expected_yield_g
+                finished_at, expected_yield_g, water_g, thin
          FROM cooks WHERE id = ?1"
     } else {
         "SELECT recipe_id, name, cooked_on, cooked_at, scale, weighed_yield_g,
                 gross_g, tare_g, tare_note, default_origin, default_cuisine, notes,
-                finished_at, expected_yield_g
+                finished_at, expected_yield_g, water_g, thin
          FROM cooks WHERE id = ?1 AND deleted_at IS NULL"
     };
     let mut cook = conn
@@ -4548,6 +4610,8 @@ fn get_cook_inner(conn: &Connection, id: &str, include_deleted: bool) -> Result<
                 notes: r.get(11)?,
                 finished_at: r.get(12)?,
                 expected_yield_g: r.get(13)?,
+                water_g: r.get(14)?,
+                thin: r.get(15)?,
                 ingredients: Vec::new(),
                 logged_g: 0.0,
                 yield_g: 0.0,

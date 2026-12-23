@@ -3,7 +3,9 @@ import { deleteCustomFood, listCustomFoods } from "../api";
 import { plural } from "../lib/nutrient";
 import type { CustomFood } from "../types";
 import Info from "../components/Info";
+import { AddRow, BoardRow, RowSheet, useFresh } from "../components/Board";
 import ScreenHead from "../components/ScreenHead";
+import { useHashSheetValue } from "../lib/hashSheet";
 
 interface Props {
   /**
@@ -76,26 +78,21 @@ export default function CustomFoods(p: Props) {
     }
   }
 
+  /** The food whose row was tapped, in the hash so Back closes its sheet. */
+  const row = useHashSheetValue("row");
+  const picked = foods.find((f) => f.id === row.value) ?? null;
+  const fresh = useFresh(foods.map((f) => f.id));
+
   return (
     <div className="screen">
-      <ScreenHead
-        title="Your foods"
-        onBack={back}
-        action={
-          foods.length > 0 ? (
-            <button className="btn" onClick={() => p.onEdit(null)}>New food</button>
-          ) : null
-        }
-      />
+      <ScreenHead title="Foods you added" onBack={back} />
 
       {error && <p className="alert" role="alert">{error}</p>}
 
       {loading ? (
-        <section className="card">
-          {[0, 1, 2].map((i) => (
-            <div className="skel skel--row" key={i} style={{ width: `${84 - i * 11}%` }} />
-          ))}
-        </section>
+        <div className="tiles">
+          {[0, 1, 2].map((i) => <div className="tile" key={i}><div className="skel skel--row" style={{ width: `${84 - i * 11}%` }} /></div>)}
+        </div>
       ) : foods.length === 0 ? (
         <div className="empty">
           <h3>No foods of your own yet</h3>
@@ -103,12 +100,11 @@ export default function CustomFoods(p: Props) {
           <button className="btn" onClick={() => p.onEdit(null)}>Add your first food</button>
         </div>
       ) : (
-        <section className="card">
-          {/* The count the title used to carry as a subtitle, heading the list
-              it counts. Always the whole list, filtered or not: it says how many
-              foods you have, and the rows under it say which ones match. */}
-          <div className="card__head">
-            <h2>{foods.length} saved</h2>
+        <section>
+          {/* Always the whole count, filtered or not: it says how many foods
+              you have, and the rows under it say which ones match. */}
+          <h2 className="kit__h">
+            {foods.length} saved
             <Info title="Foods you added">
               <p>
                 A serving weight is what makes these usable: the pack prints its figures per serving
@@ -119,7 +115,7 @@ export default function CustomFoods(p: Props) {
                 borrowed, and how many nothing measured.
               </p>
             </Info>
-          </div>
+          </h2>
           {/* A filter rather than a search command: these are the user's own foods,
               a few hundred at most, and all of them are already in memory. */}
           {foods.length > 8 && (
@@ -133,52 +129,29 @@ export default function CustomFoods(p: Props) {
             />
           )}
 
-          {shown.length === 0 ? (
-            <p className="rangenote">Nothing here matches “{filter.trim()}”.</p>
-          ) : (
-            <div className="rows">
-              {/* The same shape as a vessel row — a name, one figure, two actions —
-                  including its mobile stacking, so both stay full-size targets. */}
-              {shown.map((f) => (
-                <div className="row vrow" key={f.id}>
-                  <span className="row__main">
-                    <span className="row__title">{f.name}</span>
-                    <span className="row__sub">
-                      {f.brand ? `${f.brand} · ` : ""}
-                      {plural(f.nutrients.length, "value")} off the pack
-                    </span>
-                    {f.overrides_fdc_id !== null && (
-                      <span className="hit__note">
-                        Replaces a generic entry — open it to see which
-                      </span>
-                    )}
-                  </span>
-                  <span className="vrow__g num">
-                    {/* A can is listed by the volume its pack printed, never
-                        by the grams its sums are counted at. */}
-                    {fmt(f.serving_ml ?? f.serving_g)}
-                    <span className="vrow__u">{f.serving_ml != null ? " ml" : " g"}</span>
-                    {f.serving_label && (
-                      <span className="row__sub" style={{ textAlign: "right" }}>
-                        {f.serving_label}
-                      </span>
-                    )}
-                  </span>
-                  <span className="vrow__acts">
-                    <button className="btn btn--quiet vrow__btn" onClick={() => p.onEdit(f.id)}>
-                      Edit
-                    </button>
-                    <button className="btn btn--danger vrow__btn" onClick={() => remove(f)}>
-                      Delete
-                    </button>
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
+          {shown.length === 0 && <p className="rangenote">Nothing here matches “{filter.trim()}”.</p>}
+          <div className="tiles">
+            {shown.map((f) => (
+              <BoardRow key={f.id} glyph="tag" fresh={fresh.has(f.id)}
+                title={f.name}
+                sub={`${f.brand ? `${f.brand}, ` : ""}${plural(f.nutrients.length, "value")} off the pack${f.overrides_fdc_id !== null ? ", replaces a generic entry" : ""}`}
+                // A can is listed by the volume its pack printed, never by the
+                // grams its sums are counted at.
+                figure={fmt(f.serving_ml ?? f.serving_g)} unit={f.serving_ml != null ? "ml" : "g"}
+                onClick={() => row.show(f.id)} />
+            ))}
+            <AddRow label="Add a food from its pack" onClick={() => p.onEdit(null)} />
+          </div>
         </section>
       )}
 
+      <RowSheet open={picked !== null} onClose={row.hide} title={picked?.name ?? ""}
+        actions={picked ? [
+          { label: "Edit", glyph: "pencil", onClick: () => p.onEdit(picked.id) },
+          { label: "Delete", glyph: "bin", danger: true, onClick: () => { row.hide(); remove(picked); } },
+        ] : []}>
+        {picked?.serving_label && <p className="info__body" style={{ marginBottom: "var(--s4)" }}>A serving is {picked.serving_label}.</p>}
+      </RowSheet>
     </div>
   );
 }

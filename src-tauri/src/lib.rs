@@ -13,7 +13,9 @@ mod family_choice_tests;
 #[cfg(test)]
 mod family_tests;
 mod keystore;
+mod contributors;
 mod kitchen;
+mod measures;
 mod nudge;
 mod rearrange;
 #[cfg(test)]
@@ -1293,6 +1295,8 @@ fn draft_cook(
                 })
             })
             .collect::<Result<Vec<_>, String>>()?,
+        water_g: 0.0,
+        thin: 1.0,
         logged_g: 0.0,
         yield_g: 0.0,
         remaining_g: 0.0,
@@ -1335,6 +1339,17 @@ fn finish_cook(
 ) -> Result<(), String> {
     let conn = user.0.lock().map_err(|e| e.to_string())?;
     store::finish_cook(&conn, &id, finished)
+}
+
+/// Stir water into what is left of a pot; `None` takes its water back out.
+#[tauri::command]
+fn thin_cook(
+    id: String,
+    water_g: Option<f64>,
+    user: State<'_, store::Store>,
+) -> Result<store::Cook, String> {
+    let conn = user.0.lock().map_err(|e| e.to_string())?;
+    store::thin_cook(&conn, &id, water_g)
 }
 
 #[tauri::command]
@@ -5820,6 +5835,7 @@ pub fn run() {
             sync_now,
             get_cook,
             finish_cook,
+            thin_cook,
             delete_cook,
             list_vessels,
             save_vessel,
@@ -5843,6 +5859,10 @@ pub fn run() {
             container_commands::taste_factors,
             container_commands::container_usage,
             container_commands::log_container_use,
+            measures::list_measures,
+            measures::save_measure,
+            measures::delete_measure,
+            contributors::nutrient_foods,
             kitchen::get_kitchen,
             kitchen::put_away,
             kitchen::move_kitchen_food,
@@ -7507,6 +7527,61 @@ mod tests {
                 "a 500 g weighed pot must value a 250 g helping at twice a 1000 g \
                  estimated one — got {r} against {e}"
             );
+        }
+
+        #[test]
+        fn water_stirred_into_a_pot_thins_what_is_left_and_not_what_was_eaten() {
+            // A batter gone stiff in the fridge is loosened with water: the
+            // ladle holds the same weight and less batter. 2000 g, 500 g
+            // eaten, 300 g of water into the 1500 g left: every gram is now
+            // 1500/1800 of what it was, so the same 250 g is valued at 1/1.2.
+            let Some(refconn) = refdb() else { return };
+            let dim = nutrient_dim(&refconn).unwrap();
+            let fdc_id = a_fatty_food(&refconn);
+            let mut uc = user_db();
+            let cid = store::save_cook(&mut uc, None, &pot_of(fdc_id, 2000.0, Some(2000.0))).unwrap();
+            let eat = |uc: &mut rusqlite::Connection, day: &str, g: f64| {
+                add_frozen(
+                    &refconn, uc, day, Some("breakfast"),
+                    store::Source::Cook(&cid), "Dosa batter",
+                    store::Quantity::Grams(g), None, &no_tags(),
+                )
+                .unwrap();
+            };
+            eat(&mut uc, "2026-12-20", 500.0);
+            eat(&mut uc, DAY, 250.0);
+
+            assert!(store::thin_cook(&uc, &cid, Some(0.0)).is_err());
+            let pot = store::thin_cook(&uc, &cid, Some(300.0)).unwrap();
+            assert!((pot.thin - 1.24).abs() < 1e-9, "1250 g left, 300 g in: 1550/1250 — got {}", pot.thin);
+            assert_eq!(pot.remaining_g, 1550.0, "the water is in the pot");
+            eat(&mut uc, "2026-12-22", 250.0);
+
+            // Back in the fridge it stiffens again, and is loosened again. The
+            // first water never left the pot, so the second sits on top of it:
+            // 130 g into the 1300 g now left is another 1.1.
+            let pot = store::thin_cook(&uc, &cid, Some(130.0)).unwrap();
+            assert!((pot.thin - 1.364).abs() < 1e-9, "1.24 × 1430/1300 — got {}", pot.thin);
+            assert_eq!((pot.water_g, pot.remaining_g), (430.0, 1430.0));
+            eat(&mut uc, "2026-12-23", 250.0);
+
+            let uc = store::Store(Mutex::new(uc));
+            let before = lower_on(&refconn, &uc, &dim, DAY, FAT);
+            let after = lower_on(&refconn, &uc, &dim, "2026-12-22", FAT);
+            let again = lower_on(&refconn, &uc, &dim, "2026-12-23", FAT);
+            assert!(before > 0.0);
+            assert!(
+                (before / after - 1.24).abs() < 1e-6,
+                "the thinned helping carries 1250/1550 of the one before it — got {after} against {before}"
+            );
+            assert!(
+                (before / again - 1.364).abs() < 1e-6,
+                "and the one after the second water carries less again — got {again} against {before}"
+            );
+            // Taking the water back out restores the pot, and moves no day.
+            let conn = uc.0.lock().unwrap();
+            let pot = store::thin_cook(&conn, &cid, None).unwrap();
+            assert_eq!((pot.thin, pot.water_g, pot.remaining_g), (1.0, 0.0, 750.0));
         }
 
         #[test]

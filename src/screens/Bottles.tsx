@@ -2,7 +2,10 @@ import { useCallback, useEffect, useState } from "react";
 import { deleteBottle, humanDate, listBottles, saveBottle, todayIso } from "../api";
 import type { Bottle } from "../types";
 import Info from "../components/Info";
+import { AddRow, BoardRow, useFresh } from "../components/Board";
 import ScreenHead from "../components/ScreenHead";
+import Sheet from "../components/Sheet";
+import { useHashSheetValue } from "../lib/hashSheet";
 
 interface Props {
   /**
@@ -33,6 +36,9 @@ export default function Bottles(p: Props) {
   const [saving, setSaving] = useState(false);
 
   const back = p.onBack;
+  /** The form's sheet: "new", or the id of the row being re-weighed. In the hash, so Back closes it. */
+  const form = useHashSheetValue("form");
+  const fresh = useFresh(bottles.map((x) => `${x.id}:${x.name}:${x.full_g}`));
 
   const load = useCallback(async () => {
     try {
@@ -98,6 +104,7 @@ export default function Bottles(p: Props) {
     try {
       await saveBottle(name.trim(), g, empty, vol, editing?.id ?? null);
       cancelEdit();
+      form.hide();
       await load();
     } catch (e) {
       setError(String(e));
@@ -114,7 +121,8 @@ export default function Bottles(p: Props) {
     ) return;
     try {
       await deleteBottle(b.id);
-      if (editing?.id === b.id) cancelEdit();
+      cancelEdit();
+      form.hide();
       await load();
     } catch (e) {
       setError(String(e));
@@ -123,35 +131,40 @@ export default function Bottles(p: Props) {
 
   return (
     <div className="screen">
-      <ScreenHead title="Bottles" onBack={back} />
+      <ScreenHead title="Water bottles" onBack={back} />
 
-      {error && <p className="alert" role="alert">{error}</p>}
+      {error && form.value === null && <p className="alert" role="alert">{error}</p>}
 
-      <section className="card">
-        <div className="card__head">
-          <h2>{editing ? `Re-weigh ${editing.name}` : "Add a bottle"}</h2>
-          <Info title="How a bottle is weighed">
-            <p>
-              Weigh it empty, weigh it filled the way you normally fill it, and give the volume
-              printed on the label. Those three make the bottle its own measure: what you drink is
-              weighed, and read back in the unit the label puts it in — so a bottle sold as a litre
-              that really takes 940 g to your fill line still reads as a litre.
-            </p>
-            <p>
-              The empty weight and the volume are optional. Without them water is read at the
-              density of water, which is right to about two parts in a thousand — the app marks
-              that as an assumption rather than a measurement.
-            </p>
-            <p>
-              A full weight can drift a little — a new cap, a scratched label — so re-weigh a
-              bottle if a reading ever looks off.
-            </p>
-          </Info>
-          {editing && (
-            <button className="link card__note" onClick={cancelEdit}>cancel</button>
-          )}
+      {loading ? (
+        <div className="tiles">
+          {[0, 1, 2].map((i) => <div className="tile" key={i}><div className="skel skel--row" style={{ width: `${80 - i * 12}%` }} /></div>)}
         </div>
-        <div className="vform">
+      ) : (
+        <>
+          {bottles.length === 0 && (
+            <div className="empty">
+              <h3>Nothing weighed yet</h3>
+          <p>Weigh it once full, then log water by weighing it again.</p>
+            </div>
+          )}
+          {/* Most recently used first, as the list comes. */}
+          <div className="tiles">
+            {bottles.map((b) => (
+              <BoardRow key={b.id} glyph="drop" tone="water" fresh={fresh.has(`${b.id}:${b.name}:${b.full_g}`)}
+                title={b.name}
+                sub={b.last_used_at ? `Last used ${humanDate(localDay(b.last_used_at)).toLowerCase()}` : "Not used yet"}
+                figure={fmt(b.full_g)} unit="g"
+                onClick={() => { edit(b); form.show(b.id); }} />
+            ))}
+            <AddRow label="Weigh a new bottle" onClick={() => { cancelEdit(); form.show("new"); }} />
+          </div>
+        </>
+      )}
+
+      <Sheet open={form.value !== null} onClose={form.hide}
+        title={editing ? `Re-weigh ${editing.name}` : "Weigh a new bottle"}>
+        {error && <p className="alert" role="alert">{error}</p>}
+        <div className="bform">
           <label className="vform__cell">
             <span className="group__name">Name</span>
             <input
@@ -203,59 +216,31 @@ export default function Bottles(p: Props) {
               aria-label="Volume in millilitres, as printed on the bottle"
             />
           </label>
-          <button className="btn vform__go" onClick={save} disabled={saving}>
-            {saving ? "Saving…" : editing ? "Update" : "Save bottle"}
+        </div>
+        <div className="commit">
+          {editing && <button className="btn btn--danger" onClick={() => remove(editing)}>Delete</button>}
+          <Info title="How a bottle is weighed">
+            <p>
+              Weigh it empty, weigh it filled the way you normally fill it, and give the volume
+              printed on the label. Those three make the bottle its own measure: what you drink is
+              weighed, and read back in the unit the label puts it in — so a bottle sold as a litre
+              that really takes 940 g to your fill line still reads as a litre.
+            </p>
+            <p>
+              The empty weight and the volume are optional. Without them water is read at the
+              density of water, which is right to about two parts in a thousand — the app marks
+              that as an assumption rather than a measurement.
+            </p>
+            <p>
+              A full weight can drift a little — a new cap, a scratched label — so re-weigh a
+              bottle if a reading ever looks off.
+            </p>
+          </Info>
+          <button className="btn" style={{ marginLeft: "auto" }} onClick={save} disabled={saving}>
+            {saving ? "Saving…" : editing ? "Update" : "Save"}
           </button>
         </div>
-      </section>
-
-      {loading ? (
-        <div className="card">
-          {[0, 1, 2].map((i) => (
-            <div className="skel skel--row" key={i} style={{ width: `${80 - i * 12}%` }} />
-          ))}
-        </div>
-      ) : bottles.length === 0 ? (
-        <div className="empty">
-          <h3>Nothing weighed yet</h3>
-          <p>Weigh it once full, then log water by weighing it again.</p>
-        </div>
-      ) : (
-        <section className="card">
-          {/* The count used to be the screen's subtitle; it heads the list it
-              counts now. */}
-          <div className="card__head">
-            <h2>{bottles.length} weighed</h2>
-            <span className="card__note">most recently used first</span>
-          </div>
-          <div className="rows">
-            {bottles.map((b) => (
-              <div className="row vrow" key={b.id}>
-                <span className="row__main">
-                  <span className="row__title">{b.name}</span>
-                  <span className="row__sub">
-                    {b.last_used_at
-                      ? `last used ${humanDate(localDay(b.last_used_at)).toLowerCase()}`
-                      : "not used yet"}
-                  </span>
-                </span>
-                <span className="vrow__g num">
-                  {fmt(b.full_g)}
-                  <span className="vrow__u"> g</span>
-                </span>
-                <span className="vrow__acts">
-                  <button className="btn btn--quiet vrow__btn" onClick={() => edit(b)}>
-                    Re-weigh
-                  </button>
-                  <button className="btn btn--danger vrow__btn" onClick={() => remove(b)}>
-                    Delete
-                  </button>
-                </span>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
+      </Sheet>
     </div>
   );
 }

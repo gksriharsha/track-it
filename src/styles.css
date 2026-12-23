@@ -41,6 +41,37 @@
   unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+20B9, U+2122, U+2190-2193, U+2212, U+2215, U+2248, U+2260, U+2264-2265, U+FEFF, U+FFFD;
 }
 
+/* The kitchen look's two other faces (December 2026): Newsreader for a
+   screen's title and a section's name, Caveat for the tape on a jar. Carried
+   for the same reason, under the same licence (OFL.txt names all three).
+   shortcut: Google's latin subsets at the one weight each is set in (500,
+   700), so other scripts and weights fall back to the device's own serif
+   and hand; cut wider files if a title ever needs them. */
+@font-face {
+  font-family: "Newsreader";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("./assets/fonts/newsreader-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Newsreader";
+  font-style: italic;
+  font-weight: 500;
+  font-display: swap;
+  src: url("./assets/fonts/newsreader-italic-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Caveat";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("./assets/fonts/caveat-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
 /* ─────────────────────────────────────────────────────────────
    Tokens. Nothing below this block hard-codes a colour, radius,
    spacing value or type size.
@@ -84,16 +115,16 @@
      white cell on it, every figure lined up in one column. It replaced a warm
      off-white page with hairline-ruled rows, which read as a printed
      document rather than an app. */
-  --bg: #e9efee;
+  --bg: #f6f5ea;
   --surface: #ffffff;
-  --sunken: #e1e8e7;
-  --line: #dde4e3;
-  --ink: #0f1615;
-  --ink-2: #45514f;
+  --sunken: #ecece2;
+  --line: #e9e8dc;
+  --ink: #17231d;
+  --ink-2: #414c45;
   /* The muted text, and the text most of the honesty is written in — "—",
      "partly measured", a reference's name. Measured: 4.9:1 on --bg, 5.7:1 on
      --surface and 4.6:1 on --sunken, so a caveat clears AA wherever it sits. */
-  --ink-3: #5c6967;
+  --ink-3: #5f695d;
 
   /* Two functional colours, and only two.
      accent = food, and the primary action.   over = a limit exceeded.
@@ -101,9 +132,9 @@
      not an error, and four red rows teach you to ignore red.
      Teal for food, chosen with plum for activity from four rendered pairs
      (it was sage and heather). 5.5:1 on --surface, 4.7:1 on --bg. */
-  --accent: #0f766e;
-  --accent-ink: #0b5c56;
-  --accent-wash: #dfeeec;
+  --accent: #0d5c4a;
+  --accent-ink: #0a4a3c;
+  --accent-wash: #dcefe4;
   /* What sits ON the accent fill. White here, and deliberately NOT white in
      dark mode: the dark palette lightens the accent to #5ccdc0 to stop it
      glaring, and white on that is under the 3:1 a control's glyph needs. */
@@ -111,7 +142,7 @@
   /* The accent on the Undo bar, which is drawn in --ink: the theme turned
      over, so its action takes the OTHER theme's accent. 9.6:1 on the bar
      here, and 4.6:1 in dark. */
-  --on-ink-accent: #5ccdc0;
+  --on-ink-accent: #cdef84;
   --over: #b23b22;
   --over-wash: #f9e9e4;
 
@@ -136,8 +167,8 @@
   /* The two lighter tones of the food colour that carbohydrate and fat take
      in the bar under the day's energy, beside protein's full teal. Shares of
      one whole, so one hue in three steps rather than three hues. */
-  --share-2: #6fb2ab;
-  --share-3: #b4d8d4;
+  --share-2: #6fa894;
+  --share-3: #b7d6c9;
 
   /* Water: neither food nor activity, so neither of their colours. A plain
      blue, for the water row's tile and its +, and for the controls in its
@@ -150,8 +181,8 @@
   /* The scale's window on the amount step (`.readout`): a well sunk into the
      sheet, its figures in dots. The one instrument in the app, so the one
      place an inset shadow is drawn. */
-  --well: #dde5e3;
-  --well-shade: inset 0 3px 8px rgba(15, 22, 21, 0.1);
+  --well: #e6e6d8;
+  --well-shade: inset 0 3px 8px rgba(23, 35, 29, 0.1);
 
   /* The colour of the area a control sits in: teal for food, which is most
      of the app, and plum wherever an activity is being logged or read
@@ -168,15 +199,43 @@
   --area-wash: var(--accent-wash);
   --on-area: var(--on-accent);
 
-  --focus: #0f766e;
+  --focus: #0d5c4a;
+
+  /* The kitchen look (December 2026, chosen by the user from rendered
+     options; see the block of that name at the foot of this file). The ground
+     turned from a cool grey to a warm paper, and the cells to soft tiles. A
+     tile's own ground says what it holds: the plate sits on a mat, water on
+     aqua, activity on the plum's own pink. */
+  --mat: #e2efbd;
+  --aqua: #cdecea;
+  --pink: #f8d8e3;
+  --lime: #cdef84;
+  --on-lime: #17231d;
+  --plate: #ffffff;
+  --track: #ecece2;
+  --ring-well: #d6d9c8;
+  --water-fill: #86cbe0;
+  /* The floating bar: the page's ink as a ground. */
+  --bar-bg: #17231d;
+  --bar-ic: #a9b3ad;
+  /* A strip of masking tape, and the pen on it. Paper in both themes. */
+  --tape: #fbf3cf;
+  --tape-ink: #3a3524;
+  /* A food's colour, one of eight, picked by its name (`foodColour`). */
+  --food-1: #7fa9d6; --food-2: #e08a3c; --food-3: #a9a596; --food-4: #e2b93b;
+  --food-5: #8fbf7a; --food-6: #d87a8a; --food-7: #9a86c9; --food-8: #5fb5a6;
+  /* A serif for a screen's title and a section's name, and a hand for a jar's
+     label; the rest of each stack is for what the carried files leave out. */
+  --serif: "Newsreader", "Iowan Old Style", "Palatino Linotype", Palatino, "Noto Serif", Georgia, serif;
+  --hand: "Caveat", "Bradley Hand", "Segoe Print", "Comic Sans MS", cursive;
 
   /* 4px base scale */
   --s1: 4px;  --s2: 8px;  --s3: 12px; --s4: 16px;
   --s5: 24px; --s6: 32px; --s7: 48px; --s8: 64px;
 
-  --r-sm: 8px;
-  --r-md: 12px;
-  --r-lg: 16px;
+  --r-sm: 10px;
+  --r-md: 18px;
+  --r-lg: 24px;
   --r-pill: 999px;
   /* The inner corners of a run of tiles — a meal's foods, 2px apart. The
      run's own ends take --r-md, so the meal reads as one group. */
@@ -187,7 +246,7 @@
      the old cards look like a template. The one elevation left is for what
      floats over the page — a sheet, a menu, the Undo bar. */
   --lift: none;
-  --lift-hi: 0 1px 2px rgba(15, 22, 21, 0.06), 0 12px 32px -10px rgba(15, 22, 21, 0.18);
+  --lift-hi: 0 1px 2px rgba(23, 35, 29, 0.06), 0 12px 32px -10px rgba(23, 35, 29, 0.22);
 
   --measure: 62ch;
   --shell: 940px;
@@ -243,22 +302,22 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #0b1110;
-    --surface: #141c1b;
-    --sunken: #1c2524;
-    --line: #24302e;
-    --ink: #e6eeed;
-    --ink-2: #a3b1af;
+    --bg: #000000;
+    --surface: #1c1c1e;
+    --sunken: #2a2a2d;
+    --line: #2c2c2e;
+    --ink: #ffffff;
+    --ink-2: #c7c7cc;
     /* Measured, not eyeballed: 6.4:1 on --bg, 5.8:1 on --surface and 5.2:1 on
        --sunken, so a caption clears 4.5:1 on a cell and in a sheet as well as
        on the page. Still well under --ink-2, so the two greys stay two. */
-    --ink-3: #8a9896;
+    --ink-3: #98989f;
     /* Lightened for dark: the same hues at full depth sink into the ground. */
-    --accent: #5ccdc0;
-    --accent-ink: #84dbd1;
-    --accent-wash: #15302d;
-    --on-accent: #052e2a;
-    --on-ink-accent: #0f766e;
+    --accent: #cdef84;
+    --accent-ink: #d9f5a0;
+    --accent-wash: #2a3320;
+    --on-accent: #101408;
+    --on-ink-accent: #0d5c4a;
     --over: #ff9a80;
     --over-wash: #3a1f19;
     --act: #e59fd8;
@@ -269,17 +328,26 @@
     --act-rule: #452a40;
     --act-press: #3a2236;
     --act-ink-3: #a3949f;
-    --share-2: #3a8d85;
-    --share-3: #245450;
+    --share-2: #8fae55;
+    --share-3: #4f6130;
     --water: #8ab9dc;
     --water-ink: #a9cde8;
     --water-wash: #15283a;
     /* 8.2:1 on the lightened blue. */
     --on-water: #0b1d2b;
     /* Darker than the sheet, as an unlit display is: the dots read lit on it. */
-    --well: #0a100f;
+    --well: #0e0e0f;
     --well-shade: inset 0 3px 8px rgba(0, 0, 0, 0.45);
-    --focus: #5ccdc0;
+    --focus: #cdef84;
+    --mat: #232b12;
+    --aqua: #10303a;
+    --pink: #3b1728;
+    --plate: #0e0e0f;
+    --track: #2a2a2d;
+    --ring-well: #3a3a3d;
+    --water-fill: #3aa7c9;
+    --bar-bg: #303033;
+    --bar-ic: #aeaeb2;
     --lift: none;
     --lift-hi: none;
   }
@@ -340,8 +408,8 @@ b, strong, th { font-weight: 600; }
    which figures are aggregates. */
 .fig, .stats__n, .stats__amt {
   font-family: "Archivo", ui-sans-serif, system-ui, sans-serif;
-  font-stretch: 118%;
-  font-weight: 560;
+  font-stretch: 116%;
+  font-weight: 800;
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.015em;
 }
@@ -734,80 +802,6 @@ b, strong, th { font-weight: 600; }
 .bar { display: none; }
 
 /* ─────────────────────────────────────────────────────────────
-   "More" — mobile only
-   ───────────────────────────────────────────────────────────── */
-
-/* Both stay in the DOM so the panel can transition. Above the bottom bar
-   (z 30) and the floating button (z 31): the scrim dims the whole screen,
-   including the two controls it is covering. */
-.scrim {
-  position: fixed; inset: 0; z-index: 40;
-  background: var(--ink);
-  opacity: 0; pointer-events: none;
-  transition: opacity 200ms ease-out;
-}
-.scrim--on { opacity: 0.32; pointer-events: auto; }
-
-/* A sheet that rises out of the bottom bar, not a panel that slides in from
-   the left edge. The left drawer was the hamburger's shape, and the hamburger
-   is gone: a panel should arrive from where the finger pressed, and the rows
-   it carries should land under the thumb rather than at the top of a 6in
-   screen. Capped at 82vh so a live sliver of the page stays visible above it —
-   that is what says this is OVER the screen rather than being a screen. */
-.drawer {
-  position: fixed; left: 0; right: 0; bottom: 0; z-index: 41;
-  max-height: 82vh;
-  display: flex; flex-direction: column;
-  background: var(--surface);
-  border-top: 1px solid var(--line);
-  border-radius: 20px 20px 0 0;
-  box-shadow: 0 -4px 28px -6px rgba(15, 22, 21, 0.22);
-  transform: translateY(101%);
-  /* Material's emphasized-decelerate curve; the scrim above is slightly
-     faster, so the page is already dimming as the panel lands. */
-  transition: transform 240ms cubic-bezier(0.05, 0.7, 0.1, 1);
-  visibility: hidden;
-}
-.drawer--on { transform: translateY(0); visibility: visible; }
-/* The one affordance that says "this came up and can go back down". */
-.drawer__grip {
-  flex: none; width: 34px; height: 4px; border-radius: var(--r-pill);
-  background: var(--line); margin: 10px auto 0;
-}
-/* No wordmark at the head of this sheet. It told you the name of the app you
-   were already inside, and it cost a row out of eleven on a panel that is
-   capped at 82vh — which put the last destination under the navigation pill.
-   The grab handle is the only chrome the sheet needs. */
-.drawer__nav {
-  flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
-  padding: var(--s3) var(--s3) calc(var(--s5) + var(--safe-bottom));
-}
-.drawer__group + .drawer__group { margin-top: var(--s3); }
-/* The group heading every list in the app uses — see `.group__name`. */
-.drawer__heading {
-  font-size: var(--t-sm); line-height: var(--t-sm-lh);
-  color: var(--ink-2); font-weight: 600;
-  padding: var(--s3) var(--s4) var(--s1);
-}
-/* --tap rather than the 40px a desktop list would take: eleven rows under a
-   thumb, on a panel that is reached one-handed. */
-.drawer__link {
-  display: flex; align-items: center; gap: 14px;
-  width: 100%; height: var(--tap); padding: 0 var(--s4);
-  border-radius: var(--r-pill); text-align: left;
-  color: var(--ink); font-size: var(--t-body); line-height: var(--t-body-lh); font-weight: 500;
-  transition: background-color 140ms ease-out, color 140ms ease-out;
-}
-@media (hover: hover) {
-  .drawer__link:hover { background: var(--sunken); }
-}
-.drawer__icon { display: inline-flex; align-items: center; justify-content: center; flex: none; color: var(--ink-2); }
-/* Tone, not inversion — the rule the bottom bar already follows, widened from
-   a 44×26 chip to a whole row. */
-.drawer__link[aria-current="page"] { background: var(--accent-wash); color: var(--accent-ink); font-weight: 600; }
-.drawer__link[aria-current="page"] .drawer__icon { color: var(--accent-ink); }
-
-/* ─────────────────────────────────────────────────────────────
    The bottom bar — mobile only.
 
    Three places, one action, and the way to everything else. It
@@ -837,47 +831,47 @@ b, strong, th { font-weight: 600; }
     pointer-events: none;
   }
 
+  /* Floating, since December 2026: a dark pill of places with the one you
+     are in lit, and the add button a round of its own beside it. The pill is
+     drawn behind the links rather than wrapped round them, so the markup
+     stays one row and the + stays a sibling. */
   .bar {
-    display: grid; grid-template-columns: repeat(5, 1fr);
-    align-items: stretch;
-    position: fixed; left: 0; right: 0; bottom: 0; z-index: 30;
-    /* Opaque, not blurred. A backdrop-filter here creates a containing block
-       for position:fixed descendants — which is what once pinned this bar to
-       an ancestor instead of the viewport. The blur was decoration; the bug
-       was not. */
-    background: var(--surface);
-    border-top: 1px solid var(--line);
-    padding-bottom: var(--safe-bottom);
+    display: flex; align-items: center; gap: var(--s2);
+    position: fixed; left: var(--s3); right: var(--s3); z-index: 30;
+    bottom: calc(var(--safe-bottom) + var(--s2));
+    height: var(--bar-h);
+    /* Still no backdrop-filter: it would make this a containing block for
+       position:fixed descendants, which once pinned the bar to an ancestor. */
   }
-
+  .bar::before {
+    content: ""; position: absolute; inset: 0 calc(var(--bar-h) + var(--s2)) 0 0;
+    border-radius: var(--r-pill); background: var(--bar-bg); box-shadow: var(--lift-hi);
+  }
   .bar__link {
-    display: flex; flex-direction: column; align-items: center; justify-content: center;
-    gap: 3px; min-height: var(--bar-h); padding: var(--s2) 2px;
-    color: var(--ink-3);
-    transition: color 140ms ease-out;
+    position: relative; flex: 1 1 0; min-width: 0;
+    display: flex; align-items: center; justify-content: center; gap: 6px;
+    height: calc(var(--bar-h) - 12px); border-radius: var(--r-pill);
+    color: var(--bar-ic);
+    transition: background-color 160ms ease-out, color 140ms ease-out;
   }
-  .bar__icon {
-    display: grid; place-items: center;
-    width: 46px; height: 26px; border-radius: var(--r-pill);
-    transition: background-color 160ms ease-out;
-  }
-  .bar__label { font-size: var(--t-cap); line-height: var(--t-cap-lh); font-weight: 500; letter-spacing: 0.005em; }
-  /* The place you are in takes the food colour, glyph and word, and nothing
-     else: a filled pill is the heaviest mark the bar can carry, and on this
-     bar it belongs to the add button alone. */
-  .bar__link[aria-current="page"] { color: var(--accent-ink); }
-  .bar__link[aria-current="page"] .bar__label { font-weight: 600; }
+  .bar__link:first-of-type { margin-left: 6px; }
+  .bar__link:last-of-type { margin-right: 6px; }
+  .bar__icon { display: grid; place-items: center; }
+  /* Only the place you are in is named; the rest are their drawings, and each
+     button carries its name for a screen reader (`aria-label`). */
+  .bar__label { display: none; font-size: var(--t-sm); line-height: 1; font-weight: 650; white-space: nowrap; }
+  .bar__link[aria-current="page"] { flex: 2.1 1 0; background: var(--lime); color: var(--on-lime); }
+  .bar__link[aria-current="page"] .bar__label { display: inline; }
 
-  /* Raised out of the bar, and the only accent fill in the row — so it reads
-     as the thing you DO here rather than a fourth place to go. */
+  /* Beside the pill and never in it — so it reads as the thing you DO here
+     rather than a fifth place to go. */
   .bar__add {
+    order: 9; position: relative; flex: none;
     display: flex; align-items: center; justify-content: center;
-    justify-self: center; align-self: center;
-    width: 54px; height: 54px; margin-top: -18px;
+    width: var(--bar-h); height: var(--bar-h);
     border-radius: var(--r-pill);
     background: var(--accent); color: var(--on-accent);
-    border: 3px solid var(--surface);
-    box-shadow: 0 6px 16px -4px rgba(15, 118, 110, 0.45);
+    box-shadow: var(--lift-hi);
     transition: transform 120ms ease-out, background-color 140ms ease-out;
   }
   .bar__add:active { transform: scale(0.94); }
@@ -1532,12 +1526,6 @@ b, strong, th { font-weight: 600; }
 /* ─────────────────────────────────────────────────────────────
    Recipes
    ───────────────────────────────────────────────────────────── */
-.rgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: var(--s4); }
-.rcard { text-align: left; display: block; width: 100%; transition: box-shadow 160ms ease-out, transform 160ms ease-out; }
-.rcard:hover { box-shadow: var(--lift-hi); transform: translateY(-1px); }
-.rcard__name { font-size: var(--t-head); line-height: var(--t-head-lh); font-weight: 600; }
-.rcard__meta { color: var(--ink-3); font-size: var(--t-sm); line-height: var(--t-sm-lh); margin-top: var(--s1); }
-.rcard__ing { color: var(--ink-2); font-size: var(--t-sm); line-height: var(--t-sm-lh); margin-top: var(--s3); }
 
 .ing-row {
   /* Every column is fixed except the name. Each row is its own grid, so an
@@ -1610,6 +1598,12 @@ b, strong, th { font-weight: 600; }
 .cal__day.is-today { box-shadow: inset 0 0 0 1.5px var(--accent); }
 .cal__n { font-size: var(--t-sm); line-height: var(--t-sm-lh); font-weight: 500; }
 .cal__k { font-size: var(--t-cap); line-height: var(--t-cap-lh); color: var(--ink-3); }
+/* A fasting day the person keeps: a small ring, a moon, in the corner. */
+.cal__fast {
+  position: absolute; top: 5px; right: 5px; width: 7px; height: 7px;
+  border-radius: 50%; border: 1.5px solid currentColor;
+}
+.cal__fast--key { position: static; display: inline-block; color: var(--ink-3); }
 /* Intensity encodes energy. A day with nothing logged has NO bar at all —
    a zero-height bar would read as "logged, ate nothing". */
 .cal__bar {
@@ -2223,8 +2217,8 @@ b, strong, th { font-weight: 600; }
        the same cool grey, so it reads as structure around the canvas rather
        than more canvas — a mail app's source list next to its reading pane,
        not a second hue. */
-    --chrome: #dfe6e5;
-    --chrome-line: #d2dad9;
+    --chrome: #eae9dc;
+    --chrome-line: #dfdccb;
     /* The old 940px cap left roughly a third of a 1440px window bare on
        either side; the sidebar earns some of that back for every screen. */
     --shell: 1120px;
@@ -4071,8 +4065,8 @@ b, strong, th { font-weight: 600; }
 .amount__note--c { text-align: center; }
 /* A typical recipe's line under the amount, with what it assumes behind the (i). */
 .amount__typical { display: flex; align-items: center; gap: var(--s1); }
+.amount__about { justify-content: center; }
 .typical__lines { margin: var(--s2) 0; padding-left: 18px; display: grid; gap: 2px; }
-.amount__links { display: flex; flex-wrap: wrap; gap: var(--s4); }
 .amount__panel { align-self: stretch; }
 
 /* A supplement: counted, a tap a unit. */
@@ -4323,8 +4317,17 @@ b, strong, th { font-weight: 600; }
 @keyframes k-stand { from { opacity: 0; transform: translateY(28px); } 70% { transform: translateY(-3px); } to { opacity: 1; transform: none; } }
 @keyframes k-peek { 0%, 62% { transform: none; } 72%, 80% { transform: scaleX(.8); } 92%, 100% { transform: none; } }
 @keyframes k-peeklight { 0%, 62% { opacity: 0; } 70%, 82% { opacity: 1; } 92%, 100% { opacity: 0; } }
-.kit__h { margin: 0 0 var(--s2); font-size: var(--t-body); font-weight: 650; }
-.kit__row { grid-template-columns: auto minmax(0, 1fr) auto; }
+.kit__h { margin: 0 0 var(--s2); font-size: var(--t-body); font-weight: 650; display: flex; align-items: center; gap: var(--s3); }
+.kit__row, .brow { grid-template-columns: auto minmax(0, 1fr) auto; }
+/* The board's row wherever a list is drawn (components/Board.tsx): the figure
+   set as Today sets an entry's, and adding as a quiet last row. */
+.brow__fig { font-weight: 600; white-space: nowrap; text-align: right; }
+.brow__u { font-weight: 500; color: var(--ink-3); font-size: var(--t-sm); }
+.brow--add { background: transparent; box-shadow: inset 0 0 0 1.5px var(--line); }
+.brow--add .row__title { color: var(--accent-ink); }
+.brow--add .lead { font-size: var(--t-head); font-weight: 500; }
+.board__note { margin: var(--s2) 0 0; color: var(--ink-3); font-size: var(--t-cap); line-height: var(--t-cap-lh); }
+.bform { display: grid; gap: var(--s3); margin-bottom: var(--s4); }
 .kit__left { font-weight: 600; white-space: nowrap; }
 
 /* Shelves: each row of things stands on a plank, its labels along the
@@ -4343,7 +4346,7 @@ b, strong, th { font-weight: 600; }
 .shelf-row::before { left: 0; right: 0; top: 58px; bottom: 0; border-radius: 2px 2px 8px 8px; background: var(--k-plank); box-shadow: 0 9px 14px -12px var(--k-shadow); }
 .shelf-row::after { left: -3px; right: -3px; top: 53px; height: 6px; border-radius: 3px 3px 1px 1px; background: var(--k-plank-top); }
 .thing {
-  position: relative; z-index: 1; display: flex; flex-direction: column; min-width: 0; padding: 0;
+  position: relative; z-index: 1; display: flex; flex-direction: column; align-items: stretch; min-width: 0; padding: 0;
   background: none; border: 0; border-radius: var(--r-sm); color: inherit; font: inherit; text-align: center; cursor: pointer;
 }
 .thing__art {
@@ -4351,10 +4354,13 @@ b, strong, th { font-weight: 600; }
   transform-origin: 50% 100%; animation: k-drop .72s both; animation-delay: calc(330ms + var(--j) * 75ms);
 }
 .thing__tag {
-  display: flex; flex-direction: column; justify-content: center; min-height: 38px; min-width: 0; padding: 3px 4px;
+  display: flex; flex-direction: column; justify-content: flex-start; min-height: 38px; min-width: 0; padding: 3px 2px;
   border-radius: 5px; background: var(--surface); animation: k-tag .3s ease-out both; animation-delay: calc(700ms + var(--j) * 75ms);
 }
-.thing__tag b { display: block; font-size: 11.5px; font-weight: 600; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A name is read, so it wraps onto as many lines as it needs and is never cut
+   to "Rice, white…"; the plank grows down with it. Shelves are three across
+   so that a long reference name has the room. */
+.thing__tag b { display: block; font-size: 11.5px; font-weight: 600; line-height: 1.25; overflow-wrap: anywhere; text-wrap: balance; }
 .thing__tag span { display: flex; justify-content: safe center; align-items: center; gap: 3px; font-size: 11px; line-height: 1.3; color: var(--ink-3); white-space: nowrap; overflow: hidden; }
 .thing__tag .glyph { flex: none; color: var(--accent-ink); }
 .is-old .thing__tag b { color: var(--ink-3); font-weight: 500; }
@@ -4540,7 +4546,7 @@ img.menu__mk { width: auto; max-width: 100%; padding: 5px; background: #fff; }
 .selbar__act--del { color: var(--over); }
 .selbar__n, .selbar__done { display: none; }
 /* The round + stands taller than the bar it sits in, and would show over this one. */
-body:has(.selbar) .bar__add { visibility: hidden; }
+body:has(.selbar) .bar { visibility: hidden; }
 /* A wide window has no bar to take the place of, and no title to count in:
    a strip of its own, above where the app's bar lands. */
 @media (min-width: 721px) {
@@ -4606,3 +4612,177 @@ body:has(.selbar) .bar__add { visibility: hidden; }
   color: var(--ink-2); font-size: var(--t-sm);
 }
 .food__tray .btn { flex: none; white-space: nowrap; padding: var(--s1) var(--s3); }
+
+/* ─────────────────────────────────────────────────────────────
+   The kitchen look (December 2026).
+
+   Chosen by the user from rendered options, in place of the
+   "departure board": soft borderless tiles on warm paper, the day
+   as a plate, the fridge's pots as jars, the sittings set on one
+   sheet, a serif for names and a wide heavy figure. The palette is
+   in the tokens at the top; this block is the shapes. It is last so
+   that it restates the rules it replaced rather than threading
+   through them.
+   ───────────────────────────────────────────────────────────── */
+:root {
+  --k-fill: #dcefe4; --k-deep: #8fbf9f; --k-ink: var(--ink);
+  --k-body: #fbfaf2; --k-door: #ffffff; --k-in: #ecece2; --k-plank: #dfdccb; --k-plank-top: #e9e7d8;
+  --k-glass: rgba(120, 140, 120, .35); --k-shadow: rgba(23, 35, 29, .28);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --k-fill: #2a3320; --k-deep: #6f8f3f;
+    --k-body: #1c1c1e; --k-door: #232325; --k-in: #0e0e0f; --k-plank: #2c2c2e; --k-plank-top: #3a3a3d;
+    --k-glass: rgba(200, 210, 190, .26); --k-shadow: rgba(0, 0, 0, .6);
+  }
+}
+
+/* Names in the serif: a screen's title, a section's heading. */
+.daybar__row h1, .head__title { font-family: var(--serif); font-weight: 500; letter-spacing: -0.01em; }
+.daybar__row h1 { font-size: 30px; line-height: 1.15; }
+.sf-h, .kit__h, .meals .day-sec__head h2 {
+  margin: 0; font-family: var(--serif); font-style: italic; font-weight: 500;
+  font-size: 20px; line-height: 1.25; letter-spacing: 0;
+}
+.kit__h { margin-bottom: var(--s3); }
+
+/* The plate on its mat, and the two tiles beside it. */
+.bento {
+  display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); grid-template-rows: 1fr 1fr;
+  gap: var(--s3);
+}
+.bento__plate {
+  grid-row: 1 / span 2; position: relative; display: grid; place-items: center;
+  min-height: 220px; padding: var(--s3); border-radius: var(--r-lg); background: var(--mat);
+}
+.bento__plate > .info { position: absolute; top: var(--s1); right: var(--s1); }
+.plate { position: relative; width: 100%; max-width: 232px; aspect-ratio: 1; }
+.plate__svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.plate__rim { fill: var(--plate); stroke: var(--ink); stroke-width: 2.2; }
+.plate__track { stroke: var(--track); }
+.plate__protein { stroke: var(--ink); }
+.plate__well { fill: none; stroke: var(--ring-well); stroke-width: 1.5; stroke-dasharray: 2 5; }
+/* The ring whose figure is not in the middle stands back. */
+.plate__ring { transition: opacity 200ms ease-out; }
+.plate[data-show="energy"] .plate__ring--protein,
+.plate[data-show="protein"] .plate__ring--energy { opacity: 0.4; }
+.plate__hit { fill: none; stroke: transparent; pointer-events: stroke; cursor: pointer; outline: none; -webkit-tap-highlight-color: transparent; }
+.plate__hit:focus-visible { stroke: var(--focus); stroke-opacity: 0.22; }
+.plate__mid {
+  position: absolute; inset: 27%; border-radius: 50%;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+  text-align: center; color: var(--ink);
+}
+.plate__fig { font-size: 30px; line-height: 1; white-space: nowrap; }
+.plate__of { max-width: 11ch; color: var(--ink-3); font-size: var(--t-cap); line-height: 1.25; }
+
+.btile { position: relative; display: flex; min-width: 0; border-radius: var(--r-lg); }
+.btile--water { background: var(--aqua); }
+.btile--act { background: var(--pink); }
+.btile > .water__row { position: static; flex: 1; display: flex; min-width: 0; }
+.btile__open {
+  flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto 1fr;
+  min-width: 0; min-height: 104px; padding: var(--s3) var(--s3) var(--s3) var(--s4);
+  border-radius: inherit; color: var(--ink); text-align: left;
+}
+.btile__name { grid-column: 1 / -1; color: var(--ink-2); font-size: var(--t-sm); line-height: var(--t-sm-lh); font-weight: 600; }
+.btile__fig { align-self: end; font-size: 28px; line-height: 1; white-space: nowrap; }
+.btile__u { font-size: var(--t-sm); font-stretch: 100%; font-weight: 600; letter-spacing: 0; }
+.btile__art { align-self: end; justify-self: end; display: grid; color: var(--act-ink); }
+.btile__add, .day-add.btile__add {
+  position: absolute; top: var(--s2); right: var(--s2);
+  display: grid; place-items: center; width: 30px; height: 30px; margin: 0;
+  border-radius: var(--r-pill); background: var(--surface); color: var(--ink);
+}
+.btile__add::before { content: ""; position: absolute; inset: -8px; }
+/* A glass, drawn in the one outline every kitchen object here has. */
+.glass {
+  align-self: end; justify-self: end; display: flex; align-items: flex-end;
+  width: 26px; height: 38px; overflow: hidden;
+  border: 2px solid var(--ink); border-top: 0; border-radius: 3px 3px 8px 8px;
+}
+.glass i { display: block; width: 100%; background: var(--water-fill); transition: height 400ms ease-out; }
+
+/* The pots in the fridge, as jars. */
+.day-fridge { display: flex; flex-direction: column; gap: var(--s3); }
+.jars { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s3); }
+.jar {
+  display: flex; flex-direction: column; align-items: center; min-width: 0;
+  padding: var(--s3) var(--s2); border-radius: var(--r-lg); background: var(--surface); color: var(--ink);
+}
+.jar__lid { width: 56%; height: 9px; border: 2px solid var(--ink); border-radius: 4px 4px 0 0; background: var(--sunken); }
+.jar__glass {
+  position: relative; display: flex; align-items: flex-end; width: 76%; max-width: 84px; height: 76px; margin-top: -2px;
+  border: 2px solid var(--ink); border-radius: 6px 6px 14px 14px; background: var(--surface);
+}
+/* Rounded to the glass itself, not clipped by it: the tape runs past the jar's sides. */
+.jar__fill { display: block; width: 100%; border-radius: 0 0 11px 11px; transition: height 500ms cubic-bezier(0.2, 0.8, 0.3, 1); }
+/* Loosened with water: it stands fuller, and paler. */
+.jar.is-thin .jar__fill { opacity: 0.55; }
+.jar__tape {
+  position: absolute; left: 50%; top: 44%; transform: translate(-50%, -50%) rotate(-3deg);
+  max-width: 128%; padding: 1px 6px 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  background: var(--tape); color: var(--tape-ink); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
+  font-family: var(--hand); font-size: 16px; line-height: 1.1; font-weight: 700;
+}
+.jar__left { margin-top: var(--s2); font-size: var(--t-sm); line-height: var(--t-sm-lh); font-weight: 650; }
+.jar__by {
+  margin-top: 3px; padding: 2px 9px; border-radius: var(--r-pill);
+  background: var(--accent-wash); color: var(--accent-ink);
+  font-size: var(--t-cap); line-height: var(--t-cap-lh); font-weight: 600; white-space: nowrap;
+}
+.jar__water { margin-top: 3px; font-size: 11px; line-height: 1.3; color: var(--ink-3); white-space: nowrap; }
+
+/* The sittings, set on one sheet: a hairline between two, a dot of the
+   food's own colour before each row, the sitting's total wide and heavy. */
+.meals { display: flex; flex-direction: column; padding: var(--s1) var(--s4); border-radius: var(--r-lg); background: var(--surface); }
+.meals > .day-sec { padding: var(--s2) 0 var(--s3); }
+.meals > .day-sec + .day-sec { border-top: 1px solid var(--line); }
+.meals .meal__glyph { display: none; }
+.meals .day-sec__fig { color: var(--ink); font-size: var(--t-body); line-height: var(--t-body-lh); font-stretch: 116%; font-weight: 800; letter-spacing: -0.02em; }
+.meals .tiles { gap: 0; }
+.meals .tiles > .tile { width: auto; min-height: 48px; margin: 0 calc(-1 * var(--s2)); padding: 6px var(--s2); border-radius: var(--r-sm); background: transparent; }
+.meals .tiles > .tile.is-picked { background: var(--area-wash); }
+@media (hover: hover) { .meals .tiles > button.tile:hover { background: var(--sunken); } }
+.meals .lead:not(.lead--picked) {
+  width: 10px; height: 10px; margin: 0 3px; border-radius: 50%;
+  background: var(--food, var(--ink-3)); box-shadow: none; font-size: 0;
+}
+.meals .lead:not(.lead--picked) > * { display: none; }
+.meals .lead--picked { width: 22px; height: 22px; margin: 0 -3px; border-radius: 50%; font-size: var(--t-cap); }
+
+/* The kitchen's shelves: a tile each for the fridge and the pantry, their
+   things standing on a plank drawn in the same ink as the things. */
+.shelf-tile {
+  display: flex; flex-direction: column; gap: var(--s3); width: 100%; max-width: 560px;
+  padding: var(--s4); border-radius: var(--r-lg); background: var(--surface);
+}
+.shelf-tile__head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s3); }
+.shelf-tile__none { margin: 0; color: var(--ink-3); font-size: var(--t-sm); line-height: var(--t-sm-lh); }
+.shelf-tile .jars { gap: 0; row-gap: var(--s4); }
+.shelf-tile .jar { padding: 0; border-radius: var(--r-sm); background: none; }
+.shelf-tile .jar__left { align-self: stretch; margin-top: 0; padding-top: var(--s2); border-top: 3px solid var(--ink); text-align: center; }
+.shelf-tile .shelf-row::before { top: 58px; bottom: auto; height: 3px; border-radius: 2px; background: var(--ink); box-shadow: none; }
+.shelf-tile .shelf-row::after { display: none; }
+.shelf-tile .thing__tag { background: none; }
+.potsheet { display: flex; flex-direction: column; gap: var(--s3); padding-bottom: var(--s4); }
+
+/* Everything else you own, as tiles two across: the count is the figure. */
+.tiles.yours { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s3); }
+.tiles.yours > .tile {
+  grid-template-columns: auto minmax(0, 1fr); grid-template-rows: auto auto; row-gap: var(--s3);
+  align-items: start; min-height: 112px; padding: var(--s4); border-radius: var(--r-lg);
+}
+.tiles.yours .brow__fig, .tiles.yours .row__chev { grid-column: 2; grid-row: 1; justify-self: end; }
+.tiles.yours .brow__fig { font-size: var(--t-fig-sm); line-height: 1; font-stretch: 116%; font-weight: 800; letter-spacing: -0.02em; }
+.tiles.yours .row__main { grid-column: 1 / -1; grid-row: 2; }
+
+/* Water stirred into a pot, and a piece named in ladles. */
+/* A pot's own actions under the amount: the sheet's tiles, the row's full width. */
+.amount__foot .esheet__acts { align-self: stretch; }
+.thin { align-items: center; }
+.thin__g { width: 84px; }
+.thin__u { margin-left: calc(-1 * var(--s1)); color: var(--ink-3); font-size: var(--t-sm); }
+.amount__called { width: 124px; }
+.act-sheet { display: flex; flex-direction: column; gap: var(--s4); align-items: flex-start; }
+.act-sheet .tiles { align-self: stretch; }

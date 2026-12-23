@@ -3,7 +3,9 @@ import { deleteSupplement, listSupplements } from "../api";
 import type { Supplement } from "../types";
 import { plural } from "../lib/nutrient";
 import Info from "../components/Info";
+import { AddRow, BoardRow, RowSheet, useFresh } from "../components/Board";
 import ScreenHead from "../components/ScreenHead";
+import { useHashSheetValue } from "../lib/hashSheet";
 
 interface Props {
   onBack: () => void;
@@ -57,29 +59,20 @@ export default function Supplements(p: Props) {
     }
   }
 
+  /** The supplement whose row was tapped, in the hash so Back closes its sheet. */
+  const row = useHashSheetValue("row");
+  const picked = list.find((s) => s.id === row.value) ?? null;
+  const fresh = useFresh(list.map((s) => s.id));
+
   return (
     <div className="screen">
-      {/* The header action is dropped while the empty state is showing: that
-          state already carries "Add your first one", and two green buttons a
-          few hundred pixels apart doing the identical thing is two calls to
-          action competing for one intent. */}
-      <ScreenHead
-        title="Your supplements"
-        onBack={p.onBack}
-        action={
-          list.length > 0 ? (
-            <button className="btn" onClick={() => p.onEdit(null)}>Add a supplement</button>
-          ) : null
-        }
-      />
+      <ScreenHead title="Supplements" onBack={p.onBack} />
 
       {error && <p className="alert" role="alert">{error}</p>}
 
       {loading ? (
-        <div className="card">
-          {[0, 1, 2].map((i) => (
-            <div className="skel skel--row" key={i} style={{ width: `${88 - i * 12}%` }} />
-          ))}
+        <div className="tiles">
+          {[0, 1, 2].map((i) => <div className="tile" key={i}><div className="skel skel--row" style={{ width: `${88 - i * 12}%` }} /></div>)}
         </div>
       ) : list.length === 0 ? (
         <div className="empty">
@@ -88,11 +81,9 @@ export default function Supplements(p: Props) {
           <button className="btn" onClick={() => p.onEdit(null)}>Add your first one</button>
         </div>
       ) : (
-        <section className="card">
-          {/* The count the title used to carry as a subtitle, now heading the
-              list it counts. */}
-          <div className="card__head">
-            <h2>{plural(list.length, "supplement")}</h2>
+        <section>
+          <h2 className="kit__h">
+            {plural(list.length, "supplement")}
             <Info title="How supplements count">
               <p>
                 A supplement borrows nothing. What its panel does not list stays unknown unless you
@@ -100,35 +91,26 @@ export default function Supplements(p: Props) {
                 printed and never counted as a nutrient.
               </p>
             </Info>
-          </div>
-          <div className="rows">
+          </h2>
+          <div className="tiles">
             {list.map((s) => (
-              <div className="row entryrow" key={s.id}>
-                <button className="entryrow__main" onClick={() => p.onEdit(s.id)}>
-                  <span className="row__title">
-                    {s.brand ? `${s.brand} ${s.name}` : s.name}
-                  </span>
-                  <span className="row__sub">
-                    {plural(s.nutrients.length + s.actives.length, "line")} off the panel ·{" "}
-                    {s.serving_label ??
-                      `${s.serving_units} ${s.unit_noun}${s.serving_units === 1 ? "" : "s"}`}{" "}
-                    a serving
-                    {s.panel_complete && " · panel listed as complete"}
-                  </span>
-                </button>
-                <span className="row__chev" aria-hidden>›</span>
-                <button
-                  className="iconbtn"
-                  onClick={() => remove(s)}
-                  aria-label={`Delete ${s.name}`}
-                >
-                  ×
-                </button>
-              </div>
+              <BoardRow key={s.id} glyph="tablet" fresh={fresh.has(s.id)}
+                title={s.brand ? `${s.brand} ${s.name}` : s.name}
+                sub={`${s.serving_label ?? `${s.serving_units} ${s.unit_noun}${s.serving_units === 1 ? "" : "s"}`} a serving${s.panel_complete ? ", panel complete" : ""}`}
+                figure={s.nutrients.length + s.actives.length}
+                unit={s.nutrients.length + s.actives.length === 1 ? "line" : "lines"}
+                onClick={() => row.show(s.id)} />
             ))}
+            <AddRow label="Add a supplement" onClick={() => p.onEdit(null)} />
           </div>
         </section>
       )}
+
+      <RowSheet open={picked !== null} onClose={row.hide} title={picked?.name ?? ""}
+        actions={picked ? [
+          { label: "Edit", glyph: "pencil", onClick: () => p.onEdit(picked.id) },
+          { label: "Delete", glyph: "bin", danger: true, onClick: () => { row.hide(); remove(picked); } },
+        ] : []} />
     </div>
   );
 }

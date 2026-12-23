@@ -89,7 +89,7 @@ export default function Shelves(p: Props) {
                 <h2 className="shelf__name">{s.shelf}<span>{cells.length}</span></h2>
                 <Rows
                   items={cells}
-                  per={4}
+                  per={3}
                   start={start}
                   render={(c, n) =>
                     c.kind === "jar" ? (

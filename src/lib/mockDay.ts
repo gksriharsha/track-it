@@ -422,6 +422,9 @@ interface Weighable {
   customFoodId?: unknown;
   recipeId?: unknown;
   cookId?: unknown;
+  /** A typical recipe's lines, which mock.ts passes so a helping has its parts as the backend's does. */
+  lines?: { ingredient: string; fdc_id: number | null; raw_g: number; role: string }[];
+  cookedG?: number;
 }
 
 /**
@@ -448,6 +451,13 @@ export const OWN_PIECE: Record<string, { each: number; noun: string } | undefine
 
 function partsOf(src: Weighable, grams: number, description: string): Part[] {
   const k = grams / 100;
+  if (src.lines && src.cookedG) {
+    return src.lines.filter((l) => l.role !== "water" && l.raw_g > 0).map((l) => {
+      const g = l.raw_g * grams / src.cookedG!;
+      return l.fdc_id === null ? unmeasured(l.ingredient, g)
+        : measured(l.ingredient, l.fdc_id, g, (/oil|ghee|butter/i.test(l.ingredient) ? 884 : 340) * g / 100);
+    });
+  }
   if (src.fdcId != null) {
     const fdc = Number(src.fdcId);
     return [measured(description, fdc, grams, (KCAL_100G[fdc] ?? 60 + (fdc % 37) * 9) * k)];

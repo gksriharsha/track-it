@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { getGoals } from "../api";
 import type { GoalsView } from "../types";
+import { BoardRow } from "../components/Board";
 import ScreenHead from "../components/ScreenHead";
 import { ownArtLine } from "../lib/exerciseArt";
 import { isAndroid } from "../lib/desktop";
@@ -17,6 +18,8 @@ interface Props {
    * "and they are yours to take" belongs too. */
   onOpenExport: () => void;
   onOpenNudges: () => void;
+  onOpenHousehold: () => void;
+  onOpenBackup: () => void;
 }
 
 /**
@@ -70,120 +73,30 @@ export default function You(p: Props) {
 
       {error && <p className="alert" role="alert">{error}</p>}
 
-      {/* Identity, stated plainly rather than as an icon standing for it. */}
-      <button
-        className="row"
-        style={{ gridTemplateColumns: "auto 1fr auto", paddingBlock: "var(--s3)" }}
-        onClick={p.onOpenProfile}
-      >
-        <span
-          aria-hidden
-          style={{
-            width: 48, height: 48, borderRadius: "var(--r-pill)",
-            background: "var(--accent-wash)", display: "grid", placeItems: "center", flex: "none",
-          }}
-        >
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--accent-ink)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-            <circle cx="12" cy="8.5" r="3.4" />
-            <path d="M5.5 20a6.5 6.5 0 0 1 13 0" />
-          </svg>
-        </span>
-        <span className="row__main">
-          <span className="row__title t-head">{identity}</span>
-          {identitySub && <span className="row__sub">{identitySub}</span>}
-        </span>
-        <span className="row__chev" aria-hidden>›</span>
-      </button>
+      {/* Who the figures are for, and what that buys: the two things the
+          profile changes, each on its own row with its state as the figure. */}
+      <div className="tiles">
+        <BoardRow glyph="pencil" title={identity} sub={identitySub || "Age, body, life stage"} onClick={p.onOpenProfile} />
+        <BoardRow glyph="tag" tone="ref" title="Nutrient targets"
+          sub={placed ? `The DRIs for ${placed.toLowerCase()}` : "FDA Daily Values, one adult column"}
+          figure={placed ? "yours" : "generic"} onClick={p.onOpenSettings} />
+        <BoardRow glyph="tag" tone="ref" title="Energy target"
+          sub={inForce === null ? "None set, so no progress bar" : inForce.basis === "user_set" ? "The figure you set" : "Estimated from your body"}
+          figure={inForce === null ? "none" : Math.round(inForce.kcal).toLocaleString()}
+          unit={inForce === null ? undefined : "kcal"} onClick={p.onOpenSettings} />
+      </div>
 
-      {/* What the profile currently buys — the same framing Profile opens
-          with, so this reads as one continuous story rather than two. */}
-      <section className="card">
-        <div className="card__head">
-          <h2>What this changes</h2>
-        </div>
-        <div className="rows">
-          <div className="row" style={{ gridTemplateColumns: "1fr auto" }}>
-            <span className="row__main">
-              <span className="row__title">Nutrient targets</span>
-              <span className="row__sub">
-                {placed
-                  ? `Read against the DRIs for ${placed.toLowerCase()}`
-                  : "Falling back to FDA Daily Values — one adult column, the figure on a food label"}
-              </span>
-            </span>
-            <span className={`pill${placed ? " is-on" : ""}`}>
-              {placed ? "personalised" : "generic"}
-            </span>
-          </div>
-          <div className="row" style={{ gridTemplateColumns: "1fr auto" }}>
-            <span className="row__main">
-              <span className="row__title">Energy target</span>
-              <span className="row__sub">
-                {inForce === null
-                  ? "No target. The day shows what you ate and draws no progress bar"
-                  : inForce.basis === "user_set"
-                    ? `${Math.round(inForce.kcal).toLocaleString()} kcal, the figure you set`
-                    : `About ${Math.round(inForce.kcal).toLocaleString()} kcal, estimated from your body`}
-              </span>
-            </span>
-            <span className={`pill${inForce ? " is-on" : ""}`}>
-              {inForce === null ? "none" : inForce.basis === "user_set" ? "yours" : "estimated"}
-            </span>
-          </div>
-        </div>
-      </section>
+      <div className="tiles">
+        <BoardRow glyph="del" tone="ref" title="Allergies" sub="Flagged on packs, and reaction days" onClick={p.onOpenAllergies} />
+        <BoardRow glyph="copy" tone="ref" title="Your devices" sub="The others in this kitchen" onClick={p.onOpenHousehold} />
+        {isAndroid() && <BoardRow glyph="repeat" tone="ref" title="Nudges" sub="Reminders to log, at times you set" onClick={p.onOpenNudges} />}
+      </div>
 
-      <section className="card">
-        <div className="card__head">
-          <h2>Settings</h2>
-        </div>
-        <div className="rows">
-          <button className="row" style={{ gridTemplateColumns: "1fr auto" }} onClick={p.onOpenProfile}>
-            <span className="row__main">
-              <span className="row__title">Profile</span>
-              <span className="row__sub">Age, body, life stage</span>
-            </span>
-            <span className="row__chev" aria-hidden>›</span>
-          </button>
-          <button className="row" style={{ gridTemplateColumns: "1fr auto" }} onClick={p.onOpenAllergies}>
-            <span className="row__main">
-              <span className="row__title">Allergies</span>
-              <span className="row__sub">Flagged on packs, and reaction days</span>
-            </span>
-            <span className="row__chev" aria-hidden>›</span>
-          </button>
-          <button className="row" style={{ gridTemplateColumns: "1fr auto" }} onClick={p.onOpenSettings}>
-            <span className="row__main">
-              <span className="row__title">Targets &amp; goals</span>
-              <span className="row__sub">What every percentage is measured against</span>
-            </span>
-            <span className="row__chev" aria-hidden>›</span>
-          </button>
-          <button className="row" style={{ gridTemplateColumns: "1fr auto" }} onClick={p.onOpenImport}>
-            <span className="row__main">
-              <span className="row__title">Import a spreadsheet</span>
-              <span className="row__sub">Bring in a log you kept elsewhere</span>
-            </span>
-            <span className="row__chev" aria-hidden>›</span>
-          </button>
-          <button className="row" style={{ gridTemplateColumns: "1fr auto" }} onClick={p.onOpenExport}>
-            <span className="row__main">
-              <span className="row__title">Export your log</span>
-              <span className="row__sub">A spreadsheet of what you logged, to keep</span>
-            </span>
-            <span className="row__chev" aria-hidden>›</span>
-          </button>
-          {isAndroid() && (
-            <button className="row" style={{ gridTemplateColumns: "1fr auto" }} onClick={p.onOpenNudges}>
-              <span className="row__main">
-                <span className="row__title">Nudges</span>
-                <span className="row__sub">Reminders to log, at times you set</span>
-              </span>
-              <span className="row__chev" aria-hidden>›</span>
-            </button>
-          )}
-        </div>
-      </section>
+      <div className="tiles">
+        <BoardRow glyph="move" tone="ref" title="Import a spreadsheet" sub="Bring in a log you kept elsewhere" onClick={p.onOpenImport} />
+        <BoardRow glyph="move" tone="ref" title="Export your log" sub="A spreadsheet of what you logged, to keep" onClick={p.onOpenExport} />
+        {isAndroid() && <BoardRow glyph="bag" tone="ref" title="Backup" sub="One sealed file, carried by Google" onClick={p.onOpenBackup} />}
+      </div>
 
       <p className="t-cap" style={{ color: "var(--ink-3)", textAlign: "center", margin: "var(--s2) 0" }}>
         Everything stays on this device, in the same file as your food log, until you export it
