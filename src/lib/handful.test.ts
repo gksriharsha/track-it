@@ -36,4 +36,6 @@ is("milk gets no handful", handfulGrams("Milk, whole", cup(244)), null);
 is("nor oil", handfulGrams("Oil, olive", cup(216)), null);
 
 console.log(`\n${held} held, ${failed} failed`);
-if (failed > 0) process.exit(1);
+// Thrown rather than process.exit: these tests are typechecked with the app,
+// which has no Node types.
+if (failed > 0) throw new Error(`${failed} claim(s) failed`);

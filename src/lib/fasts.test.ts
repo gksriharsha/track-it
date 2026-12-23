@@ -41,4 +41,6 @@ is("a weekday fast falls on its weekday",
   fastsAt(new Date("2026-12-21T12:00:00Z"), ["day1"]), ["Monday fast"]);
 
 console.log(`\n${held} held, ${failed} failed`);
-if (failed > 0) process.exit(1);
+// Thrown rather than process.exit: these tests are typechecked with the app,
+// which has no Node types.
+if (failed > 0) throw new Error(`${failed} claim(s) failed`);
