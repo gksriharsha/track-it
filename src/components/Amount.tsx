@@ -10,6 +10,7 @@ import { stateOf } from "../lib/nutrient";
 import { useKeepAwake } from "../lib/awake";
 import { nounFor, pluralNoun } from "../lib/pieces";
 import TagPicker from "./TagPicker";
+import Info from "./Info";
 import Glyph from "./Glyph";
 
 /**
@@ -55,13 +56,34 @@ interface Props {
   /**
    * A pack that counts its serving — "2 figs (57 g)": what one piece is
    * called, and how much of `unit` one is, the pack's own share of its
-   * serving. With it the window can count pieces rather than weigh.
+   * serving. With it the window can count pieces rather than weigh. `about`
+   * marks one nobody weighed — a handful, guessed from the food.
    */
-  piece?: { noun: string; each: number };
+  piece?: { noun: string; each: number; of?: string; about?: boolean };
+  /**
+   * Every measure the food can be counted by, where it has several — a batter
+   * counted in dosas, idlis or ladles — and the one to switch `piece` to.
+   */
+  pieces?: { noun: string }[];
+  onPiece?: (noun: string) => void;
+  /**
+   * `piece` is a ladle of the user's own: the count in the window can be
+   * named a piece of this dish — one ladle of batter is one "dosa".
+   */
+  onNameLadles?: (noun: string, ladles: number) => void;
   /** The window is counting pieces now, not reading `unit`. */
   counting?: boolean;
-  /** Count pieces, or go back to the food's own unit. */
-  onCounting?: (counting: boolean) => void;
+  /** Count pieces — by `noun`, where the food has several — or go back to its own unit. */
+  onCounting?: (counting: boolean, noun?: string) => void;
+  /**
+   * What the amount in the window can be remembered as one of — "bowl",
+   * "ladle" — for a food that can carry a measure of the user's own. The
+   * window then counts those (`piece`) the next time the food is opened.
+   */
+  measureNouns?: string[];
+  onRemember?: (noun: string, grams: number) => void;
+  /** Drop the measure the window is counting by. */
+  onForget?: () => void;
   /**
    * The food's forms, where it comes in several — raw, boiled — and the one
    * the window is for. Search shows such a food as one row, so this is the
@@ -121,6 +143,8 @@ export default function Amount(p: Props) {
   const counting = !!p.piece && !!p.counting;
   const [showVessels, setShowVessels] = useState(false);
   const [showTags, setShowTags] = useState(false);
+  const [naming, setNaming] = useState(false);
+  const [called, setCalled] = useState("");
   const [focused, setFocused] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const formsRef = useRef<HTMLDivElement>(null);
@@ -211,6 +235,9 @@ export default function Amount(p: Props) {
   const energy = amountOf !== null && p.per100 ? atGrams(p.per100.energy, amountOf) : null;
   const protein = amountOf !== null && p.per100 ? atGrams(p.per100.protein, amountOf) : null;
 
+  /** Counting by a measure nobody weighed: every figure from it is a guess. */
+  const about = counting && p.piece?.about === true;
+
   const said = p.implied ?? p.origin;
   const origin = said ? ORIGIN_LABEL[said] : null;
   const tagLine = [origin, p.cuisine].filter(Boolean).join(", ");
@@ -272,10 +299,13 @@ export default function Amount(p: Props) {
             the panel opens with no `onCounting` to switch it. */}
         {p.piece && p.onCounting && (
           <div className="chips readout__units" role="group" aria-label="Count or weigh">
-            <button type="button" className="chip" aria-pressed={counting}
-              onClick={() => p.onCounting?.(true)}>
-              {pluralNoun(p.piece.noun)}
-            </button>
+            {(p.pieces && p.pieces.length > 1 ? p.pieces : [p.piece]).map((x) => (
+              <button type="button" key={x.noun} className="chip"
+                aria-pressed={counting && x.noun === p.piece?.noun}
+                onClick={() => { p.onPiece?.(x.noun); p.onCounting?.(true, x.noun); }}>
+                {pluralNoun(x.noun)}
+              </button>
+            ))}
             <button type="button" className="chip" aria-pressed={!counting}
               onClick={() => p.onCounting?.(false)}>
               {unit}
@@ -322,13 +352,73 @@ export default function Amount(p: Props) {
       <p className="amount__result" aria-live="polite">
         {energy && (
           <>
-            <b className="tnum">{rowFigure(energy)} kcal</b>
+            <b className="tnum">{about ? "about " : ""}{rowFigure(energy)} kcal</b>
             {protein && stateOf(protein) !== "unknown" && (
               <span className="tnum">{rowFigure(protein)} g protein</span>
             )}
           </>
         )}
       </p>
+
+      {/* A weight the person put there, not the one the panel opened on: it
+          can be remembered as one bowl, or one of their rotis, and counted
+          from then on. */}
+      {p.measureNouns && p.onRemember && !measured && !counting && net !== null && r.from !== "guess" && (
+        <div className="chips amount__measure">
+          <button type="button" className="link" aria-expanded={naming} onClick={() => setNaming((n) => !n)}>
+            Remember {g(net)} g as one…
+          </button>
+          {naming && p.measureNouns.map((n) => (
+            <button type="button" key={n} className="chip" onClick={() => { setNaming(false); p.onRemember?.(n, net); }}>
+              {n}
+            </button>
+          ))}
+        </div>
+      )}
+      {about && p.piece && (
+        <div className="amount__note amount__typical amount__about">
+          <span>One {p.piece.noun} taken as about {g(p.piece.each)} g</span>
+          <Info title="How a handful is guessed">
+            <p>
+              Nothing was weighed, so this is a guess at what one hand holds of this food: less of
+              a dense one, more of a light one. It can be out by half either way.
+            </p>
+            <p>
+              To use your own, weigh one handful once. Switch to g, type what it weighs, then
+              choose Remember as one handful. It is counted at that weight from then on.
+            </p>
+          </Info>
+        </div>
+      )}
+      {counting && p.piece && p.onForget && (
+        <p className="amount__note amount__note--c">
+          One {p.piece.noun} is {p.piece.of ? `${p.piece.of}, ${g(p.piece.each)} g.` : `${g(p.piece.each)} g, as you weighed it.`}{" "}
+          <button type="button" className="link" onClick={p.onForget}>Forget it</button>
+        </p>
+      )}
+      {/* Counting by a ladle: that many of it can be named a piece of this
+          dish, and counted by name from then on. */}
+      {counting && p.piece && p.onNameLadles && net !== null && net > 0 && (
+        <form className="chips amount__measure"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const noun = called.trim().toLowerCase();
+            if (!noun) return;
+            setNaming(false); setCalled("");
+            p.onNameLadles?.(noun, net);
+          }}>
+          <button type="button" className="link" aria-expanded={naming} onClick={() => setNaming((n) => !n)}>
+            Call {g(net)} {nounFor(net, p.piece.noun)} one…
+          </button>
+          {naming && (
+            <>
+              <input className="field amount__called" value={called} maxLength={30} autoFocus
+                onChange={(e) => setCalled(e.target.value)} placeholder="dosa" aria-label="What to call it" />
+              <button type="submit" className="chip" disabled={!called.trim()}>Save</button>
+            </>
+          )}
+        </form>
+      )}
 
       {/* Not while weighing with a bowl: a serving is the food on its own,
           and picking one puts the bowl back down. */}

@@ -6,7 +6,6 @@ import { shareMl, shareOf } from "../lib/bottleShare";
 import { quantityText, waterNote } from "../lib/entryText";
 import { useHashSheet } from "../lib/hashSheet";
 import BottleShare from "./BottleShare";
-import Glyph from "./Glyph";
 import Sheet from "./Sheet";
 import { useAnnounce } from "./UndoBar";
 
@@ -71,18 +70,20 @@ export default function DayWater(p: {
   }
 
   return (
-    <section className="water" aria-label="Water">
+    <section className="water btile btile--water" aria-label="Water">
       <div className="water__row">
-        <button className="tile water__open" onClick={sheet.show} aria-haspopup="dialog">
-          <span className="lead lead--water" aria-hidden><Glyph name="drop" size={20} /></span>
-          <span className="row__main">
-            <span className="row__title">Water</span>
-            <span className="row__sub">{names.length > 0 ? names.join(", ") : "None logged yet"}</span>
+        <button className="btile__open" onClick={sheet.show} aria-haspopup="dialog"
+          aria-label={`Water, ${ml > 0 ? litres(ml) : "none logged yet"}${names.length > 0 ? `, from ${names.join(", ")}` : ""}`}>
+          <span className="btile__name">Water</span>
+          <span className="btile__fig fig tnum">
+            {ml > 0 ? (ml / 1000).toFixed(ml < 1000 ? 2 : 1) : "0"}<span className="btile__u"> L</span>
           </span>
-          {ml > 0 && <span className="entry__fig tnum">{litres(ml)}</span>}
+          {/* A glass, as full as the day's water against two litres of it:
+              a picture of how much, not a mark to reach. */}
+          <span className="glass" aria-hidden><i style={{ height: `${Math.min(100, ml / 20)}%` }} /></span>
         </button>
         <button
-          className="water__add"
+          className="water__add btile__add"
           onClick={() => (usual ? drink(usual) : p.onAdd())}
           disabled={pending !== null}
           aria-busy={pending !== null}

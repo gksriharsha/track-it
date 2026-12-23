@@ -10,7 +10,7 @@ const WATER_NUTRIENT = 1051;
  * three-state rendering can never drift between them.
  */
 export default function NutrientRow({
-  t, reference, aside, verdict = true, saidAbove = null,
+  t, reference, aside, verdict = true, saidAbove = null, onOpen,
 }: {
   t: NutrientTotal;
   /**
@@ -33,6 +33,8 @@ export default function NutrientRow({
    * row when it is the row's own note too; a row whose note differs keeps it.
    */
   saidAbove?: string | null;
+  /** Open what the figure is made of. Given, the whole line is the button. */
+  onOpen?: () => void;
 }) {
   const r = read(t);
   const note = saidAbove !== null && r.note === saidAbove ? "" : r.note;
@@ -46,8 +48,10 @@ export default function NutrientRow({
   // name saying which system it is.
   const named = reference !== undefined;
 
+  const Line = onOpen ? "button" : "div";
+
   return (
-    <div className={`row nrow ${stateClass}`}>
+    <Line className={`row nrow ${stateClass}`} onClick={onOpen} aria-haspopup={onOpen ? "dialog" : undefined}>
       <span className="row__main">
         <span className="row__title" title={t.full_name}>
           {name}
@@ -100,6 +104,6 @@ export default function NutrientRow({
           )
         )}
       </span>
-    </div>
+    </Line>
   );
 }

@@ -1182,6 +1182,10 @@ export interface Cook {
   notes: string | null;
   /** Set when the pot is empty or thrown out. Never set automatically. */
   finished_at: string | null;
+  /** Water stirred into what was left, to loosen it, in grams all told. */
+  water_g: number;
+  /** How far that water has spread what the pot held: 1 untouched, 1.2 where a gram carries 1/1.2 of what it did. */
+  thin: number;
   ingredients: CookIngredient[];
   /** How much has been logged from this pot. Summed from the live entries. */
   logged_g: number;
@@ -2133,7 +2137,7 @@ export interface WidgetLanding {
  * names the Foods screen's water tab rather than a food, because that is where
  * a bottle is actually logged — the bottle library is an inventory screen.
  */
-export type PickKind = "food" | "custom" | "water" | "activity" | "strength";
+export type PickKind = "food" | "custom" | "cook" | "water" | "activity" | "strength";
 
 export interface PickTarget {
   kind: PickKind;
@@ -2166,6 +2170,8 @@ export function parsePick(raw: string | null): PickTarget | null {
   if (kind === "food") return /^[0-9]{1,12}$/.test(id) ? { kind, id } : null;
   if (kind === "custom") return /^[0-9a-f-]{36}$/.test(id) ? { kind, id } : null;
   if (kind === "activity") return /^[0-9a-f-]{36}$/.test(id) ? { kind, id } : null;
+  // A pot in the fridge, from its jar on Today or in the kitchen.
+  if (kind === "cook") return /^[0-9a-z-]{1,40}$/.test(id) ? { kind, id } : null;
   return null;
 }
 
@@ -2190,4 +2196,29 @@ export interface KitchenFood {
   out_on: string | null;
   /** Where its owner put it; null leaves it where `lib/kitchen.ts` guesses. */
   place: Place | null;
+}
+
+/**
+ * One of your own measures: what a bowl of this dish, or one of your rotis,
+ * weighs. `food` is "food:<fdc id>", "custom:<id>", "recipe:<id>" or
+ * "cook:<id>" — or "any" for a ladle, which measures whatever it is dipped in.
+ */
+export interface Measure {
+  food: string;
+  noun: string;
+  grams: number;
+  /** A piece counted in ladles (one dosa is one ladle of batter): which ladle, and how many. */
+  ladle: string | null;
+  ladles: number | null;
+}
+
+/** One food as it was logged, and what it supplied of a nutrient over a period. */
+export interface FoodShare {
+  description: string;
+  fdc_id: number | null;
+  name: string | null;
+  /** In the nutrient's own unit, summed over the period. */
+  amount: number;
+  times: number;
+  days: number;
 }

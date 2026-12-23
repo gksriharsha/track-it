@@ -2,7 +2,11 @@ import { useCallback, useEffect, useState } from "react";
 import { deleteVessel, humanDate, listVessels, saveVessel, todayIso } from "../api";
 import type { Vessel } from "../types";
 import Info from "../components/Info";
+import Ladles from "../components/Ladles";
+import { AddRow, BoardRow, useFresh } from "../components/Board";
 import ScreenHead from "../components/ScreenHead";
+import Sheet from "../components/Sheet";
+import { useHashSheetValue } from "../lib/hashSheet";
 
 interface Props {
   /**
@@ -31,6 +35,9 @@ export default function Vessels(p: Props) {
   const [saving, setSaving] = useState(false);
 
   const back = p.onBack;
+  /** The form's sheet: "new", or the id of the row being re-weighed. In the hash, so Back closes it. */
+  const form = useHashSheetValue("form");
+  const fresh = useFresh(vessels.map((x) => `${x.id}:${x.name}:${x.grams}`));
 
   const load = useCallback(async () => {
     try {
@@ -70,6 +77,7 @@ export default function Vessels(p: Props) {
     try {
       await saveVessel(name.trim(), g, editing?.id ?? null);
       cancelEdit();
+      form.hide();
       await load();
     } catch (e) {
       setError(String(e));
@@ -86,7 +94,8 @@ export default function Vessels(p: Props) {
     ) return;
     try {
       await deleteVessel(v.id);
-      if (editing?.id === v.id) cancelEdit();
+      cancelEdit();
+      form.hide();
       await load();
     } catch (e) {
       setError(String(e));
@@ -95,30 +104,41 @@ export default function Vessels(p: Props) {
 
   return (
     <div className="screen">
-      <ScreenHead title="Vessels" onBack={back} />
+      <ScreenHead title="Bowls and ladles" onBack={back} />
 
-      {error && <p className="alert" role="alert">{error}</p>}
+      {error && form.value === null && <p className="alert" role="alert">{error}</p>}
 
-      <section className="card">
-        <div className="card__head">
-          <h2>{editing ? `Re-weigh ${editing.name}` : "Add a vessel"}</h2>
-          <Info title="Weighing a bowl or plate">
-            <p>
-              Each row here is one physical object, weighed empty once — not a kind of vessel. Two
-              bowls off the same shelf differ by a few grams, and naming them apart (“blue bowl,
-              chipped rim”) is what keeps the subtraction honest.
-            </p>
-            <p>
-              Where your scale has a tare button, use it — zeroing the empty vessel is exact. This
-              is for the plate that is already served, and for the day a bowl is sitting on a
-              plate and both of them have to come off.
-            </p>
-          </Info>
-          {editing && (
-            <button className="link card__note" onClick={cancelEdit}>cancel</button>
-          )}
+      {loading ? (
+        <div className="tiles">
+          {[0, 1, 2].map((i) => <div className="tile" key={i}><div className="skel skel--row" style={{ width: `${80 - i * 12}%` }} /></div>)}
         </div>
-        <div className="vform">
+      ) : (
+        <>
+          {vessels.length === 0 && (
+            <div className="empty">
+              <h3>Nothing weighed yet</h3>
+          <p>Weigh a bowl empty once, then weigh food in it.</p>
+            </div>
+          )}
+          {/* Most recently used first, as the list comes. */}
+          <div className="tiles">
+            {vessels.map((v) => (
+              <BoardRow key={v.id} glyph="bowl" fresh={fresh.has(`${v.id}:${v.name}:${v.grams}`)}
+                title={v.name}
+                sub={v.last_used_at ? `Last used ${humanDate(localDay(v.last_used_at)).toLowerCase()}` : "Not used yet"}
+                figure={fmt(v.grams)} unit="g"
+                onClick={() => { edit(v); form.show(v.id); }} />
+            ))}
+            <AddRow label="Weigh a new bowl or plate" onClick={() => { cancelEdit(); form.show("new"); }} />
+          </div>
+          <Ladles />
+        </>
+      )}
+
+      <Sheet open={form.value !== null} onClose={form.hide}
+        title={editing ? `Re-weigh ${editing.name}` : "Weigh a new bowl or plate"}>
+        {error && <p className="alert" role="alert">{error}</p>}
+        <div className="bform">
           <label className="vform__cell">
             <span className="group__name">Name</span>
             <input
@@ -143,59 +163,26 @@ export default function Vessels(p: Props) {
               aria-label="Empty weight in grams"
             />
           </label>
-          <button className="btn vform__go" onClick={save} disabled={saving}>
-            {saving ? "Saving…" : editing ? "Update" : "Save vessel"}
+        </div>
+        <div className="commit">
+          {editing && <button className="btn btn--danger" onClick={() => remove(editing)}>Delete</button>}
+          <Info title="Weighing a bowl or plate">
+            <p>
+              Each row here is one physical object, weighed empty once — not a kind of vessel. Two
+              bowls off the same shelf differ by a few grams, and naming them apart (“blue bowl,
+              chipped rim”) is what keeps the subtraction honest.
+            </p>
+            <p>
+              Where your scale has a tare button, use it — zeroing the empty vessel is exact. This
+              is for the plate that is already served, and for the day a bowl is sitting on a
+              plate and both of them have to come off.
+            </p>
+          </Info>
+          <button className="btn" style={{ marginLeft: "auto" }} onClick={save} disabled={saving}>
+            {saving ? "Saving…" : editing ? "Update" : "Save"}
           </button>
         </div>
-      </section>
-
-      {loading ? (
-        <div className="card">
-          {[0, 1, 2].map((i) => (
-            <div className="skel skel--row" key={i} style={{ width: `${80 - i * 12}%` }} />
-          ))}
-        </div>
-      ) : vessels.length === 0 ? (
-        <div className="empty">
-          <h3>Nothing weighed yet</h3>
-          <p>Weigh a bowl empty once, then weigh food in it.</p>
-        </div>
-      ) : (
-        <section className="card">
-          {/* The count used to be the screen's subtitle; it heads the list it
-              counts now. */}
-          <div className="card__head">
-            <h2>{vessels.length} weighed</h2>
-            <span className="card__note">most recently used first</span>
-          </div>
-          <div className="rows">
-            {vessels.map((v) => (
-              <div className="row vrow" key={v.id}>
-                <span className="row__main">
-                  <span className="row__title">{v.name}</span>
-                  <span className="row__sub">
-                    {v.last_used_at
-                      ? `last used ${humanDate(localDay(v.last_used_at)).toLowerCase()}`
-                      : "not used yet"}
-                  </span>
-                </span>
-                <span className="vrow__g num">
-                  {fmt(v.grams)}
-                  <span className="vrow__u"> g</span>
-                </span>
-                <span className="vrow__acts">
-                  <button className="btn btn--quiet vrow__btn" onClick={() => edit(v)}>
-                    Re-weigh
-                  </button>
-                  <button className="btn btn--danger vrow__btn" onClick={() => remove(v)}>
-                    Delete
-                  </button>
-                </span>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
+      </Sheet>
     </div>
   );
 }

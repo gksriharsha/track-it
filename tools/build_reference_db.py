@@ -239,6 +239,53 @@ ALIASES = {
     168106: ["papad", "papadum", "appalam", "happala"],
 }
 
+# More names for the same foods, romanised as they are usually typed: Kannada,
+# Malayalam, Marathi, Bengali, Gujarati, and gaps in Tamil and Telugu. Whole
+# words that are also English foods ("ale", "nun") are left out, because an
+# alias outranks the free-text search.
+MORE_NAMES = {
+    172427: ["uddina bele", "uzhunnu parippu", "udid dal", "kalai dal", "adad dal"],
+    174257: ["hesaru bele", "cherupayar", "mug dal", "pasi paruppu", "pesara pappu"],
+    172437: ["togari bele", "thuvara parippu", "tur dal", "tuver dal", "thuvaram paruppu"],
+    173757: ["kadale kalu", "kadala", "harbhara", "chola", "senagalu", "kondai kadalai"],
+    172421: ["masur dal", "musur dal", "mysore paruppu"],
+    173759: ["chavli", "karamani", "alasande", "vanpayar", "barbati"],
+    174288: ["kadale hittu", "kadalai maavu", "chana no lot", "harbhara pith"],
+    168893: ["godhi hittu", "gothambu podi", "gavhache pith", "godhumai maavu", "ghau no lot"],
+    168933: ["ravai", "rawa"],
+    172023: ["sajje", "bajri"],
+    168943: ["jola", "jwari", "juar"],
+    170682: ["rajgiro"],
+    168877: ["akki", "tandul", "chokha"],
+    2710168: ["tuppa", "toop", "ghi", "neyy"],
+    171284: ["mosaru", "thairu", "doi", "dahin"],
+    171265: ["haalu", "dudh"],
+    168462: ["palak soppu", "palong shak", "pasalai keerai"],
+    168417: ["nugge soppu", "muringayila", "sojne pata"],
+    169260: ["bendekai", "vendakka", "bhendi", "dherosh", "bhinda"],
+    169228: ["badanekai", "vazhuthananga", "vangi", "begun", "ringan"],
+    169232: ["sorekai", "churakka", "dudhi", "sorakkai"],
+    168394: ["hagalakai", "pavakka", "karle", "korola"],
+    168385: ["dantina soppu", "lal math", "note shak", "tandalja"],
+    169256: ["sorshe shak"],
+    170000: ["eerulli", "ulli", "peyaj", "dungli"],
+    170457: ["thakkali", "tameta"],
+    169230: ["bellulli", "veluthulli", "lasun", "rosun"],
+    169231: ["shunti", "inchi"],
+    172231: ["arishina", "halad", "holud", "haldar"],
+    171319: ["menasina pudi", "mulaku podi", "lal tikhat", "milagai thool"],
+    170923: ["jeerige", "jeerakam", "seeragam", "jire"],
+    170922: ["kothambari beeja", "malli", "dhane", "dhaniyalu"],
+    170929: ["sasive", "kaduku", "mohri", "sorshe"],
+    171324: ["menthya", "uluva", "methya"],
+    167763: ["hunase", "chinch", "tetul", "amli"],
+    170169: ["tenginakai", "thenga", "naral", "narkel", "nariyel"],
+    173468: ["meeth", "mithu"],
+    168106: ["pappadam"],
+}
+for _fid, _names in MORE_NAMES.items():
+    ALIASES[_fid] += _names
+
 # A note shown next to a hit where the USDA name is genuinely misleading.
 ALIAS_NOTES = {
     172427: "USDA files urad dal under its botanical name, Mungo beans",

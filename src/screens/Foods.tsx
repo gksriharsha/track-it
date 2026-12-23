@@ -8,6 +8,11 @@ import {
   getCustomFoodDetail,
   getFoodDetail,
   getTypicalRecipe,
+  correctComponent,
+  ANY_FOOD,
+  deleteMeasure,
+  listMeasures,
+  saveMeasure,
   getFoodForms,
   listBottles,
   listRecipes,
@@ -35,6 +40,7 @@ import type {
   CustomNutrientRow,
   FoodDetail,
   TypicalRecipe,
+  Measure,
   FoodFamily,
   FoodHit,
   FrequentFood,
@@ -51,10 +57,12 @@ import { MEALS, TYPICAL_RECIPE, describeVolume, parsePick } from "../types";
 import { fmtAmount } from "../lib/nutrient";
 import { digitsOf, weighing } from "../lib/amount";
 import { pieceText } from "../lib/pieces";
+import { HANDFUL, handfulGrams } from "../lib/handful";
 import type { Readout } from "../lib/amount";
 import { dishLabel, displayName, familyOf, familyTitle, formsLine, oneTapName, readoutOnSwitch } from "../lib/foodForms";
 import type { NamedServing } from "../lib/foodForms";
 import Amount, { AmountTitle, Dose } from "../components/Amount";
+import ThinPot from "../components/ThinPot";
 import type { Serving } from "../components/Amount";
 import { useQuickLog } from "../components/QuickLog";
 import { useAnnounce } from "../components/UndoBar";
@@ -403,8 +411,56 @@ export default function Foods(p: Props) {
     than weighing it. The window reads a count, and nothing is under that either.
   */
   const [counting, setCounting] = useState(false);
-  const counted = counting && ((pickedCustom?.food.serving_pieces != null && !!pickedCustom.food.piece_noun)
-    || (picked !== null && typical?.piece_g != null));
+  const packCounts = pickedCustom?.food.serving_pieces != null && !!pickedCustom.food.piece_noun;
+  /*
+    A measure of the user's own — a bowl of this dish, one of their rotis,
+    weighed once — or, without one, the piece a typical recipe is counted by.
+    Not for a pack that counts its own serving, a can, or a restaurant dish,
+    which are never weighed.
+  */
+  const [measures, setMeasures] = useState<Measure[]>([]);
+  useEffect(() => { listMeasures().then(setMeasures).catch(() => undefined); }, []);
+  /** Which of the food's measures the window counts by; its first where none is picked. */
+  const [by, setBy] = useState<string | null>(null);
+  const measureKey = pickedCook ? cookMeasureKey(pickedCook)
+    : pickedRecipe ? `recipe:${pickedRecipe.id}`
+    : pickedCustom ? (packCounts || pickedCustom.food.serving_ml != null || isRestaurantDish(pickedCustom.food)
+      ? null : `custom:${pickedCustom.food.id}`)
+    : picked ? `food:${picked.fdc_id}` : null;
+  /*
+    A handful, for what was eaten out of the bag and never weighed: whatever a
+    hand picks up — a reference food, or a pack sold by weight. Guessed from
+    the food (lib/handful.ts) until one handful of it is weighed, which is
+    then kept as any measure of the user's own is.
+  */
+  const handKey = pickedCustom
+    ? (pickedCustom.food.serving_ml != null || isRestaurantDish(pickedCustom.food)
+      || pickedCustom.food.piece_noun?.trim().toLowerCase() === HANDFUL ? null : `custom:${pickedCustom.food.id}`)
+    : picked && !typical ? `food:${picked.fdc_id}` : null;
+  const ownKey = measureKey ?? handKey;
+  const own = measures.filter((m) => m.food === ownKey);
+  const handG = handKey === null || own.some((m) => m.noun === HANDFUL) ? null
+    : handfulGrams(pickedCustom ? foodLabel(pickedCustom.food) : picked?.description ?? "", picked?.portions ?? []);
+  const guess: Measure | null = handKey !== null && handG !== null
+    ? { food: handKey, noun: HANDFUL, grams: handG, ladle: null, ladles: null } : null;
+  /* A ladle measures any dish out of a pot. A piece of fruit is not ladled. */
+  const ladles = pickedCook || pickedRecipe
+    ? measures.filter((m) => m.food === ANY_FOOD && !own.some((o) => o.noun === m.noun)) : [];
+  const countable = ownKey ? [...own, ...ladles, ...(guess ? [guess] : [])] : [];
+  const measure = countable.find((m) => m.noun === by) ?? countable[0] ?? null;
+  const each = measure
+    ? { noun: measure.noun, each: measure.grams, about: measure === guess,
+        of: measure.ladle === null || measure.ladles === null ? undefined
+          : measure.ladles === 0.5 ? `half a ${measure.ladle}` : pieceText(measure.ladles, measure.ladle) }
+    : picked !== null && typical?.piece_g != null && typical.piece_noun
+      ? { noun: typical.piece_noun, each: typical.piece_g } : null;
+  /** Grams in one of what the window counts, when that is not a pack's own piece. */
+  /** A pack that counts its serving is counted by its own piece, unless by the handful. */
+  const byPack = packCounts && by !== HANDFUL;
+  const eachG = counting && !byPack && each ? each.each : null;
+  const counted = counting && (packCounts || each !== null);
+  /** How much oil a typical recipe is logged with, against what it is written with. */
+  const [oil, setOil] = useState(1);
   const now = weighing(readout, measured || counted ? NO_VESSELS : ticked, vessels);
   const grams = now.net === null ? "" : String(now.net);
   const weighed: Weighed | null =
@@ -643,7 +699,15 @@ export default function Foods(p: Props) {
     setTab("foods");
     (async () => {
       try {
-        if (target.kind === "custom") {
+        if (target.kind === "cook") {
+          // A jar tapped on Today or in the kitchen: its pot, counted the way it is counted.
+          const [pots, known] = await Promise.all([listOpenCooks(), listMeasures()]);
+          const c = pots.find((x) => x.id === target.id);
+          if (!live) return;
+          if (!c) throw new Error("gone");
+          setMeasures(known);
+          await openCook(c, known);
+        } else if (target.kind === "custom") {
           const d = await getCustomFoodDetail(target.id as string);
           if (!live) return;
           setPicked(null);
@@ -759,7 +823,7 @@ export default function Foods(p: Props) {
     setError(null);
     nextPick();
     setPicked(null); setFamily(null); setPickedCustom(null); setPickedRecipe(null); setPickedCook(null);
-    setPickedSupplement(null); setTicked([]); setCounting(false);
+    setPickedSupplement(null); setTicked([]); setCounting(false); setOil(1); setBy(null);
   }
 
   /**
@@ -796,7 +860,8 @@ export default function Foods(p: Props) {
     try {
       const d = await getFoodDetail(fdcId);
       if (gen !== pickGen.current || mine !== switchSeq.current) return;
-      setReadout((r) => readoutOnSwitch(r, servingsOf(was), servingsOf(d), startGrams(d)));
+      if (counting) startCount(`food:${d.fdc_id}`, startGrams(d));
+      else setReadout((r) => readoutOnSwitch(r, servingsOf(was), servingsOf(d), startGrams(d)));
       setPicked(d);
       if (recalled || (origin === null && cuisine === null)) await recall({ fdcId });
     } catch (e) { setError(String(e)); }
@@ -809,8 +874,20 @@ export default function Foods(p: Props) {
    */
   function startOwn(d: CustomFoodDetail) {
     const byPiece = d.food.serving_pieces != null && !!d.food.piece_noun;
+    if (!byPiece && d.food.serving_ml == null && !isRestaurantDish(d.food)) {
+      startCount(`custom:${d.food.id}`, round(d.food.serving_g));
+      return;
+    }
     setCounting(byPiece);
     setNet(String(byPiece ? d.food.serving_pieces : round(d.food.serving_ml ?? d.food.serving_g)));
+  }
+
+  /** Open on one of the user's own measure of the food where they have one, else on `grams`. */
+  function startCount(key: string, grams: number, known = measures, ladled = false) {
+    // A pot is ladled out, so any ladle will do; other foods count only by a measure of their own.
+    const has = known.some((m) => m.food === key || (ladled && m.food === ANY_FOOD));
+    setCounting(has);
+    setNet(String(has ? 1 : grams));
   }
 
   /**
@@ -821,34 +898,35 @@ export default function Foods(p: Props) {
     const t = d.data_type === TYPICAL_RECIPE ? await getTypicalRecipe(d.fdc_id) : null;
     setPicked(d);
     setPickedRecipeOf(t);
-    setCounting(t?.piece_g != null);
-    setNet(String(t?.piece_g != null ? 1 : startGrams(d)));
+    if (t?.piece_g != null) { setCounting(true); setNet("1"); }
+    else startCount(`food:${d.fdc_id}`, startGrams(d));
   }
 
   /** Count pieces, or go back to weighing or measuring, starting from a serving either way. */
-  function countIn(by: boolean) {
-    if (typical?.piece_g != null) {
-      setCounting(by);
-      setNet(String(by ? 1 : round(typical.piece_g)));
+  function countIn(on: boolean, noun: string | null = by) {
+    // `noun` is the measure just tapped, which `by` does not hold until the next render.
+    if (!(packCounts && noun !== HANDFUL) && each) {
+      setCounting(on);
+      setNet(String(on ? 1 : round(each.each)));
       return;
     }
     const f = pickedCustom?.food;
     if (!f) return;
-    setCounting(by);
-    setNet(String(by && f.serving_pieces != null ? f.serving_pieces : round(f.serving_ml ?? f.serving_g)));
+    setCounting(on);
+    setNet(String(on && f.serving_pieces != null ? f.serving_pieces : round(f.serving_ml ?? f.serving_g)));
   }
 
   /*
     Opening a pot, a recipe or a supplement: what the rows of their old tabs
     did, unchanged, now that they sit in one list with everything else.
   */
-  async function openCook(c: Cook) {
+  async function openCook(c: Cook, known = measures) {
     clearPicks();
     setPickedCook(c);
     // Half of what is left, rounded — a helping, not the pot. Nothing here
     // knows how much you eat, so it is a figure to correct rather than one to
     // trust.
-    setNet(String(Math.max(1, Math.round(c.remaining_g / 2))));
+    startCount(cookMeasureKey(c), Math.max(1, Math.round(c.remaining_g / 2)), known, true);
     openAmount();
     await recall({ cookId: c.id });
     // A pot never eaten from falls back to what the cook sheet carried over
@@ -860,7 +938,7 @@ export default function Foods(p: Props) {
   async function openRecipe(r: Recipe) {
     clearPicks();
     setPickedRecipe(r);
-    setNet(String(defaultPortion(r)));
+    startCount(`recipe:${r.id}`, defaultPortion(r));
     openAmount();
     await recall({ recipeId: r.id });
     // A recipe never logged falls back to what was said in the builder.
@@ -903,7 +981,43 @@ export default function Foods(p: Props) {
         : measured ? "Enter a volume greater than zero." : "Enter a weight greater than zero.");
       return null;
     }
-    return g;
+    // A count by a measure of your own, or of a typical recipe's pieces, is
+    // logged as its weight.
+    return eachG !== null ? g * eachG : g;
+  }
+
+  /** Call what the window reads one of `noun`, and count by it from here on. */
+  async function remember(noun: string, grams: number) {
+    if (!ownKey) return;
+    try {
+      await saveMeasure(ownKey, noun, grams);
+      setMeasures(await listMeasures());
+      setBy(noun);
+      setCounting(true);
+      setNet("1");
+    } catch (e) { setError(String(e)); }
+  }
+
+  /** Call so many of the ladle the window counts by one `noun` of this dish: one dosa. */
+  async function nameLadles(noun: string, n: number) {
+    if (!measureKey || !measure) return;
+    try {
+      await saveMeasure(measureKey, noun, 0, measure.noun, n);
+      setMeasures(await listMeasures());
+      setBy(noun);
+      setNet("1");
+    } catch (e) { setError(String(e)); }
+  }
+
+  async function forget() {
+    if (!measure) return;
+    try {
+      await deleteMeasure(measure.food, measure.noun);
+      setMeasures(await listMeasures());
+      setBy(null);
+      setCounting(false);
+      setNet(String(round(measure.grams)));
+    } catch (e) { setError(String(e)); }
   }
 
   /**
@@ -994,7 +1108,7 @@ export default function Foods(p: Props) {
     try {
       // Pieces: the window read a count, and nothing was weighed.
       // A can, a carton: the window read millilitres, and nothing was weighed.
-      const id = counted ? await addCountedLogEntry(p.date, p.meal, food.id, name, g, sent)
+      const id = counted && byPack ? await addCountedLogEntry(p.date, p.meal, food.id, name, g, sent)
         : food.serving_ml != null ? await addMeasuredLogEntry(p.date, p.meal, food.id, name, g, sent)
           : weighed ? await addWeighedLogEntry(p.date, p.meal, { customFoodId: food.id }, name,
             weighed.grossG, weighed.vesselIds, sent)
@@ -1058,10 +1172,8 @@ export default function Foods(p: Props) {
 
   async function commit() {
     if (!picked) return;
-    const n = netOrError();
-    if (n === null) return;
-    // A count of a typical recipe's pieces is logged as their weight.
-    const g = counted && typical?.piece_g != null ? n * typical.piece_g : n;
+    const g = netOrError();
+    if (g === null) return;
     setSaving(true);
     try {
       // The gross weight goes over as-is; the backend does the subtraction from the
@@ -1070,6 +1182,7 @@ export default function Foods(p: Props) {
         ? await addWeighedLogEntry(p.date, p.meal, { fdcId: picked.fdc_id }, picked.description,
           weighed.grossG, weighed.vesselIds, sent)
         : await addLogEntry(p.date, p.meal, { fdcId: picked.fdc_id }, picked.description, g, sent);
+      if (typical && oil !== 1) await oilAs(id, typical, g, oil);
       const name = displayName(picked);
       setPicked(null); setFamily(null); setQuery(""); setHits([]); setTicked([]);
       setOrigin(null); setCuisine(null); setRecalled(false);
@@ -1377,7 +1490,14 @@ export default function Foods(p: Props) {
   const weigh = (lead: React.ReactNode, name: string, sub: React.ReactNode, servings: Serving[],
     onCommit: () => void, foot: React.ReactNode, note: string | null = recalledNote,
     unit: ServingUnit = "g", piece?: { noun: string; each: number }, forms: FoodFamily | null = null,
-    countOnly = false) => ({
+    countOnly = false) => {
+    const pack = piece !== undefined;
+    // A pack's own piece, with the handful beside it where it can have one.
+    const packPieces = piece && countable.length > 0 && !countOnly ? [piece, ...countable] : undefined;
+    const hand = pack && !byPack;
+    piece = (hand ? each : null) ?? piece ?? each ?? undefined;
+    const kept = (!pack || hand) && measure && measure.food !== ANY_FOOD && measure !== guess;
+    return {
     title: <AmountTitle lead={lead} name={name} sub={sub} />,
     body: (
       /* Keyed by the pick, so a change of form, or a food's forms arriving
@@ -1389,15 +1509,20 @@ export default function Foods(p: Props) {
         onClose={wide ? clearPicks : undefined}
         readout={readout} setReadout={setReadout}
         ticked={unit === "ml" || (piece && counting) ? NO_VESSELS : ticked} setTicked={setTicked}
-        servings={servings} unit={unit} per100={pickedPer100}
+        servings={(!pack || hand) && piece && counting ? [] : servings} unit={unit} per100={pickedPer100}
         piece={piece} counting={counting} onCounting={countOnly ? undefined : countIn}
+        pieces={pack ? packPieces : countable} onPiece={setBy}
+        onNameLadles={!pack && measure?.food === ANY_FOOD ? (noun, n) => void nameLadles(noun, n) : undefined}
+        measureNouns={ownKey ? [...(measureKey ? measureNouns(typical?.piece_noun ?? null) : []), ...(guess || own.some((m) => m.noun === HANDFUL) ? [HANDFUL] : [])] : undefined}
+        onRemember={(noun, g) => void remember(noun, g)}
+        onForget={kept ? () => void forget() : undefined}
         vessels={vessels} onManageVessels={p.onManageVessels}
         meal={p.meal} saving={saving} onCommit={onCommit}
         origin={origin} cuisine={cuisine} implied={implied}
         onTags={(o, c) => { setOrigin(o); setCuisine(c); setRecalled(false); }}
         recalledNote={note} foot={foot} keypad={keys} autoFocus={wide && !keys} />
     ),
-  });
+  }; };
   let panel: { title: React.ReactNode; body: React.ReactNode } | null = null;
   if (pickedCook) {
     const c = pickedCook;
@@ -1415,10 +1540,12 @@ export default function Foods(p: Props) {
             comes out at.
           </p>
         )}
-        <div className="amount__links">
-          <button className="link" onClick={() => p.onEditCook(c.id)}>Adjust this pot</button>
-          <button className="link" onClick={() => void closePot(c)}>Finished with it</button>
-        </div>
+        <ThinPot cook={c} ladle={measures.find((m) => m.food === ANY_FOOD) ?? null}
+          onChange={(next) => { setPickedCook(next); loadCooks(); }} onError={setError}
+          actions={[
+            { label: "Adjust", glyph: "pencil", onClick: () => p.onEditCook(c.id) },
+            { label: "Finished", glyph: "tick", onClick: () => void closePot(c) },
+          ]} />
       </>,
       recalled ? "From the last time you ate from this pot — change it if this helping was different." : null);
   } else if (pickedRecipe) {
@@ -1452,7 +1579,7 @@ export default function Foods(p: Props) {
     const piece = food.serving_pieces != null && food.piece_noun
       ? { noun: food.piece_noun, each: (food.serving_ml ?? food.serving_g) / food.serving_pieces }
       : undefined;
-    const byPiece = piece !== undefined && counting && food.serving_pieces != null;
+    const byPiece = piece !== undefined && counting && byPack && food.serving_pieces != null;
     panel = weigh(dish
       ? <span className="lead lead--bought" aria-hidden><Glyph name="bag" size={20} /></span>
       : <span className="lead lead--own" aria-hidden>{initials(name)}</span>,
@@ -1485,11 +1612,33 @@ export default function Foods(p: Props) {
     // A dish written down as one typical home batch: counted by the piece
     // where people count it, its figures from the lines in the (i).
     const t = typical;
-    const piece = t.piece_noun !== null && t.piece_g !== null ? { noun: t.piece_noun, each: t.piece_g } : undefined;
+    const fats = fatLines(t);
     panel = weigh(<span className="lead lead--ref" aria-hidden>{initials(t.name)}</span>,
       t.name, "Typical recipe",
       counting ? [] : picked.portions.map((pt) => ({ label: portionLabel(pt), amount: round(pt.gram_weight) })),
       commit,
+      <>
+      {fats.length > 0 && (
+        <div className="chips" role="group" aria-label={fatWord(t)}>
+          <span className="amount__note">{fatWord(t)}</span>
+          {OIL_LEVELS.map(([f, label]) => (
+            <button type="button" key={f} className="chip" aria-pressed={oil === f} onClick={() => setOil(f)}>
+              {label}
+            </button>
+          ))}
+          <Info title={`How much ${fatWord(t).toLowerCase()}`}>
+            <p>
+              The recipe is written with {Math.round(fats.reduce((n, l) => n + l.raw_g, 0))} g
+              of {fatWord(t).toLowerCase()} in a batch. Less is half of that and more is half as
+              much again; none leaves it out, for a dish steamed, baked or air-fried instead.
+            </p>
+            <p>
+              The figure above stays as written. The entry is logged with the amount chosen here,
+              and shows as corrected.
+            </p>
+          </Info>
+        </div>
+      )}
       <div className="amount__note amount__typical">
         <span>Valued from a typical home recipe</span>
         <Info title={`What ${t.name} assumes`}>
@@ -1512,8 +1661,9 @@ export default function Foods(p: Props) {
             own recipe, or a pot you weighed, is closer to what you ate.
           </p>
         </Info>
-      </div>,
-      recalledNote, "g", piece);
+      </div>
+      </>,
+      recalledNote);
   } else if (picked) {
     // A food in several forms is titled by the name they share, with its
     // forms as chips under it; its full USDA name, the one the day will
@@ -2257,4 +2407,45 @@ function volumeOfDrink(b: Bottle, grams: number): number {
     if (capacity > 0) return (grams * b.volume_ml) / capacity;
   }
   return grams / 0.9982;
+}
+
+/** A pot is measured as its recipe is, so a bowl of dal is the same bowl next week. */
+function cookMeasureKey(c: Cook): string {
+  return c.recipe_id ? `recipe:${c.recipe_id}` : `cook:${c.id}`;
+}
+
+/** What a measure can be called: the dish's own piece first, then what is on the counter. */
+function measureNouns(piece: string | null): string[] {
+  return [...new Set([...(piece ? [piece] : []), "bowl", "ladle", "glass", "spoon", "piece"])];
+}
+
+/** How much of a typical recipe's oil is logged, against what it is written with. */
+const OIL_LEVELS: [number, string][] = [[0, "None"], [0.5, "Less"], [1, "As written"], [1.5, "More"]];
+
+/** The lines of a typical recipe that are cooking fat. */
+function fatLines(t: TypicalRecipe): TypicalRecipe["lines"] {
+  return t.lines.filter((l) => l.role === "food" && /\b(oil|ghee|butter)\b/i.test(l.ingredient));
+}
+
+/** "Oil", "Ghee", "Oil and ghee": the fat as the recipe names it. */
+function fatWord(t: TypicalRecipe): string {
+  const names = [...new Set(fatLines(t).map((l) => l.ingredient.toLowerCase()))].join(" and ");
+  return names.charAt(0).toUpperCase() + names.slice(1);
+}
+
+/**
+ * Re-weigh the fat in a helping of a typical recipe just logged: each fat
+ * line at `factor` times its written share of `grams`, or left out at zero.
+ * An entry's parts are the recipe's lines without its water, in order.
+ */
+// shortcut: the batch's cooked weight is not changed for the oil left out or
+// added, a few percent on a fried dish; fold into the backend's valuation if
+// that ever matters.
+async function oilAs(entryId: string, t: TypicalRecipe, grams: number, factor: number) {
+  const parts = t.lines.filter((l) => l.role !== "water" && l.raw_g > 0);
+  // Last first: leaving a part out moves every part after it up one.
+  for (let i = parts.length - 1; i >= 0; i--) {
+    if (!fatLines(t).includes(parts[i])) continue;
+    await correctComponent(entryId, i, factor === 0 ? null : (parts[i].raw_g * grams / t.cooked_g) * factor);
+  }
 }

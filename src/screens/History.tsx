@@ -1,9 +1,15 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { getRange, humanDate, shiftIso, todayIso } from "../api";
+import NutrientFoods from "../components/NutrientFoods";
 import NutrientRow from "../components/NutrientRow";
+import { FASTS, chosenFasts, fastsOn, saveChosenFasts } from "../lib/fasts";
+import { useHashSheet, useHashSheetValue } from "../lib/hashSheet";
+import Sheet from "../components/Sheet";
+import Info from "../components/Info";
 import type { DaySummary, NutrientTotal, RangeView, TagBreakdown } from "../types";
 import { ORIGIN_LABEL } from "../types";
 import { perDay, read } from "../lib/nutrient";
+import { BoardRow } from "../components/Board";
 import ScreenHead from "../components/ScreenHead";
 
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -15,9 +21,11 @@ interface Props {
   /** Open the spreadsheet importer. Reached from here because this is the
    * screen that already shows past days — the natural place to add to them. */
   onImport: () => void;
+  /** Trends, which opens from here now that it has no slot in the bar. */
+  onOpenTrends: () => void;
 }
 
-export default function History({ onPickDate, onImport }: Props) {
+export default function History({ onPickDate, onImport, onOpenTrends }: Props) {
   const today = todayIso();
   const [month, setMonth] = useState(() => today.slice(0, 7)); // YYYY-MM
   const [preset, setPreset] = useState<Preset>("30");
@@ -27,6 +35,14 @@ export default function History({ onPickDate, onImport }: Props) {
   const [monthData, setMonthData] = useState<RangeView | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const foods = useHashSheetValue("nutrient");
+  const fastSheet = useHashSheet("sheet", "fasts");
+  const [fasts, setFasts] = useState(chosenFasts);
+  function toggleFast(id: string) {
+    const next = fasts.includes(id) ? fasts.filter((f) => f !== id) : [...fasts, id];
+    saveChosenFasts(next);
+    setFasts(next);
+  }
 
   // The range the averages cover, derived from the preset.
   const range = useMemo(() => {
@@ -91,6 +107,10 @@ export default function History({ onPickDate, onImport }: Props) {
 
       {error && <p className="alert" role="alert">{error}</p>}
 
+      <div className="tiles">
+        <BoardRow glyph="repeat" tone="ref" title="Trends" sub="How the last few weeks have gone" onClick={onOpenTrends} />
+      </div>
+
       {/* ── Calendar ─────────────────────────────────────────── */}
       <section className="card">
         {/* Drawn arrows in bounded buttons, not bare “‹” and “›” glyphs.
@@ -152,6 +172,7 @@ export default function History({ onPickDate, onImport }: Props) {
                 iso={iso}
                 today={today}
                 day={byDate.get(iso) ?? null}
+                fasts={fastsOn(iso, fasts)}
                 maxKcal={maxKcal}
                 onPick={onPickDate}
               />
@@ -174,8 +195,37 @@ export default function History({ onPickDate, onImport }: Props) {
             <span className="callegend__sw is-supplement" aria-hidden />
             supplement only
           </span>
+          {fasts.length > 0 && (
+            <span className="callegend__item">
+              <span className="cal__fast cal__fast--key" aria-hidden />
+              fasting day
+            </span>
+          )}
+          <button className="link" onClick={fastSheet.show} aria-haspopup="dialog">Fasting days</button>
         </div>
       </section>
+
+      <Sheet open={fastSheet.open} onClose={fastSheet.hide} title="Fasting days">
+        <div className="info__body">
+          <p>
+            Mark the days you keep on the calendar and on the day itself.{" "}
+            <Info title="How the days are worked out">
+              <p>
+                Lunar days are worked out from the moon at 6 in the morning on this device's clock,
+                and Ramadan from the Umm al-Qura calendar. An almanac for your town, or a moon
+                sighting, can put one a day either side.
+              </p>
+            </Info>
+          </p>
+          <div className="chips">
+            {FASTS.map((f) => (
+              <button key={f.id} className="chip" aria-pressed={fasts.includes(f.id)} onClick={() => toggleFast(f.id)}>
+                {f.name}
+              </button>
+            ))}
+          </div>
+        </div>
+      </Sheet>
 
       {/* ── Where it came from, and what it was ──────────────── */}
       <section className="card">
@@ -272,18 +322,21 @@ export default function History({ onPickDate, onImport }: Props) {
                   Furthest from their reference figure
                 </div>
                 <div className="rows">
-                  {worst.map(({ t }) => <NutrientRow key={t.id} t={t} />)}
+                  {worst.map(({ t }) => <NutrientRow key={t.id} t={t} onOpen={() => foods.show(String(t.id))} />)}
                 </div>
               </>
             )}
 
             <div className="group__name" style={{ marginTop: "var(--s5)" }}>All nutrients</div>
             <div className="rows">
-              {averaged.map((t) => <NutrientRow key={t.id} t={t} />)}
+              {averaged.map((t) => <NutrientRow key={t.id} t={t} onOpen={() => foods.show(String(t.id))} />)}
             </div>
           </>
         )}
       </section>
+
+      <NutrientFoods t={averaged.find((t) => String(t.id) === foods.value) ?? null}
+        from={range.from} to={range.to} days={daysLogged} onClose={foods.hide} />
     </div>
   );
 }
@@ -313,12 +366,15 @@ function CalendarCell({
   iso,
   today,
   day,
+  fasts,
   maxKcal,
   onPick,
 }: {
   iso: string;
   today: string;
   day: DaySummary | null;
+  /** The fasts the user keeps that fall on this day, by name. */
+  fasts: string[];
   maxKcal: number;
   onPick: (iso: string) => void;
 }) {
@@ -337,8 +393,9 @@ function CalendarCell({
       className={`cal__day${iso === today ? " is-today" : ""}${day ? " has-data" : ""}`}
       onClick={() => onPick(iso)}
       disabled={iso > today}
-      aria-label={label}
+      aria-label={fasts.length > 0 ? `${label}, ${fasts.join(", ")}` : label}
     >
+      {fasts.length > 0 && <span className="cal__fast" aria-hidden />}
       <span className="cal__n tnum">{Number(iso.slice(8))}</span>
       {day && (
         <>

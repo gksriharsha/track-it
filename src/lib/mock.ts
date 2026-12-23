@@ -22,6 +22,7 @@
  * exists to distinguish.
  */
 import { LABEL_NUTRIENTS, TYPICAL_RECIPE } from "../types";
+import type { Measure } from "../types";
 import { ACTIVITY_TABLE, exportActivity } from "./mockActivity";
 import {
   BOTTLES,
@@ -534,6 +535,13 @@ const RESTAURANT_DISHES: FrequentFood[] = [
 
 /* ── the library ────────────────────────────────────────────────────────── */
 
+/** A bowl of the fixture's dal recipe, so the count is there to see. */
+let MEASURES: Measure[] = [
+  { food: "any", noun: "ladle", grams: 90, ladle: null, ladles: null },
+  { food: "cook:c-batter", noun: "dosa", grams: 90, ladle: "ladle", ladles: 1 },
+  { food: "cook:c-batter", noun: "idli", grams: 45, ladle: "ladle", ladles: 0.5 },
+];
+
 const VESSELS: Vessel[] = [
   { id: "v1", name: "Small steel bowl", grams: 68, last_used_at: "2026-09-05T18:20:00Z" },
   { id: "v2", name: "Dinner plate", grams: 412, last_used_at: "2026-09-05T13:05:00Z" },
@@ -562,11 +570,12 @@ function pot(id: string, name: string, daysAgo: number, yieldG: number, weighed:
     id, recipe_id: null, name, cooked_on: cookedOn, cooked_at: `${cookedOn}T08:30:00Z`, scale: 1,
     expected_yield_g: yieldG, weighed_yield_g: weighed ? yieldG : null, gross_g: null, tare_g: null,
     tare_note: null, default_origin: "home", default_cuisine: "South Indian", notes: null,
-    finished_at: null, ingredients: [], logged_g: loggedG, yield_g: yieldG,
+    finished_at: null, water_g: 0, thin: 1, ingredients: [], logged_g: loggedG, yield_g: yieldG,
     remaining_g: Math.max(0, yieldG - loggedG),
   };
 }
 const COOKS: Cook[] = [
+  pot("c-batter", "Dosa batter", 2, 2000, true, 500),
   pot("c-dal-tadka", "Dal tadka", 0, 1140, false, 540),
   pot("c-sambar", "Sambar", 5, 1680, true, 780),
 ];
@@ -1203,6 +1212,34 @@ const TABLE: Record<string, (a: Record<string, unknown>) => unknown> = {
   list_nutrients: () => meta(),
   get_goals: () => goals(),
   list_vessels: () => VESSELS,
+  // As the backend lists them: a piece counted in ladles at what its ladle weighs now.
+  list_measures: () => MEASURES.map((m) => {
+    const l = m.ladle === null ? undefined : MEASURES.find((x) => x.food === "any" && x.noun === m.ladle);
+    return l && m.ladles !== null ? { ...m, grams: l.grams * m.ladles } : m;
+  }),
+  save_measure: (a) => {
+    MEASURES = [...MEASURES.filter((m) => !(m.food === a.food && m.noun === a.noun)),
+      { food: String(a.food), noun: String(a.noun), grams: Number(a.grams),
+        ladle: a.ladle == null ? null : String(a.ladle), ladles: a.ladles == null ? null : Number(a.ladles) }];
+    return undefined;
+  },
+  delete_measure: (a) => {
+    MEASURES = MEASURES.filter((m) => !(m.food === a.food && m.noun === a.noun));
+    return undefined;
+  },
+  // The backend's `thinned`: only what is left is diluted.
+  thin_cook: (a) => {
+    const c = COOKS.find((x) => x.id === a.id) ?? COOKS[0];
+    const made = c.weighed_yield_g ?? c.expected_yield_g;
+    if (a.waterG == null) { c.water_g = 0; c.thin = 1; }
+    else { const w = Number(a.waterG); c.thin *= (c.remaining_g + w) / c.remaining_g; c.water_g += w; }
+    c.yield_g = made * c.thin;
+    c.remaining_g = Math.max(0, made + c.water_g - c.logged_g);
+    return structuredClone(c);
+  },
+  // The same foods whatever the nutrient: the fixture has names to draw, not arithmetic.
+  nutrient_foods: () => [["Dal", 14, 9], ["Rice, white", 6, 12], ["Spinach, boiled", 3.5, 4], ["Oats, raw", 2, 5]]
+    .map(([description, amount, times]) => ({ description, fdc_id: null, name: null, amount, times, days: times })),
   // A copy: logging from a bottle moves its `last_used_at`, and handing back
   // the same array would let React skip the re-render that shows it.
   list_bottles: () => structuredClone(BOTTLES),
@@ -1386,6 +1423,8 @@ const TABLE: Record<string, (a: Record<string, unknown>) => unknown> = {
   // A plate weighed with vessels under it is logged at what is left once they
   // come off, as the backend does, from the library here.
   add_log_entry: (a) => {
+    const typical = TYPICAL.find((t) => t.fdc_id === Number(a.fdcId));
+    if (typical) a = { ...a, lines: typical.lines, cookedG: typical.cooked_g };
     if (a.grossG == null) return DAY_TABLE.add_log_entry(a);
     const ids = (a.vesselIds as string[] | null) ?? [];
     const tare = VESSELS.filter((v) => ids.includes(v.id)).reduce((t, v) => t + v.grams, 0);

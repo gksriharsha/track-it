@@ -27,6 +27,8 @@ import type {
   TypicalRecipe,
   FoodFamily,
   FoodHit,
+  FoodShare,
+  Measure,
   FrequentFood,
   ImportRowInput,
   ImportSummary,
@@ -571,6 +573,14 @@ export const finishCook = (id: string, finished = true) =>
   invoke<void>("finish_cook", { id, finished });
 
 export const deleteCook = (id: string) => invoke<void>("delete_cook", { id });
+
+/**
+ * Stir water into what is left of a pot, to loosen a batter gone stiff: every
+ * helping from then on is valued as that much less of the dish. `null` takes
+ * all of its water back out. Days already logged do not move.
+ */
+export const thinCook = (id: string, waterG: number | null) =>
+  invoke<Cook>("thin_cook", { id, waterG });
 
 export const listCustomFoods = () => invoke<CustomFood[]>("list_custom_foods");
 
@@ -1178,3 +1188,22 @@ export const correctComponent = (entryId: string, ordinal: number, grams: number
 
 /** What is usually had together at a sitting, or nothing when it is not two things. */
 export const usualTogether = (meal: Meal) => invoke<FrequentFood[]>("usual_together", { meal });
+
+/** Every measure of your own: a bowl of this dish, one of your rotis. */
+export const listMeasures = () => invoke<Measure[]>("list_measures");
+
+/** The `food` of a ladle, which measures any food. */
+export const ANY_FOOD = "any";
+
+/**
+ * Sets one of the food's measures, replacing the one of that name. With
+ * `ladles`, it is that many of the ladle named and `grams` is not read.
+ */
+export const saveMeasure = (food: string, noun: string, grams: number, ladle?: string, ladles?: number) =>
+  invoke<void>("save_measure", { food, noun, grams, ladle: ladle ?? null, ladles: ladles ?? null });
+
+export const deleteMeasure = (food: string, noun: string) => invoke<void>("delete_measure", { food, noun });
+
+/** Which foods a nutrient came from between two days, the largest supplier first. */
+export const nutrientFoods = (nutrientId: number, from: string, to: string) =>
+  invoke<FoodShare[]>("nutrient_foods", { nutrientId, from, to });

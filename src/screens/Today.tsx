@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  copyEntries, deleteLogEntry, frequentFoods, getDay, getRange, humanDate, moveEntries, reorderEntries,
-  restoreLogEntry, shiftIso, todayIso, usualTogether,
+  copyEntries, deleteLogEntry, frequentFoods, getDay, humanDate, listMeasures, listOpenCooks, moveEntries,
+  reorderEntries, restoreLogEntry, shiftIso, todayIso, usualTogether,
 } from "../api";
-import type { DayView, EntryBreakdown, FrequentFood, LogEntry, Meal } from "../types";
+import type { Cook, DayView, EntryBreakdown, FrequentFood, LogEntry, Meal, Measure } from "../types";
 import { MEALS } from "../types";
-import { dayFigure, energyShares, mealFigure, rowFigure } from "../lib/energy";
+import { mealFigure, rowFigure } from "../lib/energy";
+import { foodColour } from "../lib/foodColour";
 import { leadOf, rowSub } from "../lib/entryText";
+import { chosenFasts, fastsOn } from "../lib/fasts";
 import { displayName, oneTapName } from "../lib/foodForms";
 import { useHashSheet, useHashSheetValue } from "../lib/hashSheet";
 import { byPlace, shifted } from "../lib/rearrange";
@@ -19,8 +21,9 @@ import EntrySheet from "../components/EntrySheet";
 import Flap from "../components/Flap";
 import Glyph from "../components/Glyph";
 import Info from "../components/Info";
+import Jars from "../components/Jars";
+import Plate from "../components/Plate";
 import { useQuickLog } from "../components/QuickLog";
-import { summarise } from "../components/Spread";
 import { useAnnounce } from "../components/UndoBar";
 import WeekStrip, { stripDays } from "../components/WeekStrip";
 
@@ -44,26 +47,26 @@ interface Props {
   /** The Add screen's Activity tab, and a session already on this day. */
   onAddActivity: () => void;
   onOpenActivity: (id: string) => void;
+  /** Add, opened on a pot in the fridge, to serve from it. */
+  onServePot: (cookId: string) => void;
 }
 
 /**
- * The day, as a departure board: each record a white cell on the grey page,
- * every figure lined up in one column on the right.
+ * The day, as a kitchen: a plate, what is in the fridge, and what was eaten.
  *
- * The look was chosen by the user from rendered options (October 2026), after
- * a first redesign set the day as a hairline-ruled ledger on an off-white
- * page and read as a printed document. What it kept from that ledger, and
- * from the screen before it, is the order and the honesty:
+ * The look was chosen by the user from rendered options (December 2026), in
+ * place of the "departure board" of white cells on a grey page. It keeps that
+ * screen's order and its honesty:
  *
- * - The day's energy leads, in the normal width (a period's figures are set
- *   wide; a day's are not), with how the day's protein, carbohydrate and fat
- *   split it, and the month's middle day beside it so the day is read against
- *   the period rather than against a target. It opens the day's nutrients as
- *   a sheet, each reference figure named beside its amount (`DaySheet`).
- * - Each food is its own tile, led by a mark of where it came from: a pot for
- *   home cooking, initials for a food of your own, an outline for anything
- *   bought (`leadOf`). Its state — "≥", "—", "pot not weighed" — is on its
- *   line, and the whole tile opens it (`EntrySheet`).
+ * - The plate leads: the day's energy as a ring of the foods that made it,
+ *   protein inside it, and one figure in the middle — energy, or whichever
+ *   ring was pressed (`Plate`). The middle opens the day's nutrients as a
+ *   sheet (`DaySheet`). Water and activity are the two tiles beside it.
+ * - The pots in the fridge stand under it as jars, each one tap from serving.
+ * - The sittings are set on one sheet. Each food is a row, led by a dot of
+ *   its own colour — the colour of its segment on the plate and of its jar.
+ *   Its state — "≥", "—", "pot not weighed" — is on its line, and the whole
+ *   row opens it (`EntrySheet`).
  * - Logging again is one tap from the meal it belongs to: an empty sitting
  *   offers what is usually had at it.
  * - What each figure means and how it was arrived at is behind an (i).
@@ -116,22 +119,14 @@ export default function Today(p: Props) {
   changed.current = () => p.onChanged();
   const onChanged = useCallback(() => changed.current(), []);
 
-  /*
-    A middle day of the last thirty — the figure Trends opens on, computed by
-    the same function from the same days, so Today and Trends cannot give two
-    answers for one month. Re-read whenever the day is, because a write here
-    moves the month too. Null below the five logged days a middle needs.
-  */
-  const [middle, setMiddle] = useState<number | null>(null);
+  /* The pots in the fridge and what each is counted by, for the shelf under
+     the plate. Re-read with the day: serving from one, or thinning it, moves it. */
+  const [pots, setPots] = useState<Cook[]>([]);
+  const [measures, setMeasures] = useState<Measure[]>([]);
   useEffect(() => {
     let live = true;
-    const to = todayIso();
-    getRange(shiftIso(to, -29), to)
-      .then((r) => {
-        const kcal = r.days.filter((d) => d.food_items > 0 && d.kcal !== null).map((d) => d.kcal as number);
-        if (live) setMiddle(summarise(kcal)?.median ?? null);
-      })
-      .catch(() => { if (live) setMiddle(null); });
+    listOpenCooks().then((c) => { if (live) setPots(c); }).catch(() => {});
+    listMeasures().then((m) => { if (live) setMeasures(m); }).catch(() => {});
     return () => { live = false; };
   }, [day]);
 
@@ -334,7 +329,7 @@ export default function Today(p: Props) {
           )}
           <div className="daybar__title">
             <h1 aria-live="polite">{select.open ? `${acting.length} picked` : title}</h1>
-            <p className="daybar__date">{dateLine}</p>
+            <p className="daybar__date">{[dateLine, ...fastsOn(p.date, chosenFasts())].join(", ")}</p>
           </div>
           {p.canGoForward && !select.open && (
             <button className="btn btn--quiet daybar__today" onClick={p.onToday}>Today</button>
@@ -346,60 +341,78 @@ export default function Today(p: Props) {
       <div className="day-log">
         {p.loading ? (
           <Skeleton />
-        ) : entries.length === 0 || onlyWater ? (
-          /* One line. Not "your first food": on a day already behind you,
-             there is nothing first about it. And no button: each sitting's +
-             is right under it, and the bar's own + (the sidebar's, on a
-             desktop) is the screen's one filled action — a second "Add food"
-             here was two primary buttons doing one thing. */
-          <div className="day-empty">
-            <p>
-              {onlyWater
-                ? isToday ? "No food logged yet today." : "No food logged on this day."
-                : isToday ? "Nothing logged yet today." : "Nothing logged on this day."}
-            </p>
-          </div>
         ) : (
-          <DayFigure day={day!} isToday={isToday} middle={middle} onOpen={daySheet.show} />
+          /* The plate, and beside it the two things a day holds that are not
+             food. Drawn on an empty day too: water and a walk can be on it. */
+          <div className="bento">
+            <div className="bento__plate">
+              {day && (
+                <Plate day={day} entries={entries.filter((e) => e.meal !== null)} breakdown={breakdown}
+                  empty={entries.length === 0 || onlyWater ? (isToday ? "Nothing logged yet today" : "Nothing logged") : null}
+                  onOpen={daySheet.show} />
+              )}
+              <Info title="Reading the plate">
+                <p>
+                  The outer ring is the day's energy, a segment for each food in that food's own
+                  colour. The inner ring is protein. Press a ring to put its figure in the middle;
+                  press the middle for every nutrient.
+                </p>
+                <p>
+                  Each ring fills toward what your day is read against in About you, and is not a
+                  score. Where a day is only partly measured the figure reads “≥”, at least this
+                  much, and where nothing could be measured, “—”. Neither is counted as zero.
+                  Water is not in it, and activity is not taken off it.
+                </p>
+              </Info>
+            </div>
+            <DayWater date={p.date} entries={water} onOpen={entrySheet.show}
+              onAdd={p.onAddWater} onChanged={onChanged} />
+            {/* On an empty day too: a day with nothing eaten on it can still have had a walk in it. */}
+            <ActivityCard date={p.date} canAdd onAdd={p.onAddActivity} onOpen={p.onOpenActivity} />
+          </div>
         )}
 
-        {!p.loading && MEALS.map((m) => (
-          <MealGroup
-            key={m}
-            meal={m}
-            date={p.date}
-            entries={entries.filter((e) => e.meal === m)}
-            breakdown={breakdown}
-            subtotal={day?.meals.find((x) => x.meal === m)?.energy ?? null}
-            usual={usual[m] ?? []}
-            together={together[m] ?? []}
-            before={(before?.entries ?? []).filter((e) => e.meal === m)}
-            beforeBreakdown={(e) => before?.breakdowns.find((b) => b.entry_id === e.id)}
-            beforeLabel={isToday ? "yesterday" : "the day before"}
-            picked={select.open ? picked : null}
-            onPick={toggle}
-            onHold={hold}
-            drag={drag}
-            onDragAt={dragAt}
-            onDragEnd={dragEnd}
-            onOpen={entrySheet.show}
-            onAdd={p.onAddFood}
-            onChanged={onChanged}
-          />
-        ))}
+        {!p.loading && pots.length > 0 && (
+          <section className="day-fridge" aria-labelledby="day-fridge">
+            <h2 id="day-fridge" className="sf-h">In the fridge</h2>
+            <Jars pots={pots} measures={measures} onOpen={(c) => p.onServePot(c.id)} />
+          </section>
+        )}
+
+        {/* The sittings, typeset on one sheet. */}
+        {!p.loading && (
+          <div className="meals">
+            {MEALS.map((m) => (
+              <MealGroup
+                key={m}
+                meal={m}
+                date={p.date}
+                entries={entries.filter((e) => e.meal === m)}
+                breakdown={breakdown}
+                subtotal={day?.meals.find((x) => x.meal === m)?.energy ?? null}
+                usual={usual[m] ?? []}
+                together={together[m] ?? []}
+                before={(before?.entries ?? []).filter((e) => e.meal === m)}
+                beforeBreakdown={(e) => before?.breakdowns.find((b) => b.entry_id === e.id)}
+                beforeLabel={isToday ? "yesterday" : "the day before"}
+                picked={select.open ? picked : null}
+                onPick={toggle}
+                onHold={hold}
+                drag={drag}
+                onDragAt={dragAt}
+                onDragEnd={dragEnd}
+                onOpen={entrySheet.show}
+                onAdd={p.onAddFood}
+                onChanged={onChanged}
+              />
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="day-side">
-        {!p.loading && (
-          <DayWater date={p.date} entries={water} onOpen={entrySheet.show}
-            onAdd={p.onAddWater} onChanged={onChanged} />
-        )}
-        {/* Outside the empty branch on purpose: a day with nothing eaten on it
-            can still have had a walk in it. */}
-        <ActivityCard date={p.date} canAdd onAdd={p.onAddActivity} onOpen={p.onOpenActivity} />
-        {/* Last, because it is a footnote to the day and not a headline; and
-            there on an empty day too, which is exactly when there may be most
-            to say — a fast, a day away, a day you gave up weighing. */}
+        {/* A footnote to the day and not a headline; and there on an empty day
+            too, which is exactly when there may be most to say. */}
         <DayNote date={p.date} />
       </div>
 
@@ -415,88 +428,6 @@ export default function Today(p: Props) {
         count={acting.length} date={p.date} onClose={target.hide} onConfirm={place} />
       <DaySheet day={day} label={p.label} open={daySheet.open} onClose={daySheet.hide}
         onOpenProfile={p.onOpenProfile} />
-    </div>
-  );
-}
-
-/**
- * What the day came to: its energy, and where that energy came from.
- *
- * This was the anchor of the app once: a 52px serif figure over a green bar
- * filling toward a target, over "498 left of 2,240". The bar here is not
- * that bar. It is a share of a whole — how the day's protein, carbohydrate
- * and fat split the energy they carry (`energyShares`) — so it says what the
- * day was made of and has nothing to fill. The figure beside the energy is
- * the month's middle day, the one Trends opens on, never a target: a day is
- * a noisy sample, and the period is what it is read against.
- *
- * Each figure reads in the three states. A day only partly measured says "≥",
- * one with no figure "—", and never 0. They are read over what was EATEN: the
- * backend leaves water out of them, and a pill that states none of them, so
- * the day is the sum of its sittings and a litre of water cannot pass a day
- * of unmeasured food off as a measured one. With any of the three unmeasured
- * there is no bar, rather than a split of the other two.
- */
-function DayFigure({ day, isToday, middle, onOpen }: {
-  day: DayView;
-  isToday: boolean;
-  middle: number | null;
-  onOpen: () => void;
-}) {
-  const t = (id: number) => day.totals.find((x) => x.id === id)?.total;
-  const kcal = dayFigure(t(1008));
-  const shares = energyShares(t(1003), t(1005), t(1004));
-  const parts = [
-    { key: "protein", name: "Protein", grams: dayFigure(t(1003)), share: shares?.protein },
-    { key: "carbs", name: "Carbs", grams: dayFigure(t(1005)), share: shares?.carbs },
-    { key: "fat", name: "Fat", grams: dayFigure(t(1004)), share: shares?.fat },
-  ];
-  const sub = [
-    isToday ? "so far today" : null,
-    middle !== null ? `middle day of the last 30: ${Math.round(middle).toLocaleString()}` : null,
-  ].filter(Boolean).join(", ");
-  return (
-    <div className="dayfig">
-      <button className="dayfig__open" onClick={onOpen} aria-haspopup="dialog"
-        aria-label={`Every nutrient for the day: ${kcal} kcal, ${parts.map((x) => `${x.name.toLowerCase()} ${x.grams} grams`).join(", ")}`}>
-        <span className="dayfig__kcal tnum"><Flap value={kcal} id="day" /><span className="dayfig__unit">kcal</span></span>
-        {sub && <span className="dayfig__sub">{sub}</span>}
-        {shares && (
-          <span className="share" aria-hidden>
-            {parts.map((x) => <i key={x.key} className={`share__${x.key}`} style={{ flexGrow: x.share }} />)}
-          </span>
-        )}
-        <span className="share__key tnum">
-          {parts.map((x) => (
-            <span key={x.key}>
-              {shares && <b className={`share__${x.key}`} aria-hidden />}
-              {x.name} {x.grams} g{shares && <em> {x.share}%</em>}
-            </span>
-          ))}
-        </span>
-      </button>
-      <Info title="How the day's energy is counted">
-        <p>
-          Added up from every entry, the same way each row's figure is, from the values each entry
-          was frozen with. Water is not in it, and nor is a supplement whose label states none of
-          protein, carbohydrate and fat.
-        </p>
-        <p>
-          Where at least four-fifths of what was eaten, by weight, has a figure, the day reads as a
-          figure, and the day's sheet says how much of it was measured. Where less does, it reads
-          “≥” — at least this much — and where nothing could be measured, “—”. Neither is counted
-          as zero.
-        </p>
-        <p>
-          The bar is how protein, carbohydrate and fat split the energy the three of them carry, at
-          4, 4 and 9 kcal a gram, over what is accounted for of each. It is a share of the day, not
-          progress toward anything, and it is left out when any of the three has no figure.
-        </p>
-        <p>
-          The middle day is the one Trends shows for the last 30 days: half the days logged came to
-          less, half to more. Activity is not taken off either figure.
-        </p>
-      </Info>
     </div>
   );
 }
@@ -796,7 +727,7 @@ function EntryTile({ e, b, onOpen, onHold, picked, onPick, onDragAt, onDragEnd, 
 function Lead({ e }: { e: LogEntry }) {
   const l = leadOf(e);
   return (
-    <span className={`lead lead--${l.kind}`} aria-hidden>
+    <span className={`lead lead--${l.kind}`} style={{ ["--food" as string]: foodColour(displayName(e)) }} aria-hidden>
       {"initials" in l ? l.initials : <Glyph name={l.glyph} size={20} />}
     </span>
   );

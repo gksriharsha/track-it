@@ -6,7 +6,6 @@ import Nutrients from "./screens/Nutrients";
 import Recipes from "./screens/Recipes";
 import CookSheet from "./screens/CookSheet";
 import History from "./screens/History";
-import Library from "./screens/Library";
 import You from "./screens/You";
 import Vessels from "./screens/Vessels";
 import Bottles from "./screens/Bottles";
@@ -37,7 +36,7 @@ import LogSheet from "./components/LogSheet";
 import { AnnounceProvider } from "./components/UndoBar";
 import { MOD, isAndroid, useHotkeys } from "./lib/desktop";
 import { announceHashMoved, setSheetNavigator, useHashSheet } from "./lib/hashSheet";
-import { parseHash, planBack, planBackFrom, planLaunch, planReset, planTab } from "./lib/nav";
+import { planBack, planBackFrom, planLaunch, planReset, planTab } from "./lib/nav";
 import type { HistoryOp } from "./lib/nav";
 import { getDay, humanDate, shiftIso, takeWidgetLanding, todayIso } from "./api";
 import type { DayView, Meal } from "./types";
@@ -60,7 +59,7 @@ const TABS = [
   { id: "today", label: "Today" },
   { id: "nutrients", label: "Nutrients" },
   { id: "history", label: "Days" },
-  { id: "library", label: "Library" },
+  { id: "library", label: "Kitchen" },
   { id: "you", label: "You" },
 ] as const;
 
@@ -80,13 +79,28 @@ const TABS = [
  * the eye reads left to right.
  */
 const BAR_LEFT = [
-  { id: "statistics", label: "Trends" },
   { id: "today", label: "Today" },
+  { id: "library", label: "Kitchen" },
 ] as const;
-const BAR_RIGHT = [{ id: "history", label: "Days" }] as const;
+const BAR_RIGHT = [
+  { id: "history", label: "Days" },
+  { id: "you", label: "You" },
+] as const;
 
-/** The three ids the bar carries, for the checks that ask "is this a root?". */
-const BAR_IDS: readonly string[] = [...BAR_LEFT, ...BAR_RIGHT].map((t) => t.id);
+/**
+ * What lights each bar slot besides the place itself (chosen from rendered
+ * options, December 2026: "Kitchen is a tab"). Everything you own sits under
+ * Kitchen and the account under You, so nothing is behind a "More" any longer.
+ * Trends is home and still stands behind every tab; it opens from the top of
+ * Days, which is what keeps Days lit while it shows.
+ */
+const BAR_UNDER: Record<string, readonly string[]> = {
+  today: ["nutrients"],
+  library: ["kitchen", "shelves", "fridge", "pantry", "container", "container-edit", "recipes",
+    "custom-foods", "supplements", "vessels", "bottles"],
+  history: ["statistics"],
+  you: ["profile", "allergies", "settings", "household", "backup", "nudges"],
+};
 
 /**
  * Where the bar itself does not belong.
@@ -138,9 +152,8 @@ const NAV_ICON: Record<string, ReactNode> = {
   ),
   library: (
     <>
-      <path d="M12 4l8 4-8 4-8-4z" strokeLinejoin="round" />
-      <path d="M4 12l8 4 8-4" strokeLinecap="round" strokeLinejoin="round" />
-      <path d="M4 16l8 4 8-4" strokeLinecap="round" strokeLinejoin="round" />
+      <rect x="6" y="3" width="12" height="18" rx="2.4" />
+      <path d="M6 9.5h12M9 6v1.5M9 12v3.5" strokeLinecap="round" />
     </>
   ),
   you: (
@@ -268,54 +281,6 @@ const NAV_ICON: Record<string, ReactNode> = {
 };
 
 /**
- * What "More" opens: everything the bottom bar does not carry.
- *
- * It no longer repeats the bar's own destinations. While the drawer WAS the
- * navigation it had to list them, so the menu read as a complete map rather
- * than an overflow bin; now that Trends, Today and Days are permanently on
- * screen, listing them again would be four rows telling you about buttons you
- * can already see. Nutrients has gone too — it is a view of the day, opened
- * as a sheet from the day's energy line on Today, not a place of its own.
- *
- * What is left is eleven things you go looking for deliberately, in the two
- * groups they divide into: the kitchen you have built up, and the app's
- * settings. Each is named for what you would say out loud. "Vessels" and
- * "Bottles" were this app's own words for a weighed-empty bowl and a
- * weighed-full bottle; nobody opens a menu looking for a vessel.
- */
-const DRAWER_GROUPS: readonly { heading: string | null; items: readonly { id: string; label: string }[] }[] = [
-  {
-    heading: "Your kitchen",
-    items: [
-      { id: "recipes", label: "Recipes" },
-      { id: "custom-foods", label: "Foods you added" },
-      { id: "kitchen", label: "Kitchen" },
-      { id: "supplements", label: "Supplements" },
-      { id: "vessels", label: "Bowls & plates" },
-      { id: "bottles", label: "Water bottles" },
-    ],
-  },
-  {
-    heading: "Your account",
-    items: [
-      { id: "profile", label: "About you" },
-      { id: "allergies", label: "Allergies" },
-      { id: "settings", label: "Targets & goals" },
-      { id: "household", label: "Your devices" },
-      { id: "import", label: "Import" },
-      { id: "export", label: "Export" },
-      // Android only. SQLCipher is compiled into the Android build alone and
-      // Google's Auto Backup exists nowhere else, so on a desktop this is not
-      // a destination that is merely empty — it is one that does not exist.
-      ...(isAndroid() ? [{ id: "backup", label: "Backup" }, { id: "nudges", label: "Nudges" }] : []),
-    ],
-  },
-];
-
-/** Every id the drawer can reach — what lights "More" while you are on one. */
-const DRAWER_IDS: readonly string[] = DRAWER_GROUPS.flatMap((g) => g.items.map((i) => i.id));
-
-/**
  * Routable, but deliberately not tabs. Add food is wanted from everywhere, not
  * navigated to, so it is the floating button's/sidebar CTA's destination
  * rather than a nav row; Recipes, the vessel library and the two transcription
@@ -358,7 +323,7 @@ const TAB_HINT: Record<string, string> = {
   today: "what you have eaten today",
   nutrients: "every nutrient, and what was not measured",
   history: "pick a day, or average a period",
-  library: "recipes, your foods, vessels",
+  library: "the pantry, the fridge and everything you own",
   you: "profile, targets, import and export",
 };
 
@@ -374,9 +339,9 @@ const ASIDE_HOME: Record<string, Tab> = {
   vessels: "foods",
   bottles: "foods",
   kitchen: "library",
-  shelves: "kitchen",
-  fridge: "kitchen",
-  pantry: "kitchen",
+  shelves: "library",
+  fridge: "library",
+  pantry: "library",
   container: "pantry",
   "container-edit": "pantry",
   "custom-foods": "foods",
@@ -433,16 +398,6 @@ interface Route {
    * twice for one food.
    */
   code: string | null;
-  /**
-   * Whether the mobile drawer is open.
-   *
-   * In the hash, not in state, for the reason everything else here is: on
-   * Android the back gesture drives WebView history, and a drawer held in
-   * state would leave Back to exit the app while a menu was covering the
-   * screen. As a hash param, Back closes the drawer — which is what a person
-   * who just opened it expects the gesture to do.
-   */
-  menu: boolean;
 }
 
 /** Where to go, and what the destination should carry in the hash. */
@@ -506,7 +461,6 @@ function readRoute(): Route {
     q: params.get("q"),
     pick: params.get("pick"),
     code: params.get("code"),
-    menu: params.get("menu") === "1",
   };
 }
 
@@ -551,8 +505,6 @@ interface Navigation {
   tab: (t: Tab) => void;
   /** Trends, then exactly what is given: where a log or a widget lands. */
   reset: (screens: readonly { t: Tab; nav?: Nav }[]) => void;
-  openMenu: () => void;
-  closeMenu: () => void;
   /**
    * Something not held in history that Back should close first — the command
    * palette. Returns true when it closed something.
@@ -752,41 +704,7 @@ function useHashRoute(): Navigation {
     perform(() => planReset(depth.current, screens.map((x) => hashOf(x.t, x.nav))));
   }, [perform]);
 
-  /**
-   * Open the drawer by adding `menu=1` to the hash the app is already on.
-   *
-   * Rewriting the whole hash would be wrong: an editor's `id` and a search's
-   * `q` live there too, and opening a menu must not drop the food being
-   * transcribed or the query just typed. Trends' own entry has an empty path
-   * on a cold start, and the drawer opened there sits over Trends.
-   */
-  const openMenu = useCallback(() => {
-    perform(() => {
-      const { path, params } = parseHash(window.location.hash);
-      params.set("menu", "1");
-      return [{ kind: "push", d: depth.current + 1, hash: `#/${path || "statistics"}?${params.toString()}` }];
-    });
-  }, [perform]);
-
-  /**
-   * Close it by going BACK, so the button, the scrim and the system gesture all
-   * do one thing and leave no forward entry behind.
-   *
-   * A reload with `menu=1` still in the hash is the exception: there is no
-   * entry of ours to pop, and going back then would leave the app. That case
-   * rewrites the hash in place instead.
-   */
-  const closeMenu = useCallback(() => {
-    perform(() => {
-      if (depth.current > 0) return [{ kind: "walk", by: -1 }];
-      const { path, params } = parseHash(window.location.hash);
-      params.delete("menu");
-      const s = params.toString();
-      return [{ kind: "replace", d: 0, hash: `#/${path || "statistics"}${s ? `?${s}` : ""}` }];
-    });
-  }, [perform]);
-
-  return { route, go, back, tab, reset, openMenu, closeMenu, backGuard, depth: shownDepth };
+  return { route, go, back, tab, reset, backGuard, depth: shownDepth };
 }
 
 /**
@@ -803,7 +721,7 @@ export default function App() {
 }
 
 function Shell() {
-  const { route, go, back: backBy, tab: toTab, reset, openMenu, closeMenu, backGuard, depth: here } = useHashRoute();
+  const { route, go, back: backBy, tab: toTab, reset, backGuard, depth: here } = useHashRoute();
   const tab = route.tab;
   /*
     Every way out of a screen steps back from that screen, not from wherever
@@ -952,8 +870,6 @@ function Shell() {
    * handful of screens that are a task rather than a place. See `BAR_HIDDEN`.
    */
   const showBar = !BAR_HIDDEN.includes(tab);
-  /** Lights "More" while you are on one of the places it leads to. */
-  const inDrawer = DRAWER_IDS.includes(tab) || tab === "container" || tab === "container-edit";
 
   // Shared by Today's own props and the desktop toolbar's date-stepper, so
   // the two surfaces can never disagree about what "today" or "forward" mean.
@@ -1019,10 +935,10 @@ function Shell() {
     { id: "recipes", label: "Recipes", hint: "dishes you cook repeatedly", group: "Library", run: () => open("recipes", { from: "library" }) },
     { id: "own", label: "Foods you added", hint: "transcribed from a pack", group: "Library", run: () => open("custom-foods", { from: "library" }) },
     { id: "sups", label: "Supplements", hint: "taken by count, not by weight", group: "Library", run: () => open("supplements", { from: "library" }) },
-    { id: "vessels", label: "Bowls & plates", hint: "weighed empty once", group: "Library", run: () => open("vessels", { from: "library" }) },
+    { id: "vessels", label: "Bowls and ladles", hint: "weighed once", group: "Library", run: () => open("vessels", { from: "library" }) },
     { id: "bottles", label: "Water bottles", hint: "weighed full once", group: "Library", run: () => open("bottles", { from: "library" }) },
-    { id: "kitchen", label: "Kitchen", hint: "what is in the pantry and the fridge", group: "Library", run: () => open("kitchen", { from: "library" }) },
-    { id: "pantry", label: "Jars you weigh", hint: "salt, oil and the rest, read by the jar", group: "Library", run: () => open("pantry", { from: "kitchen" }) },
+    { id: "kitchen", label: "Kitchen", hint: "what is in the pantry and the fridge", group: "Library", run: () => toTab("library") },
+    { id: "pantry", label: "Jars you weigh", hint: "salt, oil and the rest, read by the jar", group: "Library", run: () => open("pantry", { from: "library" }) },
     { id: "profile", label: "About you", hint: "who the figures are for", group: "Settings", run: () => open("profile", { from: "you" }) },
     { id: "allergies", label: "Allergies", hint: "what to look for on a pack", group: "Settings", run: () => open("allergies", { from: "you" }) },
     { id: "targets", label: "Targets & goals", hint: "what every figure is read against", group: "Settings", run: () => open("settings", { from: "you" }) },
@@ -1249,68 +1165,13 @@ function Shell() {
           There is no top bar on a phone, and that is the point.
 
           It held a wordmark and a hamburger. The wordmark told you which app
-          you had opened, which you knew, and the hamburger opened the menu
-          that is now a button in the bottom bar — so between them they spent
+          you had opened, which you knew, and the hamburger opened a menu
+          whose contents are tabs in the bottom bar now — so between them they spent
           64px of every screen, the most valuable band on a phone, saying
           nothing you could act on. Each screen already renders its own title
           through `ScreenHead`, which lands in that space instead and tells you
           where you actually are.
         */}
-        {/* The drawer and its scrim. Both stay mounted so opening and closing
-            transition rather than cut, and both are inert when closed. */}
-        <div
-          className={route.menu ? "scrim scrim--on" : "scrim"}
-          onClick={closeMenu}
-          aria-hidden
-        />
-        <aside className={route.menu ? "drawer drawer--on" : "drawer"}
-          aria-label="Everything else" aria-hidden={!route.menu}>
-          {/* A grab handle, because on a phone this panel now rises out of the
-              bottom bar rather than sliding in from the left edge. The left
-              drawer was the hamburger's shape; this one should come from where
-              the finger pressed. */}
-          <div className="drawer__grip" aria-hidden />
-          <nav className="drawer__nav">
-            {DRAWER_GROUPS.map((group, gi) => (
-              <div className="drawer__group" key={group.heading ?? `g${gi}`}>
-                {group.heading && <div className="drawer__heading">{group.heading}</div>}
-                {group.items.map((item) => (
-                  <button
-                    key={item.id}
-                    className="drawer__link"
-                    aria-current={tab === item.id ? "page" : undefined}
-                    tabIndex={route.menu ? 0 : -1}
-                    onClick={() => {
-                      // `replace` so one Back from here returns to the screen
-                      // the drawer was opened from, not to the open drawer.
-                      //
-                      // `from` is only passed for the five real destinations:
-                      // an aside such as the cook sheet needs an id in the
-                      // hash, and sending a Back button to `#/cook` without
-                      // one would land on an error instead of a screen.
-                      // Already there: the drawer just closes. Written over
-                      // the drawer's entry instead, the screen would stand in
-                      // history twice and the next Back would seem to do
-                      // nothing.
-                      if (tab === item.id) { closeMenu(); return; }
-                      const home = BAR_IDS.includes(tab) ? (tab as Tab) : undefined;
-                      go(item.id as Tab, { from: home, replace: true });
-                    }}
-                  >
-                    <span className="drawer__icon" aria-hidden>
-                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                        strokeWidth={tab === item.id ? 2 : 1.9}>
-                        {NAV_ICON[item.id]}
-                      </svg>
-                    </span>
-                    <span className="drawer__label">{item.label}</span>
-                  </button>
-                ))}
-              </div>
-            ))}
-          </nav>
-        </aside>
-
         {/* Desktop only, and only for Today — the one screen the date
             actually belongs to. The stepper is bounded in its own control
             rather than sitting in the corner this app's real Back buttons
@@ -1375,6 +1236,7 @@ function Shell() {
               // press has already made is not asked for again on the next
               // screen. Shared state, so Add's own meal chips agree.
               onAddFood={(m) => { if (m) setMeal(m); go("foods"); }}
+              onServePot={(id) => go("foods", { pick: `cook:${id}` })}
               onAddWater={() => go("foods", { pick: "water" })}
               onOpenProfile={() => go("profile", { from: "today" })}
               onAddActivity={() => go("foods", { pick: "activity", from: "today" })}
@@ -1432,17 +1294,25 @@ function Shell() {
               toTab("today");
             }}
             onImport={() => go("import", { from: "history" })}
+            onOpenTrends={() => toTab("statistics")}
           />
         )}
 
-        {tab === "library" && (
-          <Library
+        {/* `kitchen` is the address this screen had while it sat behind More;
+            it is kept so an old link still lands here. */}
+        {(tab === "library" || tab === "kitchen") && (
+          <Kitchen
+            onBack={tab === "kitchen" ? () => back(1, route.from ?? "library") : undefined}
+            onOpenPantry={() => go("shelves", { from: "library" })}
+            onOpenFridge={() => go("fridge", { from: "library" })}
+            onOpenJars={() => go("pantry", { from: "library" })}
+            onOpenPot={(id) => go("cook", { id, from: "library" })}
+            onServePot={(id) => go("foods", { pick: `cook:${id}` })}
             onOpenRecipes={() => go("recipes", { from: "library" })}
             onOpenCustomFoods={() => go("custom-foods", { from: "library" })}
             onOpenSupplements={() => go("supplements", { from: "library" })}
             onOpenVessels={() => go("vessels", { from: "library" })}
             onOpenBottles={() => go("bottles", { from: "library" })}
-            onOpenKitchen={() => go("kitchen", { from: "library" })}
           />
         )}
 
@@ -1454,6 +1324,8 @@ function Shell() {
             onOpenAllergies={() => go("allergies", { from: "you" })}
             onOpenExport={() => go("export", { from: "you" })}
             onOpenNudges={() => go("nudges", { from: "you" })}
+            onOpenHousehold={() => go("household", { from: "you" })}
+            onOpenBackup={() => go("backup", { from: "you" })}
           />
         )}
 
@@ -1465,7 +1337,9 @@ function Shell() {
         {tab === "recipes" && (
           <Recipes
             onBack={() => back(1, route.from ?? "library")}
-            onCook={(recipeId) => go("cook", { id: `r:${recipeId}`, from: "recipes" })}
+            // Over the row's own sheet, which is what was tapped: Back from the pot
+            // lands on the list, not on a sheet already answered.
+            onCook={(recipeId) => go("cook", { id: `r:${recipeId}`, from: "recipes", replace: true })}
           />
         )}
         {/* The id carries which of the two things this sheet was opened on:
@@ -1568,27 +1442,17 @@ function Shell() {
           <Bottles onBack={() => back(1, route.from ?? "foods")} />
         )}
 
-        {tab === "kitchen" && (
-          <Kitchen
-            onBack={() => back(1, route.from ?? "library")}
-            onOpenPantry={() => go("shelves", { from: "kitchen" })}
-            onOpenFridge={() => go("fridge", { from: "kitchen" })}
-            onOpenJars={() => go("pantry", { from: "kitchen" })}
-            onOpenPot={(id) => go("cook", { id, from: "kitchen" })}
-          />
-        )}
-
         {tab === "shelves" && (
-          <Shelves onBack={() => back(1, route.from ?? "kitchen")} onOpenJar={(id) => go("container", { id, from: "shelves" })} />
+          <Shelves onBack={() => back(1, route.from ?? "library")} onOpenJar={(id) => go("container", { id, from: "shelves" })} />
         )}
 
         {tab === "fridge" && (
-          <Fridge onBack={() => back(1, route.from ?? "kitchen")} onOpenPot={(id) => go("cook", { id, from: "fridge" })} />
+          <Fridge onBack={() => back(1, route.from ?? "library")} onOpenPot={(id) => go("cook", { id, from: "fridge" })} />
         )}
 
         {tab === "pantry" && (
           <Pantry
-            onBack={() => back(1, route.from ?? "kitchen")}
+            onBack={() => back(1, route.from ?? "library")}
             onOpen={(id) => go("container", { id, from: "pantry" })}
             onAdd={() => go("container-edit", { from: "pantry" })}
           />
@@ -1622,7 +1486,8 @@ function Shell() {
         {tab === "custom-foods" && (
           <CustomFoods
             onBack={() => back(1, route.from ?? "foods")}
-            onEdit={(id) => go("custom-food", { id, from: "custom-foods" })}
+            // Editing is chosen in the row's sheet, and takes its place in history.
+            onEdit={(id) => go("custom-food", { id, from: "custom-foods", replace: id !== null })}
           />
         )}
 
@@ -1635,7 +1500,7 @@ function Shell() {
         {tab === "supplements" && (
           <Supplements
             onBack={() => back(1, route.from ?? "foods")}
-            onEdit={(id) => go("supplement", { id, from: "supplements" })}
+            onEdit={(id) => go("supplement", { id, from: "supplements", replace: id !== null })}
           />
         )}
 
@@ -1676,7 +1541,7 @@ function Shell() {
                    the bar should not go blank because you looked at it that
                    way. On a phone it is a sheet over Today now (DaySheet), so
                    this only matters for an address left over from before. */
-                current={tab === t.id || (t.id === "today" && tab === "nutrients")}
+                current={tab === t.id || BAR_UNDER[t.id].includes(tab)}
                 onClick={() => toTab(t.id)} />
             ))}
 
@@ -1698,10 +1563,8 @@ function Shell() {
 
             {BAR_RIGHT.map((t) => (
               <BarLink key={t.id} id={t.id} label={t.label}
-                current={tab === t.id} onClick={() => toTab(t.id)} />
+                current={tab === t.id || BAR_UNDER[t.id].includes(tab)} onClick={() => toTab(t.id)} />
             ))}
-            <BarLink id="more" label="More" current={route.menu || inDrawer}
-              onClick={openMenu} expanded={route.menu} />
           </nav>
         )}
       </div>
@@ -1729,6 +1592,7 @@ function BarLink({
   return (
     <button
       className="bar__link"
+      aria-label={label}
       aria-current={current ? "page" : undefined}
       aria-expanded={expanded}
       onClick={onClick}
