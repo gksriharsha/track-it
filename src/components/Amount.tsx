@@ -57,9 +57,9 @@ interface Props {
    * A pack that counts its serving — "2 figs (57 g)": what one piece is
    * called, and how much of `unit` one is, the pack's own share of its
    * serving. With it the window can count pieces rather than weigh. `about`
-   * marks one nobody weighed — a handful, guessed from the food.
+   * marks one nobody weighed — a handful — and says what its figure rests on.
    */
-  piece?: { noun: string; each: number; of?: string; about?: boolean };
+  piece?: { noun: string; each: number; of?: string; about?: string };
   /**
    * Every measure the food can be counted by, where it has several — a batter
    * counted in dosas, idlis or ladles — and the one to switch `piece` to.
@@ -236,7 +236,7 @@ export default function Amount(p: Props) {
   const protein = amountOf !== null && p.per100 ? atGrams(p.per100.protein, amountOf) : null;
 
   /** Counting by a measure nobody weighed: every figure from it is a guess. */
-  const about = counting && p.piece?.about === true;
+  const about = counting && !!p.piece?.about;
 
   const said = p.implied ?? p.origin;
   const origin = said ? ORIGIN_LABEL[said] : null;
@@ -363,7 +363,7 @@ export default function Amount(p: Props) {
       {/* A weight the person put there, not the one the panel opened on: it
           can be remembered as one bowl, or one of their rotis, and counted
           from then on. */}
-      {p.measureNouns && p.onRemember && !measured && !counting && net !== null && r.from !== "guess" && (
+      {!!p.measureNouns?.length && p.onRemember && !measured && !counting && net !== null && r.from !== "guess" && (
         <div className="chips amount__measure">
           <button type="button" className="link" aria-expanded={naming} onClick={() => setNaming((n) => !n)}>
             Remember {g(net)} g as one…
@@ -379,13 +379,11 @@ export default function Amount(p: Props) {
         <div className="amount__note amount__typical amount__about">
           <span>One {p.piece.noun} taken as about {g(p.piece.each)} g</span>
           <Info title="How a handful is guessed">
+            <p>{p.piece.about}</p>
             <p>
-              Nothing was weighed, so this is a guess at what one hand holds of this food: less of
-              a dense one, more of a light one. It can be out by half either way.
-            </p>
-            <p>
-              To use your own, weigh one handful once. Switch to g, type what it weighs, then
-              choose Remember as one handful. It is counted at that weight from then on.
+              Hands differ, so it can be out by half either way. To use your own, weigh one
+              handful once: switch to g, type what it weighs, then choose Remember as one
+              handful. It is counted at that weight from then on.
             </p>
           </Info>
         </div>

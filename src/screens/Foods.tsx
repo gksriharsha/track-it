@@ -57,7 +57,7 @@ import { MEALS, TYPICAL_RECIPE, describeVolume, parsePick } from "../types";
 import { fmtAmount } from "../lib/nutrient";
 import { digitsOf, weighing } from "../lib/amount";
 import { pieceText } from "../lib/pieces";
-import { HANDFUL, handfulGrams } from "../lib/handful";
+import { HANDFUL, handful, packCup } from "../lib/handful";
 import type { Readout } from "../lib/amount";
 import { dishLabel, displayName, familyOf, familyTitle, formsLine, nameHas, oneTapName, readoutOnSwitch } from "../lib/foodForms";
 import type { NamedServing } from "../lib/foodForms";
@@ -146,6 +146,8 @@ interface Props {
    * The weight is still typed or weighed here, like any other.
    */
   preselect?: string | null;
+  /** When `seed` or `preselect` was asked for, or 0: the same one is new only if asked for later. */
+  asked: number;
   onMealChange: (m: Meal) => void;
   /**
    * Something was logged, and the day it went into is shown, with only
@@ -431,9 +433,10 @@ export default function Foods(p: Props) {
     : picked ? `food:${picked.fdc_id}` : null;
   /*
     A handful, for what was eaten out of the bag and never weighed: whatever a
-    hand picks up — a reference food, or a pack sold by weight. Guessed from
-    the food (lib/handful.ts) until one handful of it is weighed, which is
-    then kept as any measure of the user's own is.
+    hand picks up — a reference food, or a pack sold by weight. Taken from
+    what the food is (lib/handful.ts) — a pack by its own name, what its
+    serving says and the food it stands in for — until one handful of it is
+    weighed, which is then kept as any measure of the user's own is.
   */
   const handKey = pickedCustom
     ? (pickedCustom.food.serving_ml != null || isRestaurantDish(pickedCustom.food)
@@ -441,24 +444,29 @@ export default function Foods(p: Props) {
     : picked && !typical ? `food:${picked.fdc_id}` : null;
   const ownKey = measureKey ?? handKey;
   const own = measures.filter((m) => m.food === ownKey);
-  const handG = handKey === null || own.some((m) => m.noun === HANDFUL) ? null
-    : handfulGrams(pickedCustom ? foodLabel(pickedCustom.food) : picked?.description ?? "", picked?.portions ?? []);
-  const guess: Measure | null = handKey !== null && handG !== null
-    ? { food: handKey, noun: HANDFUL, grams: handG, ladle: null, ladles: null } : null;
+  const ownFood = pickedCustom?.food;
+  const guessed = handKey === null || own.some((m) => m.noun === HANDFUL) ? null
+    : ownFood ? handful([
+      foodLabel(ownFood), ownFood.serving_label ?? "",
+      pieceText(ownFood.serving_pieces ?? 1, ownFood.piece_noun ?? ""), pickedCustom?.base_description ?? "",
+    ], packCup(ownFood.serving_label, ownFood.serving_g))
+      : handful([picked?.description ?? ""], picked?.portions ?? []);
+  const guess: Measure | null = handKey !== null && guessed !== null
+    ? { food: handKey, noun: HANDFUL, grams: guessed.grams, ladle: null, ladles: null } : null;
   /* A ladle measures any dish out of a pot. A piece of fruit is not ladled. */
   const ladles = pickedCook || pickedRecipe
     ? measures.filter((m) => m.food === ANY_FOOD && !own.some((o) => o.noun === m.noun)) : [];
   const countable = ownKey ? [...own, ...ladles, ...(guess ? [guess] : [])] : [];
   const measure = countable.find((m) => m.noun === by) ?? countable[0] ?? null;
   const each = measure
-    ? { noun: measure.noun, each: measure.grams, about: measure === guess,
+    ? { noun: measure.noun, each: measure.grams, about: measure === guess ? guessed?.from : undefined,
         of: measure.ladle === null || measure.ladles === null ? undefined
           : measure.ladles === 0.5 ? `half a ${measure.ladle}` : pieceText(measure.ladles, measure.ladle) }
     : picked !== null && typical?.piece_g != null && typical.piece_noun
       ? { noun: typical.piece_noun, each: typical.piece_g } : null;
   /** Grams in one of what the window counts, when that is not a pack's own piece. */
-  /** A pack that counts its serving is counted by its own piece, unless by the handful. */
-  const byPack = packCounts && by !== HANDFUL;
+  /** A pack that counts its serving is counted by its own piece, unless by a handful that is not that piece. */
+  const byPack = packCounts && (by !== HANDFUL || each === null);
   const eachG = counting && !byPack && each ? each.each : null;
   const counted = counting && (packCounts || each !== null);
   /** How much oil a typical recipe is logged with, against what it is written with. */
@@ -483,6 +491,8 @@ export default function Foods(p: Props) {
   /** The last search and widget pick acted on, so a return to them is not a new one. */
   const seedTaken = useRef<string | null>(null);
   const pickTaken = useRef<string | null>(null);
+  /** When that was asked for. */
+  const takenAt = useRef(0);
   const [activeHit, setActiveHit] = useState(0);
 
   /** The user's own answers for the thing being logged. */
@@ -612,27 +622,29 @@ export default function Foods(p: Props) {
   /**
    * A query handed over by the command palette.
    *
-   * Keyed on the value rather than run once on mount: this screen stays
-   * mounted behind the asides, so a second ⌘K while it is already open has to
-   * replace the search rather than be ignored. Any food already picked is
-   * dropped — the user has just said what they are looking for, and leaving
-   * the previous pick beside a new list would put a stale weight field next to
-   * results it has nothing to do with.
+   * Keyed on the value and when it was asked for, rather than run once on
+   * mount: this screen stays mounted behind the asides, so a second ⌘K while it
+   * is already open, for other words or the same, has to replace the search
+   * rather than be ignored. Any food already picked is dropped — the user has
+   * just said what they are looking for, and leaving the previous pick beside a
+   * new list would put a stale weight field next to results it has nothing to
+   * do with.
    */
   useEffect(() => {
     const q = (p.seed ?? "").trim();
     // Taken once. Coming back to this search from an aside over it (a pot
     // corrected, a bowl weighed) returns the same `q` to the hash, and running
     // it again would drop the food picked since and the weight typed for it.
-    // Released only while this screen is in front with no search asked for,
-    // so the next ⌘K for the same words is a new request again. While an aside
-    // covers it the hash has no `q` either, and that must not count.
+    // Released only while this screen is in front with no search asked for, so
+    // Back from there runs it again. While an aside covers it the hash has no
+    // `q` either, and that must not count.
     if (q === "") {
       if (p.active) seedTaken.current = null;
       return;
     }
-    if (q === seedTaken.current) return;
+    if (q === seedTaken.current && p.asked <= takenAt.current) return;
     seedTaken.current = q;
+    takenAt.current = p.asked;
     setTab("foods");
     setQuery(q);
     nextPick();
@@ -640,7 +652,7 @@ export default function Foods(p: Props) {
     setPickedCook(null); setPickedSupplement(null); setTicked([]);
     runSearch(q);
     searchRef.current?.focus();
-  }, [p.seed, p.active, runSearch]);
+  }, [p.seed, p.asked, p.active, runSearch]);
 
   /**
    * A food handed over by a home-screen widget.
@@ -651,9 +663,10 @@ export default function Foods(p: Props) {
    * otherwise land on the bottle list with a food invisibly picked behind it.
    * The `seed` effect above sets the tab for exactly the same reason.
    *
-   * Keyed on the token, so a second tap on a different food while the screen is
-   * already open replaces the pick rather than being ignored — and so an
-   * ordinary re-render of App does not reset a weight already entered.
+   * Keyed on the token and when it was asked for, so a second tap while the
+   * screen is already open, on another food or the same one, replaces the pick
+   * rather than being ignored — and so an ordinary re-render of App does not
+   * reset a weight already entered.
    */
   useEffect(() => {
     const target = parsePick(p.preselect ?? null);
@@ -673,25 +686,21 @@ export default function Foods(p: Props) {
     // Taken once, for the reason the search above is: Back from the bowl
     // library to a widget's food brings its token back into the hash, and
     // picking it again would reset the reading the person had already made.
-    if (p.preselect === pickTaken.current) return;
+    if (p.preselect === pickTaken.current && p.asked <= takenAt.current) return;
     pickTaken.current = p.preselect ?? null;
+    takenAt.current = p.asked;
     let live = true;
-    setError(null);
-    nextPick();
-    setFamily(null);
-    setPickedRecipe(null); setPickedCook(null); setPickedSupplement(null); setTicked([]);
+    clearPicks();
 
     if (target.kind === "water") {
       // Water is logged from this screen's own water tab. The bottle library is
       // an inventory screen — it is where a jug's full weight is recorded, not
       // where a drink is — so a widget button pointed there would have looked
       // like it worked and logged nothing.
-      setPicked(null); setPickedCustom(null);
       setTab("water");
       return;
     }
     if (target.kind === "activity" || target.kind === "strength") {
-      setPicked(null); setPickedCustom(null);
       setActivityId(target.id);
       setLikeLast(target.kind === "strength");
       setTab("activity");
@@ -746,7 +755,7 @@ export default function Foods(p: Props) {
     // this component; re-running this for any of them would defeat the point
     // of keying on the token.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [p.preselect, p.active]);
+  }, [p.preselect, p.asked, p.active]);
 
   /**
    * A changed result set invalidates the highlight — row 3 of the old list is
@@ -862,7 +871,9 @@ export default function Foods(p: Props) {
     try {
       const d = await getFoodDetail(fdcId);
       if (gen !== pickGen.current || mine !== switchSeq.current) return;
-      if (counting) startCount(`food:${d.fdc_id}`, startGrams(d));
+      // Two handfuls stay two handfuls, at what one of the new form weighs.
+      if (counting && measure?.noun === HANDFUL && handful([d.description], d.portions)) setBy(HANDFUL);
+      else if (counting) startCount(`food:${d.fdc_id}`, startGrams(d));
       else setReadout((r) => readoutOnSwitch(r, servingsOf(was), servingsOf(d), startGrams(d)));
       setPicked(d);
       if (recalled || (origin === null && cuisine === null)) await recall({ fdcId });
