@@ -5,6 +5,7 @@ import { LOADS, findExercises, setText } from "../lib/activity";
 import type { ExerciseHit, ExerciseRef, Load } from "../lib/activity";
 import { AREAS, areaFor, artFor, mostlyLine, musclesFor, nameKey } from "../lib/exerciseArt";
 import type { Area } from "../lib/exerciseArt";
+import { closedUp } from "../lib/foodForms";
 import LiftFigure from "./LiftFigure";
 import Sheet from "./Sheet";
 
@@ -94,7 +95,7 @@ export default function ExerciseSheet(p: {
   const common = shown.filter((h) => !h.own);
   const ordered = [...own, ...common];
   const trimmed = query.trim();
-  const exact = (hits ?? []).some((h) => nameKey(h.name) === nameKey(trimmed));
+  const exact = (hits ?? []).some((h) => closedUp(h.name) === closedUp(trimmed));
   const canName = fresh && trimmed !== "" && !exact;
   const at = Math.min(hi, ordered.length - 1);
 

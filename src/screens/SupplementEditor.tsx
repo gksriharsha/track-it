@@ -13,6 +13,7 @@ import CameraCapture from "../components/CameraCapture";
 import Glyph from "../components/Glyph";
 import PhotoSlot from "../components/PhotoSlot";
 import { useCameraRoute } from "../lib/camera";
+import { closedUp } from "../lib/foodForms";
 import { inPrintedOrder } from "../lib/printedOrder";
 import type {
   BarcodeScan,
@@ -350,19 +351,19 @@ export default function SupplementEditor(p: Props) {
 
   const available = useMemo(() => {
     const taken = new Set(lines.map((l) => l.nutrientId));
-    const q = search.trim().toLowerCase();
+    const q = closedUp(search);
     return nutrients
       .filter((n) => !taken.has(n.id))
-      .filter((n) => q === "" || n.short_name.toLowerCase().includes(q));
+      .filter((n) => closedUp(n.short_name).includes(q));
   }, [nutrients, lines, search]);
 
   /** What was typed, offered as a line of its own when it names no nutrient — ashwagandha, ginseng. */
   const ownLine = useMemo(() => {
     const t = search.trim();
-    const q = t.toLowerCase();
+    const q = closedUp(t);
     if (q === "") return null;
-    if (nutrients.some((n) => n.short_name.toLowerCase() === q)) return null;
-    if (actives.some((a) => a.name.toLowerCase() === q)) return null;
+    if (nutrients.some((n) => closedUp(n.short_name) === q)) return null;
+    if (actives.some((a) => closedUp(a.name) === q)) return null;
     return t;
   }, [nutrients, actives, search]);
 
