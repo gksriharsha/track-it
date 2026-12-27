@@ -10,7 +10,8 @@
  * backend's own refusal. The words say the fractions people say, and every
  * stop a tap lands on is a value the slider can hold.
  */
-import { STEP_PCT, STOPS, shareMl, shareOf } from "./bottleShare.ts";
+import { STEP_PCT, STOPS, dayLitres, glassMl, shareMl, shareOf } from "./bottleShare.ts";
+import { DAY_TABLE, dayBreakdowns, dayEntries, dayMeals, waterRows } from "./mockDay.ts";
 import { describeVolume } from "../types.ts";
 import type { Bottle } from "../types.ts";
 
@@ -36,6 +37,29 @@ const steel = bottle(294, 1000);
 is("half a calibrated bottle is half its label", describeVolume(shareMl(steel, 0.5) ?? -1), "500 ml");
 is("all of it is the whole label", describeVolume(shareMl(steel, 1) ?? -1), "1.0 L");
 is("a twentieth is a twentieth", describeVolume(shareMl(steel, 0.05) ?? -1), "50 ml");
+check("a glass can be any whole ml independent of a bottle", glassMl("250") === 250 && glassMl(" 1250 ") === 1250);
+check("refuse blank, invalid or imprecise volumes",
+  ["", "0", "-1", "e", "1e2", "12.3", "9007199254740993"].every((s) => glassMl(s) === null));
+is("the amount typed survives the label above one litre", describeVolume(1250), "1250 ml");
+is("a glass after a litre adds exactly 250 ml to the day", dayLitres(1000 + 250), "1.25");
+is("the day's total retains individual ml", dayLitres(1081), "1.081");
+is("whole litres keep one decimal place", dayLitres(1000), "1.0");
+
+const date = "2020-04-17";
+const id = DAY_TABLE.log_water_ml({ loggedOn: date, ml: 325 });
+const glass = dayEntries(date).find((e) => e.id === id);
+check("a glass has no bottle, meal or scale reading",
+  glass?.source_kind === "water" && glass.bottle_id === null && glass.meal === null
+    && glass.gross_g === null && glass.tare_g === null && glass.tare_note === null);
+check("the typed volume is preserved", glass?.ml === 325 && glass.water?.kind === "measured"
+  && glass.water.ml === 325 && glass.grams === 325 * 0.9982);
+check("water has no food energy", dayBreakdowns(date)[0]?.energy === null && dayMeals(date).length === 0);
+DAY_TABLE.correct_entry_amount({ entryId: id, ml: 290 });
+check("correcting a glass updates the day total", dayEntries(date)[0]?.water?.ml === 290);
+check("past glasses export on their own date", waterRows(date, date)[0]?.ml === 290
+  && waterRows(date, date)[0]?.measured && waterRows("2020-04-18", "2020-04-18").length === 0);
+DAY_TABLE.delete_log_entry({ id });
+check("undo removes the glass", dayEntries(date).length === 0 && waterRows(date, date).length === 0);
 
 // Weighed empty but never told what its maker calls it: grams of water, at its density.
 const unnamed = bottle(294, null);

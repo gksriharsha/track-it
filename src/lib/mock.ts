@@ -24,6 +24,7 @@
 import { LABEL_NUTRIENTS, TYPICAL_RECIPE } from "../types";
 import type { Measure } from "../types";
 import { ACTIVITY_TABLE, exportActivity } from "./mockActivity";
+import { TYPICAL } from "./mockTypical";
 import {
   BOTTLES,
   DAY_TABLE,
@@ -33,6 +34,7 @@ import {
   dayMeals,
   localIso,
   localToday,
+  waterRows,
   OWN_KCAL_100,
   OWN_PIECE,
 } from "./mockDay";
@@ -49,8 +51,8 @@ import type {
   EnergyTarget,
   ExportLog,
   FoodDetail,
-  TypicalRecipe,
   FoodFamily,
+  FoodShare,
   FoodForm,
   FoodHit,
   FrequentFood,
@@ -214,6 +216,31 @@ function day(iso: string): DayView {
   };
 }
 
+/** A daily source list must follow the entries on the selected date. The
+ * fixture tracks energy per log and has example protein figures for its
+ * initial foods. The range demo below retains the multi-day sample instead. */
+function sampleSources(iso: string, nutrient: number): FoodShare[] {
+  const totals = new Map<string, FoodShare>();
+  const protein: Record<string, number> = {
+    e1: 6, e2: 7, e3: 3, e4: 12, e5: 7, e6: 3, e7: 4, e9: 6, e10: 11, e11: 9.4,
+  };
+  const energy = new Map(dayBreakdowns(iso).map((b) => [b.entry_id, b.energy?.lower]));
+  for (const e of dayEntries(iso)) {
+    const amount = nutrient === 1008 ? energy.get(e.id) : nutrient === 1003 ? protein[e.id]
+      : nutrient === 1051 && e.source_kind === "water" ? e.grams : null;
+    if (!amount) continue;
+    const key = `${e.source_kind}:${e.description}`;
+    const row = totals.get(key) ?? {
+      description: e.description, source_kind: e.source_kind, fdc_id: e.fdc_id, name: e.name ?? null,
+      times: 0, days: 1, amount: 0,
+    };
+    row.amount += amount;
+    row.times++;
+    totals.set(key, row);
+  }
+  return [...totals.values()].sort((a, b) => b.amount - a.amount);
+}
+
 /* ── search ─────────────────────────────────────────────────────────────── */
 
 const CATALOGUE: FoodHit[] = [
@@ -237,32 +264,6 @@ const CATALOGUE: FoodHit[] = [
   hit(174266, "Mustard seed, ground", "SR Legacy", "rai / sarson", true),
   hit(168881, "Rice, brown, long-grain, raw", "SR Legacy", null, false),
   hit(173727, "Coconut, raw", "SR Legacy", "nariyal", true),
-];
-
-/** Two typical home recipes, as the bundled database carries them (data/typical/). */
-const TYPICAL: TypicalRecipe[] = [
-  {
-    fdc_id: 100000001, name: "Idli", cooked_g: 960, piece_noun: "idli", piece_g: 40, source: "INDB ASC144",
-    note: "Steamed. Parboiled rice and urad dal, 3 to 1, soaked, ground and fermented.",
-    lines: [
-      { ingredient: "Parboiled rice", fdc_id: 169758, raw_g: 300, role: "food", note: null },
-      { ingredient: "Urad dal", fdc_id: 174259, raw_g: 100, role: "food", note: null },
-      { ingredient: "Salt", fdc_id: 173468, raw_g: 6, role: "food", note: null },
-      { ingredient: "Water", fdc_id: null, raw_g: 554, role: "water", note: "ground into the batter" },
-    ],
-  },
-  {
-    fdc_id: 100000005, name: "Gunta ponganalu", cooked_g: 544, piece_noun: "piece", piece_g: 22, source: "no source",
-    note: "Leftover dosa batter with onion, chilli and ginger, cooked in a ponganalu pan with a little oil.",
-    lines: [
-      { ingredient: "Parboiled rice", fdc_id: 169758, raw_g: 200, role: "food", note: null },
-      { ingredient: "Urad dal", fdc_id: 174259, raw_g: 65, role: "food", note: null },
-      { ingredient: "Onion", fdc_id: 170000, raw_g: 80, role: "food", note: null },
-      { ingredient: "Curry leaves", fdc_id: null, raw_g: 2, role: "no data", note: null },
-      { ingredient: "Oil", fdc_id: 171025, raw_g: 30, role: "food", note: "in the pan, about 1 g a piece" },
-      { ingredient: "Water", fdc_id: null, raw_g: 300, role: "water", note: "ground into the batter" },
-    ],
-  },
 ];
 
 function hit(fdc: number, description: string, dataType: string, note: string | null, alias: boolean): FoodHit {
@@ -549,16 +550,16 @@ const VESSELS: Vessel[] = [
   { id: "v4", name: "Melamine plate", grams: 240, last_used_at: "2026-09-01T20:00:00Z" },
 ];
 
-/*
-  A kitchen to draw the Food screen with: two pots on the stove, one written
-  recipe, one supplement. Lines are left out, which these screens never read;
-  the cook sheet and the recipe builder start from empty in the browser as
-  they always have.
-*/
+/** Recipe edits and copies stay in this tab, like edits to the person's foods. */
+let recipeRevision = 1;
 const RECIPES: Recipe[] = [
   {
-    id: "r-dal-makhani", name: "Dal makhani", yield_g: 1400, servings: null, notes: null,
-    default_origin: "home", default_cuisine: "North Indian", ingredients: [],
+    id: "r-dal-makhani", revision: recipeRevision, name: "Dal makhani", yield_g: 1400, servings: null, notes: null,
+    default_origin: "home", default_cuisine: "North Indian",
+    ingredients: [
+      { id: "ri-1", position: 0, fdc_id: 174259, custom_food_id: null, description: "Mungo beans, mature seeds, raw", raw_g: 300, optional: false },
+      { id: "ri-2", position: 1, fdc_id: null, custom_food_id: null, description: "Garam masala", raw_g: 8, optional: true, to_taste: true },
+    ],
     serving_options: [{ id: "rs-bowl", label: "1 bowl", grams: 180 }],
   },
 ];
@@ -960,19 +961,22 @@ function ingredientDays(from: string, to: string) {
  */
 function summary(iso: string, i: number): DaySummary {
   const supplementOnly = i % 7 === 2;
+  const water = i % 4 === 0;
   const kcal = supplementOnly ? null : 1500 + ((i * 137) % 900);
   const homeShare = 1 + (i % 3);
+  const foodItems = supplementOnly ? 0 : 6 + (i % 4);
+  const supplements = supplementOnly || i % 3 === 0 ? 1 : 0;
   return {
     date: iso,
-    items: supplementOnly ? 1 : 6 + (i % 4),
+    items: foodItems + supplements + Number(water),
     grams: supplementOnly ? 0 : 1200 + ((i * 91) % 700),
     kcal,
-    food_items: supplementOnly ? 0 : 6 + (i % 4),
-    supplement_items: supplementOnly || i % 3 === 0 ? 1 : 0,
-    water_items: i % 4 === 0 ? 1 : 0,
+    food_items: foodItems,
+    supplement_items: supplements,
+    water_items: Number(water),
     // Varies the way a person's drinking does, and absent on days nobody
     // logged a bottle — null, not zero.
-    water_ml: supplementOnly ? null : 1500 + ((i * 211) % 1400),
+    water_ml: water ? 1500 + ((i * 211) % 1400) : null,
     origins: supplementOnly
       ? []
       : [
@@ -995,6 +999,24 @@ function summary(iso: string, i: number): DaySummary {
 function range(from: string, to: string): RangeView {
   const dates = loggedDates().filter((d) => d >= from && d <= to);
   const days = dates.map(summary);
+  // Keep the sample history, but reflect actual glasses and bottles wherever
+  // the tab has a water log. A date in a gap stays free of invented food.
+  const water = waterRows(from, to);
+  for (const date of new Set(water.map((w) => w.logged_on))) {
+    const entries = water.filter((w) => w.logged_on === date);
+    let day = days.find((d) => d.date === date);
+    if (!day) {
+      day = {
+        date, items: 0, grams: 0, kcal: null, food_items: 0, supplement_items: 0,
+        water_items: 0, water_ml: null, origins: [], cuisines: [], untagged_origin: 0, untagged_cuisine: 0,
+      };
+      days.push(day);
+    }
+    day.items = day.food_items + day.supplement_items + entries.length;
+    day.water_items = entries.length;
+    day.water_ml = entries.reduce((sum, w) => sum + w.ml, 0);
+  }
+  days.sort((a, b) => b.date.localeCompare(a.date));
   return {
     from,
     to,
@@ -1179,11 +1201,18 @@ const TABLE: Record<string, (a: Record<string, unknown>) => unknown> = {
     const set = frequent(3, a.meal as Meal);
     return set.length < 2 ? [] : set;
   },
-  frequent_foods: (a) => frequent(Number(a.limit ?? 6), (a.meal as Meal | null | undefined) ?? null),
+  frequent_foods: (a) => {
+    const limit = Number(a.limit ?? 6);
+    const foods = frequent(limit, (a.meal as Meal | null | undefined) ?? null);
+    if (a.meal || !a.preferredMeal) return foods;
+    const atMeal = new Map(frequent(limit, a.preferredMeal as Meal).map((f) => [f.key, f]));
+    return foods.map((f) => atMeal.get(f.key) ?? f);
+  },
   recent_restaurant_dishes: (a) => RESTAURANT_DISHES.slice(0, Number(a.limit ?? 4)),
   logged_dates: (a) => {
     const since = String(a.since ?? "");
-    return loggedDates().filter((d) => d >= since);
+    const dates = loggedDates().filter((d) => d >= since);
+    return [...new Set([...dates, ...waterRows(since, today()).map((w) => w.logged_on)])].sort().reverse();
   },
   get_day_note: (a) => DAY_NOTES[String(a.loggedOn ?? today())] ?? null,
   set_day_note: (a) => {
@@ -1238,8 +1267,9 @@ const TABLE: Record<string, (a: Record<string, unknown>) => unknown> = {
     return structuredClone(c);
   },
   // The same foods whatever the nutrient: the fixture has names to draw, not arithmetic.
-  nutrient_foods: () => [["Dal", 14, 9], ["Rice, white", 6, 12], ["Spinach, boiled", 3.5, 4], ["Oats, raw", 2, 5]]
-    .map(([description, amount, times]) => ({ description, fdc_id: null, name: null, amount, times, days: times })),
+  nutrient_foods: (a) => a.from === a.to ? sampleSources(String(a.from), Number(a.nutrientId))
+    : [["Dal", 14, 9], ["Rice, white", 6, 12], ["Spinach, boiled", 3.5, 4], ["Oats, raw", 2, 5]]
+    .map(([description, amount, times]) => ({ description, source_kind: "food", fdc_id: null, name: null, amount, times, days: times })),
   // A copy: logging from a bottle moves its `last_used_at`, and handing back
   // the same array would let React skip the re-render that shows it.
   list_bottles: () => structuredClone(BOTTLES),
@@ -1254,7 +1284,31 @@ const TABLE: Record<string, (a: Record<string, unknown>) => unknown> = {
   save_container: () => "salt",
   delete_container: () => undefined,
   delete_container_event: () => undefined,
-  list_recipes: () => RECIPES,
+  list_recipes: () => structuredClone(RECIPES),
+  get_recipe: (a) => structuredClone(RECIPES.find((r) => r.id === a.id)),
+  save_recipe: (a) => {
+    const edit = a.edit as Pick<Recipe, "id" | "revision"> | null;
+    const at = RECIPES.findIndex((r) => r.id === edit?.id);
+    if (edit && RECIPES[at]?.revision !== edit.revision) throw new Error("This recipe changed or was deleted. Save your changes as a copy or discard the draft and reopen it.");
+    const revision = ++recipeRevision;
+    const id = edit?.id ?? `r-${revision}`;
+    const recipe: Recipe = {
+      id, revision, name: String(a.name), yield_g: Number(a.yieldG),
+      servings: a.servings as number | null, notes: a.notes as string | null,
+      default_origin: a.defaultOrigin as Recipe["default_origin"],
+      default_cuisine: a.defaultCuisine as string | null,
+      ingredients: (a.ingredients as Recipe["ingredients"]).map((i, n) => ({ ...i, id: `ri-${revision}-${n}` })),
+      serving_options: (a.servingOptions as Recipe["serving_options"]).map((s, n) => ({ ...s, id: `rs-${revision}-${n}` })),
+    };
+    if (at < 0) RECIPES.push(recipe);
+    else RECIPES[at] = recipe;
+    RECIPES.sort((a, b) => a.name.localeCompare(b.name));
+    return id;
+  },
+  delete_recipe: (a) => {
+    const at = RECIPES.findIndex((r) => r.id === a.id);
+    if (at >= 0) RECIPES.splice(at, 1);
+  },
   list_open_cooks: () => COOKS,
   get_kitchen: () => structuredClone(KITCHEN),
   put_away: (a) => { Object.assign(kitchenFood(a), { place: a.place as Place, put_on: String(a.on) }); },
@@ -1423,8 +1477,6 @@ const TABLE: Record<string, (a: Record<string, unknown>) => unknown> = {
   // A plate weighed with vessels under it is logged at what is left once they
   // come off, as the backend does, from the library here.
   add_log_entry: (a) => {
-    const typical = TYPICAL.find((t) => t.fdc_id === Number(a.fdcId));
-    if (typical) a = { ...a, lines: typical.lines, cookedG: typical.cooked_g };
     if (a.grossG == null) return DAY_TABLE.add_log_entry(a);
     const ids = (a.vesselIds as string[] | null) ?? [];
     const tare = VESSELS.filter((v) => ids.includes(v.id)).reduce((t, v) => t + v.grams, 0);
@@ -1492,12 +1544,7 @@ function exportLog(from: string, to: string): ExportLog {
     days: 1,
     rows,
     doses: [],
-    water: entries.filter((e) => e.source_kind === "water").map((e) => ({
-      logged_on: from,
-      description: e.description,
-      ml: Math.round((e.grams ?? 0) / 0.9982),
-      measured: e.bottle_id === "b1",
-    })),
+    water: waterRows(from, to),
     ...exportActivity(from, to),
     blanks,
     rows_without_values: rows.filter((r) => r.nutrients.length === 0).length,

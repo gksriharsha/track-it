@@ -311,13 +311,16 @@ function Body({ e, b, onClose, onChanged, onMove }: {
 
       {error && <p className="alert" role="alert">{error}</p>}
 
+      {!isWater && b?.basis === "corrected" && (
+        <p className="amount__note">Logging again uses current values. One-time ingredient and nutrient changes won’t carry over.</p>
+      )}
       <div className="esheet__acts">
         {/* Water belongs to no sitting and is logged by the bottle, from its own row. */}
         {!isWater && (
           <>
             <button className="esheet__act" onClick={again} disabled={busy}
               aria-label={e.logged_on === todayIso() ? "Log again" : "Log again today"}>
-              <Glyph name="repeat" />Again
+              <Glyph name="repeat" />{e.logged_on === todayIso() ? "Again" : "Again today"}
             </button>
             <button className="esheet__act" onClick={onMove}><Glyph name="move" />Move</button>
           </>

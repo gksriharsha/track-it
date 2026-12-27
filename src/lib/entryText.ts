@@ -125,10 +125,11 @@ export function provenanceText(s: { basis: SnapshotBasis; frozen_at: string; cor
 
 /**
  * How a water entry's amount was arrived at, when it was not off the scale.
- * The bottle's own notes, and only those: a weighed bottle's note is empty,
- * and a corrected one's is null.
+ * A glass keeps its entered volume. A bottle carries a note only when
+ * logged whole or in part without the scale.
  */
 export function waterNote(e: LogEntry): string | null {
+  if (e.source_kind === "water" && e.ml != null) return "entered in ml";
   return e.tare_note === WHOLE_BOTTLE_NOTE || e.tare_note === PART_BOTTLE_NOTE ? e.tare_note : null;
 }
 

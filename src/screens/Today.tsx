@@ -11,7 +11,7 @@ import { leadOf, rowSub } from "../lib/entryText";
 import { chosenFasts, fastsOn } from "../lib/fasts";
 import { displayName, oneTapName } from "../lib/foodForms";
 import { useHashSheet, useHashSheetValue } from "../lib/hashSheet";
-import { byPlace, shifted } from "../lib/rearrange";
+import { byPlace, repeatable, shifted } from "../lib/rearrange";
 import ActivityCard from "../components/ActivityCard";
 import DayNote from "../components/DayNote";
 import { SelectBar, TargetSheet } from "../components/DaySelect";
@@ -106,6 +106,7 @@ export default function Today(p: Props) {
   const [busy, setBusy] = useState(false);
   const [selError, setSelError] = useState<string | null>(null);
   useEffect(() => { if (!select.open) { setPicked(new Set()); setSelError(null); } }, [select.open]);
+  useEffect(() => { setPicked(new Set()); setSelError(null); }, [p.date]);
 
   /* The days the strip is going to draw. `stripDays` is the single definition
      of its reach, decided here from the day being read. */
@@ -179,10 +180,13 @@ export default function Today(p: Props) {
     for (const id of ids) if (all) next.delete(id); else next.add(id);
     return next;
   });
+  const startPicking = (ids: string[]) => {
+    setPicked(new Set(ids));
+    select.show();
+  };
   const hold = (id: string) => {
     if (select.open) return toggle([id]);
-    setPicked(new Set([id]));
-    select.show();
+    startPicking([id]);
   };
 
   const [drag, setDrag] = useState<Drag | null>(null);
@@ -231,21 +235,31 @@ export default function Today(p: Props) {
     return h === "Today" || h === "Yesterday" ? h.toLowerCase() : h;
   };
 
-  async function place(days: string[], meal: Meal | null) {
-    const from = acting;
+  async function place(days: string[], meal: Meal | null, from: LogEntry[]) {
     const ids = from.map((e) => e.id);
     const where = days.length === 1 ? dayWord(days[0]) : `${days.length} days`;
     if (target.value === "copy") {
       const made: string[] = [];
       const skipped = new Set<string>();
+      const completed: string[] = [];
+      let failure = "";
       for (const d of days) {
-        const r = await copyEntries(ids, d, meal);
-        made.push(...r.ids);
-        r.skipped.forEach((s) => skipped.add(s));
+        try {
+          const r = await copyEntries(ids, d, meal);
+          made.push(...r.ids);
+          r.skipped.forEach((s) => skipped.add(s));
+          completed.push(d);
+        } catch (err) {
+          if (made.length === 0) throw err;
+          failure = ` Stopped before ${dayWord(d)}. ${String(err)}`;
+          break;
+        }
       }
+      if (made.length === 0) throw new Error(`No entries copied. Unavailable: ${[...skipped].join(", ")}`);
+      const destination = failure ? completed.map(dayWord).join(", ") : where;
       announce({
-        message: `Copied ${many(made.length)} to ${where}`
-          + (skipped.size > 0 ? `. No longer there to log: ${[...skipped].join(", ")}` : ""),
+        message: `Copied ${many(made.length)} to ${destination}${meal ? `, ${meal}` : ""}.${failure}`
+          + (skipped.size > 0 ? ` Unavailable: ${[...skipped].join(", ")}` : ""),
         undo: async () => {
           for (const id of made) await deleteLogEntry(id);
           onChanged();
@@ -257,7 +271,10 @@ export default function Today(p: Props) {
         message: `Moved ${many(ids.length)} to ${where}${meal ? `, ${meal}` : ""}`,
         // Back to the day and sitting each stood in, with the values it always had.
         undo: async () => {
-          for (const g of byPlace(from)) await moveEntries(g.ids, g.logged_on, g.meal);
+          for (const g of byPlace(from)) {
+            await moveEntries(g.ids, g.logged_on, g.meal);
+            await reorderEntries(food.filter((e) => e.meal === g.meal).map((e) => e.id));
+          }
           onChanged();
         },
       });
@@ -348,7 +365,7 @@ export default function Today(p: Props) {
             <div className="bento__plate">
               {day && (
                 <Plate day={day} entries={entries.filter((e) => e.meal !== null)} breakdown={breakdown}
-                  empty={entries.length === 0 || onlyWater ? (isToday ? "Nothing logged yet today" : "Nothing logged") : null}
+                  empty={entries.length === 0 || onlyWater ? (isToday ? "No food logged yet today" : "No food logged") : null}
                   onOpen={daySheet.show} />
               )}
               <Info title="Reading the plate">
@@ -384,7 +401,7 @@ export default function Today(p: Props) {
           <div className="meals">
             {MEALS.map((m) => (
               <MealGroup
-                key={m}
+                key={`${p.date}-${m}`}
                 meal={m}
                 date={p.date}
                 entries={entries.filter((e) => e.meal === m)}
@@ -392,10 +409,11 @@ export default function Today(p: Props) {
                 subtotal={day?.meals.find((x) => x.meal === m)?.energy ?? null}
                 usual={usual[m] ?? []}
                 together={together[m] ?? []}
-                before={(before?.entries ?? []).filter((e) => e.meal === m)}
+                before={before?.logged_on === shiftIso(p.date, -1) ? before.entries.filter((e) => e.meal === m) : []}
                 beforeBreakdown={(e) => before?.breakdowns.find((b) => b.entry_id === e.id)}
                 beforeLabel={isToday ? "yesterday" : "the day before"}
                 picked={select.open ? picked : null}
+                onSelect={() => startPicking([])}
                 onPick={toggle}
                 onHold={hold}
                 drag={drag}
@@ -425,7 +443,8 @@ export default function Today(p: Props) {
       <EntrySheet day={day} id={target.value === null ? entrySheet.value : null} onClose={entrySheet.hide}
         onChanged={onChanged} onMove={() => target.show("move")} />
       <TargetSheet mode={target.value === "copy" || target.value === "move" ? target.value : null}
-        count={acting.length} date={p.date} onClose={target.hide} onConfirm={place} />
+        entries={acting} corrected={(e) => breakdown(e)?.basis === "corrected"}
+        date={p.date} onClose={target.hide} onConfirm={place} />
       <DaySheet day={day} label={p.label} open={daySheet.open} onClose={daySheet.hide}
         onOpenProfile={p.onOpenProfile} />
     </div>
@@ -471,6 +490,7 @@ function MealGroup(p: {
   onDragEnd: (id: string, how: "hold" | "drop" | "cancel") => void;
   /** What is ticked while entries are being picked; null when they are not. */
   picked: ReadonlySet<string> | null;
+  onSelect: () => void;
   onPick: (ids: string[]) => void;
   onHold: (id: string) => void;
   onOpen: (id: string) => void;
@@ -481,15 +501,21 @@ function MealGroup(p: {
   const announce = useAnnounce();
   const [error, setError] = useState<string | null>(null);
   const ids = p.entries.map((e) => e.id);
+  const allPicked = ids.length > 0 && ids.every((id) => p.picked?.has(id));
   /** One place up or down its sitting, from the keyboard. */
   const step = (eid: string, by: -1 | 1) => {
     const onto = ids[ids.indexOf(eid) + by];
     if (onto !== undefined) reorderEntries(shifted(ids, eid, onto)).then(p.onChanged, (err) => setError(String(err)));
   };
   /** The day before, again, or one thing from it: new entries, with one way back. */
+  const [repeating, setRepeating] = useState(false);
   async function again(from: LogEntry[]) {
+    if (repeating || from.length === 0) return;
+    setRepeating(true);
+    setError(null);
     try {
       const r = await copyEntries(from.map((e) => e.id), p.date);
+      if (r.ids.length === 0) throw new Error(`No entries added. Unavailable: ${r.skipped.join(", ")}`);
       p.onChanged();
       announce({
         message: `${r.ids.length === 1 && from.length === 1 ? displayName(from[0]) : r.ids.length} added to ${p.meal}`
@@ -501,11 +527,16 @@ function MealGroup(p: {
       });
     } catch (err) {
       setError(String(err));
+    } finally {
+      setRepeating(false);
     }
   }
   /* What an empty sitting is drawn with, faintly: the day before's, or failing
      that what is usually had together. Chosen by the user from rendered options. */
-  const ghost = p.entries.length > 0 ? null : p.before.length > 0 ? "before" : p.together.length > 1 ? "usual" : null;
+  const priorFood = repeatable(p.before);
+  const together = repeatable(p.together);
+  const ghost = p.picked !== null || p.entries.length > 0 ? null
+    : priorFood.length > 0 ? "before" : together.length > 1 ? "usual" : null;
   // Over this sitting, from another one: the whole of it is where it lands.
   const over = p.drag !== null && p.drag.meal === p.meal;
   const last = ids.filter((x) => x !== p.drag?.id).pop();
@@ -520,24 +551,39 @@ function MealGroup(p: {
       <div className="day-sec__head">
         <span className="meal__glyph"><Glyph name={p.meal} size={18} /></span>
         <h2 id={id}>{name}</h2>
-        {p.picked !== null && ids.length > 0 ? (
-          <button className="link" onClick={() => p.onPick(ids)} aria-label={`Select all of ${p.meal}`}>All</button>
-        ) : (
-          <button className="day-add" onClick={() => p.onAdd(p.meal)} aria-label={`Add to ${p.meal}`}>
-            <PlusGlyph />
+        {p.picked !== null ? ids.length > 0 && (
+          <button className="link meal__select" onClick={() => p.onPick(ids)}
+            aria-label={`${allPicked ? "Deselect" : "Select"} all of ${p.meal}`}>
+            {allPicked ? "None" : "All"}
           </button>
+        ) : (
+          <>
+            <button className="day-add" onClick={() => p.onAdd(p.meal)} aria-label={`Add to ${p.meal}`}>
+              <PlusGlyph />
+            </button>
+            {ids.length > 0 && (
+              <button className="link meal__select" onClick={p.onSelect}
+                aria-label={`Select entries in ${p.meal}`}>Select</button>
+            )}
+          </>
         )}
         {/* A dash alone, not "— kcal": a unit beside no figure reads as a figure. */}
         {fig !== null && <span className="day-sec__fig tnum">{fig === "—" ? fig : <><Flap value={fig} id={id} /> kcal</>}</span>}
         {ghost !== null && (
-          <button className="link meal__again" disabled={q.pending !== null}
-            onClick={() => (ghost === "before" ? again(p.before) : q.logMany(p.together))}
+          <button className="link meal__again" disabled={repeating || q.pending !== null}
+            onClick={() => (ghost === "before" ? again(priorFood) : q.logMany(together))}
             aria-label={ghost === "before" ? `Log the same as ${p.beforeLabel} to ${p.meal}` : `Log what is usually had together to ${p.meal}`}>
             {ghost === "before" ? "Same again" : "The usual"}
           </button>
         )}
       </div>
 
+      {ghost === "before" && priorFood.length < p.before.length && (
+        <p className="day-sec__note">Same again skips supplements.</p>
+      )}
+      {ghost === "before" && priorFood.some((e) => p.beforeBreakdown(e)?.basis === "corrected") && (
+        <p className="day-sec__note">Repeats use current values without one-time ingredient or nutrient changes.</p>
+      )}
       {p.entries.length > 0 ? (
         <div className="tiles">
           {p.entries.map((e) => (
@@ -551,8 +597,8 @@ function MealGroup(p: {
         </div>
       ) : ghost === "before" ? (
         <div className="tiles tiles--ghost">
-          {p.before.map((e) => (
-            <button key={e.id} className="tile entry" onClick={() => again([e])}
+          {priorFood.map((e) => (
+            <button key={e.id} className="tile entry" disabled={repeating} onClick={() => again([e])}
               aria-label={`Log ${displayName(e)} to ${p.meal}, as ${p.beforeLabel}`}>
               <Lead e={e} />
               <span className="row__main">
@@ -565,7 +611,7 @@ function MealGroup(p: {
         </div>
       ) : ghost === "usual" ? (
         <div className="tiles tiles--ghost">
-          {p.together.map((f) => (
+          {together.map((f) => (
             <button key={f.key} className="tile entry" onClick={() => q.log(f)} disabled={q.pending !== null}
               aria-label={`Log ${oneTapName(f)}, ${f.last_amount_label}, to ${p.meal}`}>
               <span className="lead lead--bought" aria-hidden><PlusGlyph /></span>
@@ -576,7 +622,7 @@ function MealGroup(p: {
             </button>
           ))}
         </div>
-      ) : p.usual.length > 0 && (
+      ) : p.picked === null && p.usual.length > 0 && (
         <div className="usual">
           <span className="usual__label">Usually</span>
           {/* Their own box, so a chip that wraps lines up under the first

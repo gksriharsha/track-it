@@ -7,7 +7,8 @@ import {
 } from "../lib/activity";
 import type { RecentSession } from "../lib/activity";
 import { oneTapName } from "../lib/foodForms";
-import { PlusGlyph, useBottleLog } from "./DayWater";
+import { shareMl } from "../lib/bottleShare";
+import { PlusGlyph, useWaterLog } from "./DayWater";
 import Glyph from "./Glyph";
 import { useQuickLog } from "./QuickLog";
 import Sheet from "./Sheet";
@@ -45,7 +46,7 @@ export default function LogSheet(p: {
   onActivity: () => void;
   /** A strength session, started with the lifts of the last one. */
   onStrength: () => void;
-  /** The water sheet, for part of a bottle or another bottle. */
+  /** The water sheet, for a glass or a bottle. */
   onWater: () => void;
   /** Something was written to the day: re-read it. */
   onChanged: () => void;
@@ -59,7 +60,8 @@ export default function LogSheet(p: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const quick = useQuickLog(p.date, p.meal, p.onChanged);
-  const water = useBottleLog(p.date, p.onChanged);
+  const water = useWaterLog(p.date, p.onChanged);
+  const whole = bottle && shareMl(bottle, 1);
 
   // Read each time it opens: what was had at this hour, and done lately, moves.
   useEffect(() => {
@@ -114,7 +116,7 @@ export default function LogSheet(p: {
   }
 
   async function wholeBottle(b: Bottle) {
-    if (await water.drink(b)) p.onLogged();
+    if (await water.drink({ bottle: b })) p.onLogged();
   }
 
   const shown = error ?? quick.error ?? water.error;
@@ -185,21 +187,19 @@ export default function LogSheet(p: {
             <span className="row__main">
               <span className="row__title">Water</span>
               <span className="row__sub">
-                {bottle
-                  ? `${bottle.name}${bottle.volume_ml === null ? "" : `, ${describeVolume(bottle.volume_ml)}`}`
-                  : "Weigh a bottle"}
+                {bottle ? `Glass or ${bottle.name}` : "Log a glass or weigh a bottle"}
               </span>
             </span>
           </button>
-          {bottle && (
+          {bottle && whole !== null && (
             <button
-              className="water__add"
+              className="water__add water__whole tnum"
               onClick={() => wholeBottle(bottle)}
-              disabled={water.pending !== null}
-              aria-busy={water.pending !== null}
-              aria-label={`Log a whole ${bottle.name}${bottle.volume_ml === null ? "" : `, ${describeVolume(bottle.volume_ml)}`}`}
+              disabled={water.pending}
+              aria-busy={water.pending}
+              aria-label={`Log a whole ${bottle.name}, ${describeVolume(whole)}`}
             >
-              <PlusGlyph />
+              <PlusGlyph />{describeVolume(whole)}
             </button>
           )}
         </div>

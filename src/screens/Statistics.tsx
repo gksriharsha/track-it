@@ -72,11 +72,7 @@ export default function Statistics(p: Props) {
     () => (data?.days ?? []).filter((d) => d.food_items > 0 && d.grams > 0).map((d) => d.grams),
     [data],
   );
-  /*
-    Days a bottle was actually logged on. A day with no bottle is filtered out
-    rather than counted as zero: nobody drinks nothing, so a zero there would be
-    a claim about the person instead of about the record.
-  */
+  // A day without logged water does not establish a zero.
   const waterDays = useMemo(
     () => (data?.days ?? []).map((d) => d.water_ml).filter((ml): ml is number => ml !== null && ml > 0),
     [data],
@@ -128,7 +124,7 @@ export default function Statistics(p: Props) {
         <p className="stats__basis">Reading the period…</p>
       ) : logged === 0 ? (
         <div className="empty">
-          <h3>Nothing to average yet</h3>
+          <h3>No food logged in this period</h3>
           <p>
             Log a few days and this fills in: how much you usually eat, how much that varies
             from day to day, and where your food has been coming from.
@@ -140,7 +136,6 @@ export default function Statistics(p: Props) {
       ) : (
         <p className="stats__basis">
           You logged food on {logged} of the last {span} days, from {humanDate(from)}.
-          Everything here describes those {logged}.
         </p>
       )}
 
@@ -165,24 +160,16 @@ export default function Statistics(p: Props) {
             unit="g"
             reference={null}
           />
+        </>
+      )}
 
-          {/*
-            Water, in the unit it is drunk in.
+      {/* Water is recorded independently of meals, including on days with no food. */}
+      {!loading && (logged > 0 || waterDays.length > 0) && (
+        <Spread label="Water drunk" values={waterDays} unit="ml" reference={null} format={describeVolume} />
+      )}
 
-            The log holds what came off the scale in grams; each bottle turns
-            that into the volume its label puts it in. Counted only on days a
-            bottle was logged — and kept apart from the nutrient called Water
-            further down, which includes the water in food and is a different
-            fact about a different thing.
-          */}
-          <Spread
-            label="Water drunk"
-            values={waterDays}
-            unit="ml"
-            reference={null}
-            format={describeVolume}
-          />
-
+      {logged > 0 && (
+        <>
           <section className="stats__block">
             <h2 className="stats__h">A day on average</h2>
             <p className="stats__note">

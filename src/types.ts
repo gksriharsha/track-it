@@ -125,11 +125,9 @@ export interface LogEntry {
   /** The dose taken, counted in the supplement's own unit noun. */
   units: number | null;
   /**
-   * How much was had in millilitres, for one of the user's own foods whose pack
-   * gives its figures per ml — a can, a carton. `grams` is set beside it as the
-   * mass the sums ran on, but this is what was measured, so it is the amount
-   * the entry is shown as. Null for everything weighed or counted, and for
-   * water, whose volume comes from its bottle (`water`).
+   * Millilitres entered directly for water or a food measured by volume.
+   * `grams` carries the corresponding mass. Null for weighed or counted
+   * items and for water logged from a bottle, whose volume is in `water`.
    */
   ml: number | null;
   /**
@@ -437,9 +435,10 @@ export const WHOLE_BOTTLE_NOTE = "whole bottle, not weighed";
  */
 export const PART_BOTTLE_NOTE = "part of a bottle, not weighed";
 
-/** Litres past a litre, millilitres below — how people actually say it. */
+/** Use litres when the short form preserves the amount, even for typed ml. */
 export function describeVolume(ml: number): string {
-  return ml >= 1000 ? `${(ml / 1000).toFixed(1)} L` : `${Math.round(ml)} ml`;
+  const rounded = Math.round(ml);
+  return rounded >= 1000 && rounded % 100 === 0 ? `${(rounded / 1000).toFixed(1)} L` : `${rounded} ml`;
 }
 
 /** One resolved component of an entry: the food, or one recipe ingredient. */
@@ -846,6 +845,8 @@ export interface TypicalRecipe {
     raw_g: number;
     /** Only a "food" line is valued; "water" is in the cooked weight. */
     role: "food" | "water" | "no data";
+    /** A cooking fat the portion's oil setting adjusts. */
+    cooking_fat: boolean;
     note: string | null;
   }[];
 }
@@ -1090,6 +1091,8 @@ export interface RecipeServing {
  */
 export interface Recipe {
   id: string;
+  /** Local version seen by the editor, including changes received by sync. */
+  revision: number;
   name: string;
   /**
    * What the dish comes out at, cooked, when made at the weights below. The
@@ -1239,7 +1242,7 @@ export interface DaySummary {
   supplement_items: number;
   water_items: number;
   /**
-   * Water drunk that day in millilitres, or null on a day no bottle was
+   * Water drunk that day in millilitres, or null on a day no water was
    * logged. Distinct from the nutrient called Water, which counts the water in
    * food as well — these are two different facts and the app keeps them apart.
    */
@@ -1264,7 +1267,7 @@ export interface RangeView {
   from: string;
   to: string;
   /**
-   * Days in the range with at least one entry. Averages divide by THIS, never
+   * Days in the range with at least one food entry. Averages divide by THIS, never
    * by the calendar length — logging three days of a week and dividing by seven
    * understates intake by more than half.
    */
@@ -1277,9 +1280,7 @@ export interface RangeView {
    */
   days_with_supplements: number;
   /**
-   * Days on which a bottle of water was logged. Counted apart from
-   * `days_logged` for the same reason as `days_with_supplements`: finishing a
-   * bottle is not a claim about what, or whether, anything was eaten.
+   * Days with a water entry. A drink alone does not count toward `days_logged`.
    */
   days_with_water: number;
   days: DaySummary[];
@@ -1777,13 +1778,12 @@ export interface ExportDoseRow {
   nutrients: ExportNutrient[];
 }
 
-/** One bottle finished, on a sheet the importer never looks at either. */
+/** One glass or bottle entry, on its own sheet. */
 export interface ExportWaterRow {
   logged_on: string;
   description: string;
   ml: number;
-  /** False when the millilitres came from the density of water rather than from
-   * this bottle's own two weighings. */
+  /** True for entered volumes and calibrated bottles. False for an assumed density. */
   measured: boolean;
 }
 
@@ -2214,6 +2214,7 @@ export interface Measure {
 
 /** One food as it was logged, and what it supplied of a nutrient over a period. */
 export interface FoodShare {
+  source_kind: SourceKind;
   description: string;
   fdc_id: number | null;
   name: string | null;

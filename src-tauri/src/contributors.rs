@@ -14,6 +14,7 @@ use crate::{db, family_index, store};
 #[derive(Debug, Serialize, PartialEq)]
 pub struct FoodShare {
     pub description: String,
+    pub source_kind: String,
     /// Set for a reference food, so it can be given search's short name.
     pub fdc_id: Option<i64>,
     pub name: Option<String>,
@@ -33,7 +34,7 @@ pub fn foods_for(conn: &Connection, nutrient_id: i64, from: &str, to: &str) -> R
         "SELECT e.description,
                 MAX(CASE WHEN e.source_kind = 'food' THEN e.fdc_id END),
                 SUM(n.amount * COALESCE(c.grams / 100.0, c.servings)) AS amount,
-                COUNT(DISTINCT e.id), COUNT(DISTINCT e.logged_on)
+                COUNT(DISTINCT e.id), COUNT(DISTINCT e.logged_on), e.source_kind
            FROM log_entries e
            JOIN entry_components c ON c.entry_id = e.id
            JOIN entry_nutrients n ON n.entry_id = c.entry_id AND n.ordinal = c.ordinal
@@ -51,6 +52,7 @@ pub fn foods_for(conn: &Connection, nutrient_id: i64, from: &str, to: &str) -> R
             amount: r.get(2)?,
             times: r.get(3)?,
             days: r.get(4)?,
+            source_kind: r.get(5)?,
         })
     })
     .map_err(|e| e.to_string())?
@@ -122,6 +124,7 @@ mod tests {
         let got = foods_for(&c, 1089, "2026-10-01", "2026-10-07").unwrap();
         let names: Vec<_> = got.iter().map(|f| (f.description.as_str(), f.fdc_id, f.times, f.days)).collect();
         assert_eq!(names, vec![("Lentils", Some(7), 1, 1), ("Spinach", Some(7), 1, 1)]);
+        assert_eq!(got[0].source_kind, "food");
         assert!((got[0].amount - 6.6).abs() < 1e-9);
         assert!((got[1].amount - 2.7).abs() < 1e-9);
     }

@@ -40,6 +40,23 @@ export function shareMl(b: Bottle, share: number): number | null {
   return b.volume_ml !== null ? share * b.volume_ml : (share * held) / DENSITY;
 }
 
+/** A glass is logged independently of any bottle, to the nearest whole ml. */
+export function glassMl(text: string): number | null {
+  if (!/^\d+$/.test(text.trim())) return null;
+  const ml = Number(text);
+  return Number.isSafeInteger(ml) && ml > 0 ? ml : null;
+}
+
+/** A day's total in litres. Keep each ml visible above a litre, too. */
+export function dayLitres(ml: number): string {
+  const rounded = Math.round(ml);
+  if (rounded === 0) return "0";
+  const litres = rounded / 1000;
+  if (rounded % 10) return litres.toFixed(3);
+  if (rounded % 100 || rounded < 1000) return litres.toFixed(2);
+  return litres.toFixed(1);
+}
+
 /** The share, said: "Half of Steel flask", "A quarter of …", "40% of …", "All of …". */
 export function shareOf(share: number, name: string): string {
   const pct = Math.round(share * 100);

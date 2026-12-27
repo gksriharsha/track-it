@@ -21,3 +21,19 @@ export function byPlace(entries: readonly { id: string; logged_on: string; meal:
   }
   return out;
 }
+
+/** Moving changes the meal in place unless a new date is chosen. A copy needs an explicit date. */
+export function initialDays(mode: "move" | "copy" | null, source: string): string[] {
+  return mode === "move" ? [source] : [];
+}
+
+export function chooseDay(days: string[], iso: string, multiple: boolean): string[] {
+  if (!multiple) return [iso];
+  return days.includes(iso) ? days.filter((d) => d !== iso) : [...days, iso].sort();
+}
+
+/** Supplements are individually logged unless the person opts in to copying them. */
+export function repeatable<T extends { source_kind: string; id?: string }>(entries: readonly T[], included: readonly string[] = []): T[] {
+  return entries.filter((e) => e.source_kind !== "water" &&
+    (e.source_kind !== "supplement" || (e.id !== undefined && included.includes(e.id))));
+}

@@ -26,6 +26,7 @@ import type {
   DailyTotal,
   EntryBreakdown,
   EntrySnapshotView,
+  ExportWaterRow,
   LogEntry,
   Meal,
   MealEnergy,
@@ -35,9 +36,10 @@ import type {
   SnapshotBasis,
   Volume,
 } from "../types";
-import { MEALS, PART_BOTTLE_NOTE, WHOLE_BOTTLE_NOTE } from "../types";
+import { MEALS, PART_BOTTLE_NOTE, WHOLE_BOTTLE_NOTE } from "../types.ts";
 import type { Part } from "./mockEnergy";
-import { dose, measured, sum, unmeasured } from "./mockEnergy";
+import { dose, measured, sum, unmeasured } from "./mockEnergy.ts";
+import { TYPICAL, typicalParts } from "./mockTypical.ts";
 
 /** A local calendar date, as the app's own `todayIso` writes it — never UTC. */
 export function localIso(d: Date): string {
@@ -264,6 +266,17 @@ export function dayEntries(iso: string): LogEntry[] {
   return live(iso).map((l) => named(l.entry));
 }
 
+/** As on Today, a glass belongs to the date where it was logged. */
+export function waterRows(from: string, to: string): ExportWaterRow[] {
+  return LOG.flatMap(({ entry: e, removedAt }) => {
+    if (removedAt !== null || !e.water || e.logged_on < from || e.logged_on > to) return [];
+    return [{
+      logged_on: e.logged_on, description: e.description,
+      ml: e.water.ml, measured: e.water.kind === "measured",
+    }];
+  });
+}
+
 /**
  * Null for what is not food, exactly as `collect_day` decides it: water, and a
  * dose whose panel states no energy. (The backend also keeps a dose that
@@ -422,9 +435,7 @@ interface Weighable {
   customFoodId?: unknown;
   recipeId?: unknown;
   cookId?: unknown;
-  /** A typical recipe's lines, which mock.ts passes so a helping has its parts as the backend's does. */
-  lines?: { ingredient: string; fdc_id: number | null; raw_g: number; role: string }[];
-  cookedG?: number;
+  oilFactor?: number;
 }
 
 /**
@@ -451,13 +462,6 @@ export const OWN_PIECE: Record<string, { each: number; noun: string } | undefine
 
 function partsOf(src: Weighable, grams: number, description: string): Part[] {
   const k = grams / 100;
-  if (src.lines && src.cookedG) {
-    return src.lines.filter((l) => l.role !== "water" && l.raw_g > 0).map((l) => {
-      const g = l.raw_g * grams / src.cookedG!;
-      return l.fdc_id === null ? unmeasured(l.ingredient, g)
-        : measured(l.ingredient, l.fdc_id, g, (/oil|ghee|butter/i.test(l.ingredient) ? 884 : 340) * g / 100);
-    });
-  }
   if (src.fdcId != null) {
     const fdc = Number(src.fdcId);
     return [measured(description, fdc, grams, (KCAL_100G[fdc] ?? 60 + (fdc % 37) * 9) * k)];
@@ -474,6 +478,11 @@ function partsOf(src: Weighable, grams: number, description: string): Part[] {
 /** `per_100g`: energy as above, and the three it is made of in a dal's proportions. */
 function per100Of(src: Weighable): Per100g | null {
   if (src.fdcId == null && src.customFoodId == null && src.recipeId == null && src.cookId == null) return null;
+  const t = TYPICAL.find((r) => r.fdc_id === src.fdcId);
+  if (t) {
+    const total = (n: keyof Per100g) => sum(typicalParts(t, 100, src.oilFactor, n));
+    return { energy: total("energy"), protein: total("protein"), carbs: total("carbs"), fat: total("fat") };
+  }
   const energy = sum(partsOf(src, 100, ""));
   const share = (f: number): DailyTotal => ({
     ...energy, lower: energy.lower * f, upper: energy.upper === null ? null : energy.upper * f,
@@ -508,9 +517,20 @@ export const DAY_TABLE: Record<string, (a: Record<string, unknown>) => unknown> 
       units: n("units"), ml, pieces, piece_noun: piece?.noun ?? null,
       origin: (a.origin as Origin) ?? null, cuisine: (a.cuisine as string) ?? null,
     };
-    LOG.push(logged(e, e.units !== null
-      ? [{ description: e.description, fdc_id: null, grams: null, lower: 0, upper: 0, covered: true, has_data: true }]
-      : partsOf(a, e.grams ?? 0, e.description)));
+    const t = TYPICAL.find((r) => r.fdc_id === e.fdc_id);
+    const oil = n("oilFactor") ?? 1;
+    if (t) {
+      const row = logged(e, typicalParts(t, e.grams ?? 0, oil), {
+        name: t.name, yield_g: t.cooked_g, servings: null, weighed: null,
+      });
+      if (oil !== 1) corrected(row);
+      LOG.push(row);
+    } else {
+      if (oil !== 1) throw new Error("Only a typical recipe can have its cooking fat adjusted.");
+      LOG.push(logged(e, e.units !== null
+        ? [{ description: e.description, fdc_id: null, grams: null, lower: 0, upper: 0, covered: true, has_data: true }]
+        : partsOf(a, e.grams ?? 0, e.description)));
+    }
     return e.id;
   },
   // Off the day, and recoverable for ten minutes — the real remove is a soft
@@ -541,7 +561,10 @@ export const DAY_TABLE: Record<string, (a: Record<string, unknown>) => unknown> 
       const l = find(id);
       addSeq += 1;
       const e = { ...l.entry, id: `a-${addSeq}`, logged_on: String(a.loggedOn), meal: (a.meal as Meal | null) ?? l.entry.meal };
-      LOG.push(logged(e, l.parts.map((x) => ({ ...x })), l.recipe));
+      // A fresh helping of a typical dish uses the recipe as written.
+      const t = TYPICAL.find((r) => r.fdc_id === e.fdc_id);
+      const parts = t ? typicalParts(t, e.grams ?? 0) : l.parts.map((x) => ({ ...x }));
+      LOG.push(logged(e, parts, l.recipe));
       return e.id;
     });
     return { ids, skipped: [] };
@@ -577,6 +600,21 @@ export const DAY_TABLE: Record<string, (a: Record<string, unknown>) => unknown> 
     return undefined;
   },
   log_water: (a) => logBottle(a, null),
+  log_water_ml: (a) => {
+    const ml = Number(a.ml);
+    if (!Number.isFinite(ml) || ml <= 0) throw new Error("Enter a positive water volume in ml.");
+    const grams = ml * 0.9982;
+    const entry: LogEntry = {
+      ...blank(`w-${++waterSeq}`, null, "Water"),
+      logged_on: String(a.loggedOn),
+      source_kind: "water",
+      ml,
+      grams,
+      water: { kind: "measured", ml },
+    };
+    LOG.push(logged(entry, [measured(entry.description, null, grams, 0)]));
+    return entry.id;
+  },
   log_whole_bottle: (a) => logBottle(a, 1),
   log_bottle_share: (a) => logBottle(a, Number(a.share)),
 
@@ -598,6 +636,7 @@ export const DAY_TABLE: Record<string, (a: Record<string, unknown>) => unknown> 
     if (l.entry.ml !== null) {
       l.entry.ml = now;
       l.entry.grams = (l.entry.grams ?? was) * r;
+      if (l.entry.source_kind === "water") l.entry.water = { kind: "measured", ml: now };
     } else if (l.entry.pieces !== null) {
       l.entry.pieces = now;
       l.entry.grams = (l.entry.grams ?? was) * r;

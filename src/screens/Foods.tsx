@@ -8,7 +8,6 @@ import {
   getCustomFoodDetail,
   getFoodDetail,
   getTypicalRecipe,
-  correctComponent,
   ANY_FOOD,
   deleteMeasure,
   listMeasures,
@@ -20,6 +19,7 @@ import {
   finishCook,
   deleteLogEntry,
   frequentFoods,
+  searchPortions,
   recentRestaurantDishes,
   scanBarcode,
   humanDate,
@@ -65,6 +65,7 @@ import Amount, { AmountTitle, Dose } from "../components/Amount";
 import ThinPot from "../components/ThinPot";
 import type { Serving } from "../components/Amount";
 import { useQuickLog } from "../components/QuickLog";
+import { editedPortion, pickFood, trayUnit, type TrayItem } from "../lib/foodTray";
 import { useAnnounce } from "../components/UndoBar";
 import CameraCapture from "../components/CameraCapture";
 import MenuPicker from "../components/MenuPicker";
@@ -220,9 +221,20 @@ export default function Foods(p: Props) {
     added in one go, each at the amount printed on its tick.
   */
   const [hadBefore, setHadBefore] = useState<Map<string, FrequentFood>>(new Map());
-  const [tray, setTray] = useState<FrequentFood[]>([]);
+  const [tray, setTray] = useState<TrayItem[]>([]);
   const tick = (f: FrequentFood) =>
-    setTray((t) => (t.some((x) => x.key === f.key) ? t.filter((x) => x.key !== f.key) : [...t, f]));
+    setTray((t) => (t.some((x) => x.food.key === f.key) ? t.filter((x) => x.food.key !== f.key) : [...t, pickFood(f)]));
+  const portions = tray.map(editedPortion);
+  const invalidAmount = portions.includes(null);
+  async function addTray() {
+    if (invalidAmount || qlog.pending !== null) return;
+    const written = await qlog.logMany(portions.filter((item) => item !== null));
+    if (written > 0) {
+      setTray((items) => items.slice(written));
+      if (written === tray.length) setQuery("");
+      loadQuick();
+    }
+  }
 
   /* ── reading a pack ───────────────────────────────────────────────────────
      The lens is held open by the hash, not by state, so the Android back
@@ -471,6 +483,8 @@ export default function Foods(p: Props) {
   const counted = counting && (packCounts || each !== null);
   /** How much oil a typical recipe is logged with, against what it is written with. */
   const [oil, setOil] = useState(1);
+  // Preview and save the same helping, including the choice to use no oil at all.
+  const referenceServing = picked && { fdcId: picked.fdc_id, oilFactor: typical && oil !== 1 ? oil : undefined };
   const now = weighing(readout, measured || counted ? NO_VESSELS : ticked, vessels);
   const grams = now.net === null ? "" : String(now.net);
   const weighed: Weighed | null =
@@ -576,12 +590,16 @@ export default function Foods(p: Props) {
   // The list runs off the main thread, so a meal changed while it is read
   // could otherwise be answered by the meal before it.
   const quickSeq = useRef(0);
+  const activeMeal = useRef(p.meal);
+  activeMeal.current = p.meal;
   const loadQuick = useCallback(() => {
+    // A save or Undo for a previous meal can finish after the user switches meals.
+    if (p.meal !== activeMeal.current) return;
     const mine = ++quickSeq.current;
     frequentFoods(4, p.meal)
       .then((f) => { if (mine === quickSeq.current) setQuick(f); })
       .catch(() => { if (mine === quickSeq.current) setQuick([]); });
-    frequentFoods(200)
+    searchPortions(p.meal)
       .then((f) => { if (mine === quickSeq.current) setHadBefore(new Map(f.map((x) => [x.key, x]))); })
       .catch(() => {});
     // Read with the usual foods, and again whenever they are: a dish logged
@@ -591,7 +609,13 @@ export default function Foods(p: Props) {
       .catch(() => { if (mine === quickSeq.current) setDishes([]); });
   }, [p.meal]);
 
-  useEffect(() => { loadQuick(); }, [loadQuick]);
+  useEffect(() => {
+    if (!p.active) return;
+    setQuick([]);
+    setHadBefore(new Map());
+    loadQuick();
+    return () => { quickSeq.current++; };
+  }, [loadQuick, p.active]);
 
   /*
     Recipes and supplements sit among the person's own things now rather than
@@ -779,9 +803,7 @@ export default function Foods(p: Props) {
     // screens that stays mounted behind the cook sheet, so no remount will do
     // it for us.
     loadCooks();
-    // The trip out may equally have been to the custom-food editor, and a pack
-    // transcribed there is a pack that can now be logged again.
-    loadQuick();
+    // Quick foods refresh separately when the meal changes or Add comes forward.
     loadKitchen();
     if (tab === "water") listBottles().then(setBottles).catch((e) => setError(String(e)));
     const q = query.trim();
@@ -1184,7 +1206,7 @@ export default function Foods(p: Props) {
   }
 
   async function commit() {
-    if (!picked) return;
+    if (!picked || !referenceServing) return;
     const g = netOrError();
     if (g === null) return;
     setSaving(true);
@@ -1192,10 +1214,9 @@ export default function Foods(p: Props) {
       // The gross weight goes over as-is; the backend does the subtraction from the
       // stored vessel weights, so the log can never disagree with the library.
       const id = weighed
-        ? await addWeighedLogEntry(p.date, p.meal, { fdcId: picked.fdc_id }, picked.description,
+        ? await addWeighedLogEntry(p.date, p.meal, referenceServing, picked.description,
           weighed.grossG, weighed.vesselIds, sent)
-        : await addLogEntry(p.date, p.meal, { fdcId: picked.fdc_id }, picked.description, g, sent);
-      if (typical && oil !== 1) await oilAs(id, typical, g, oil);
+        : await addLogEntry(p.date, p.meal, referenceServing, picked.description, g, sent);
       const name = displayName(picked);
       setPicked(null); setFamily(null); setQuery(""); setHits([]); setTicked([]);
       setOrigin(null); setCuisine(null); setRecalled(false);
@@ -1284,7 +1305,7 @@ export default function Foods(p: Props) {
   const pickedSrc: WeighedSource | null = pickedCook ? { cookId: pickedCook.id }
     : pickedRecipe ? { recipeId: pickedRecipe.id }
     : pickedCustom ? { customFoodId: pickedCustom.food.id }
-    : picked ? { fdcId: picked.fdc_id } : null;
+    : referenceServing;
   const pickedKey = pickedSrc === null ? null : valueKey(pickedSrc);
   useEffect(() => {
     if (pickedSrc === null || pickedKey === null) return;
@@ -1340,11 +1361,14 @@ export default function Foods(p: Props) {
       }
     };
     settle();
+    const resized = new ResizeObserver(settle);
+    resized.observe(dock);
     const keyboard = new MutationObserver(settle);
     keyboard.observe(document.documentElement, { attributes: true, attributeFilter: ["style"] });
     window.addEventListener("resize", settle);
     return () => {
       keyboard.disconnect();
+      resized.disconnect();
       window.removeEventListener("resize", settle);
     };
   }, [typed, hits, anyPicked, tab]);
@@ -1452,7 +1476,7 @@ export default function Foods(p: Props) {
     // end puts it in the tray at the amount it was last had at, printed under
     // its name. Chosen by the user from rendered options (December 2026).
     if (had) {
-      const on = tray.some((x) => x.key === had.key);
+      const on = tray.some((x) => x.food.key === had.key);
       return (
         <div key={key} className="tile food__row food__row--tick" data-on={on} data-active={i !== null && i === activeHit}
           onMouseMove={i === null ? undefined : () => setActiveHit(i)}>
@@ -1463,7 +1487,7 @@ export default function Foods(p: Props) {
               <span className="row__sub">{sub}{sub ? ", " : ""}<span className="tnum">{had.last_amount_label}</span> last time</span>
             </span>
           </button>
-          <button className="food__tick" aria-pressed={on} onClick={() => tick(had)}
+          <button className="food__tick" aria-pressed={on} disabled={qlog.pending !== null} onClick={() => tick(had)}
             aria-label={`${on ? "Unpick" : "Pick"} ${title}, ${had.last_amount_label}`}>
             <span className="food__plus" aria-hidden>{on ? "✓" : <PlusGlyph />}</span>
           </button>
@@ -1635,7 +1659,7 @@ export default function Foods(p: Props) {
         <div className="chips" role="group" aria-label={fatWord(t)}>
           <span className="amount__note">{fatWord(t)}</span>
           {OIL_LEVELS.map(([f, label]) => (
-            <button type="button" key={f} className="chip" aria-pressed={oil === f} onClick={() => setOil(f)}>
+            <button type="button" key={f} className="chip" aria-pressed={oil === f} disabled={saving} onClick={() => setOil(f)}>
               {label}
             </button>
           ))}
@@ -1646,12 +1670,13 @@ export default function Foods(p: Props) {
               much again; none leaves it out, for a dish steamed, baked or air-fried instead.
             </p>
             <p>
-              The figure above stays as written. The entry is logged with the amount chosen here,
-              and shows as corrected.
+              The figures above include your choice. It changes only this helping and keeps the
+              same cooked weight. The log marks an adjustment as corrected.
             </p>
           </Info>
         </div>
       )}
+      {oil !== 1 && <p className="amount__note">This change applies once. Repeats use the recipe as written.</p>}
       <div className="amount__note amount__typical">
         <span>Valued from a typical home recipe</span>
         <Info title={`What ${t.name} assumes`}>
@@ -1729,7 +1754,7 @@ export default function Foods(p: Props) {
     and activity again to someone who had just picked one of them. It is
     food's alone now: where the food comes from.
   */
-  const chosen = tab === "activity" ? "Activity" : tab === "water" ? "Water" : null;
+  const chosen = tab === "activity" ? "Activity" : tab === "water" ? "Weigh a bottle" : null;
 
   return (
     <div className="screen">
@@ -1827,8 +1852,8 @@ export default function Foods(p: Props) {
           <div className="empty">
             <h3>No bottles yet</h3>
             <p>
-              Weigh a bottle full once. After that, logging water is just reading it again —
-              full minus what is left is what you drank.
+              Weigh a full bottle once, then weigh it again to log what you drank.
+              To enter millilitres directly, go back to Water and use Glass.
             </p>
             <button className="btn" onClick={p.onManageBottles}>Add a bottle</button>
           </div>
@@ -2052,16 +2077,39 @@ export default function Foods(p: Props) {
                 </p>
               )}
               {tray.length > 0 && (
-                <div className="food__tray">
-                  <span className="food__traynames">{tray.map(oneTapName).join(", ")}</span>
-                  <button className="link" onClick={() => setTray([])}>Clear</button>
-                  <button className="btn" disabled={qlog.pending !== null}
-                    onClick={async () => {
-                      if (await qlog.logMany(tray)) { setTray([]); setQuery(""); loadQuick(); }
-                    }}>
-                    Add {tray.length} to {p.meal}
-                  </button>
-                </div>
+                <section className="food__tray" aria-label="Selected foods">
+                  <div className="food__trayitems">
+                    {tray.map(({ food, digits }, i) => {
+                      const name = oneTapName(food);
+                      const unit = trayUnit(food);
+                      return (
+                        <div key={food.key} className="food__trayrow">
+                          <span>{name}</span>
+                          <input className="field tnum" type="text" inputMode="decimal" value={digits}
+                            aria-label={`Amount of ${name} in ${unit}`} aria-invalid={portions[i] === null}
+                            disabled={qlog.pending !== null} onFocus={(ev) => ev.target.select()}
+                            onChange={(ev) => {
+                              const next = ev.target.value;
+                              setTray((items) => items.map((x) => x.food.key === food.key ? { ...x, digits: next } : x));
+                            }} />
+                          <span>{unit}</span>
+                          <button className="food__unpick" aria-label={`Remove ${name} from selection`}
+                            disabled={qlog.pending !== null} onClick={() => tick(food)}>
+                            <Glyph name="close" size={18} />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  {invalidAmount && <p role="alert" className="alert">Enter a number greater than zero for each amount.</p>}
+                  {qlog.error && <p className="alert" role="alert">{qlog.error}</p>}
+                  <div className="food__trayactions">
+                    <button className="link" disabled={qlog.pending !== null} onClick={() => setTray([])}>Clear</button>
+                    <button className="btn" disabled={qlog.pending !== null || invalidAmount} onClick={addTray}>
+                      Add {tray.length} to {p.meal}
+                    </button>
+                  </div>
+                </section>
               )}
               {!typed && (
                 <div className="food__adds">
@@ -2201,7 +2249,7 @@ export default function Foods(p: Props) {
       {/* What the green button on a "Had it before" row just wrote is said in
           the app's one bar, with its way back (see UndoBar.tsx); only a log
           that failed is said here. */}
-      {qlog.error && <p className="alert" role="alert">{qlog.error}</p>}
+      {tray.length === 0 && qlog.error && <p className="alert" role="alert">{qlog.error}</p>}
     </div>
   );
 }
@@ -2338,7 +2386,7 @@ const NO_VESSELS: string[] = [];
 
 /** The key a food's figure per 100 g is kept under. */
 function valueKey(s: WeighedSource): string {
-  if ("fdcId" in s) return `food:${s.fdcId}`;
+  if ("fdcId" in s) return `food:${s.fdcId}:${s.oilFactor ?? 1}`;
   if ("customFoodId" in s) return `custom:${s.customFoodId}`;
   if ("recipeId" in s) return `recipe:${s.recipeId}`;
   return `cook:${s.cookId}`;
@@ -2438,28 +2486,11 @@ const OIL_LEVELS: [number, string][] = [[0, "None"], [0.5, "Less"], [1, "As writ
 
 /** The lines of a typical recipe that are cooking fat. */
 function fatLines(t: TypicalRecipe): TypicalRecipe["lines"] {
-  return t.lines.filter((l) => l.role === "food" && /\b(oil|ghee|butter)\b/i.test(l.ingredient));
+  return t.lines.filter((l) => l.cooking_fat);
 }
 
 /** "Oil", "Ghee", "Oil and ghee": the fat as the recipe names it. */
 function fatWord(t: TypicalRecipe): string {
   const names = [...new Set(fatLines(t).map((l) => l.ingredient.toLowerCase()))].join(" and ");
   return names.charAt(0).toUpperCase() + names.slice(1);
-}
-
-/**
- * Re-weigh the fat in a helping of a typical recipe just logged: each fat
- * line at `factor` times its written share of `grams`, or left out at zero.
- * An entry's parts are the recipe's lines without its water, in order.
- */
-// shortcut: the batch's cooked weight is not changed for the oil left out or
-// added, a few percent on a fried dish; fold into the backend's valuation if
-// that ever matters.
-async function oilAs(entryId: string, t: TypicalRecipe, grams: number, factor: number) {
-  const parts = t.lines.filter((l) => l.role !== "water" && l.raw_g > 0);
-  // Last first: leaving a part out moves every part after it up one.
-  for (let i = parts.length - 1; i >= 0; i--) {
-    if (!fatLines(t).includes(parts[i])) continue;
-    await correctComponent(entryId, i, factor === 0 ? null : (parts[i].raw_g * grams / t.cooked_g) * factor);
-  }
 }

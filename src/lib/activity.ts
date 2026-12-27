@@ -173,6 +173,10 @@ export interface ActivityRange {
 
 /* ── commands ──────────────────────────────────────────────────────────── */
 
+/** Distinct dates with a session, including days without food. */
+export const listActivityDays = (from: string, to: string) =>
+  invoke<string[]>("list_activity_days", { from, to });
+
 export const listSessions = (loggedOn: string) =>
   invoke<Session[]>("list_activities", { loggedOn });
 

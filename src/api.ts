@@ -67,13 +67,16 @@ import type {
   RestoreOutcome,
 } from "./types";
 
+/** A typical dish can be made with a different amount of cooking fat this time. */
+type ReferenceServing = { fdcId: number; oilFactor?: number };
+
 /**
  * Which food a log entry is for. Exactly one shape, because an entry references
  * exactly one source — the backend rejects any other combination rather than
  * picking one.
  */
 type LogSource =
-  | { fdcId: number }
+  | ReferenceServing
   | { recipeId: string }
   | { cookId: string }
   | { customFoodId: string }
@@ -87,6 +90,7 @@ type LogSource =
  */
 const sourceArgs = (source: LogSource) => ({
   fdcId: "fdcId" in source ? source.fdcId : null,
+  oilFactor: "fdcId" in source ? source.oilFactor ?? null : null,
   recipeId: "recipeId" in source ? source.recipeId : null,
   cookId: "cookId" in source ? source.cookId : null,
   customFoodId: "customFoodId" in source ? source.customFoodId : null,
@@ -142,7 +146,7 @@ export const getFoodForms = (fdcId: number) =>
 
 /** Something weighed to value per 100 g: never a supplement, which is counted. */
 export type WeighedSource =
-  | { fdcId: number }
+  | ReferenceServing
   | { customFoodId: string }
   | { recipeId: string }
   | { cookId: string };
@@ -175,6 +179,10 @@ export const per100g = (items: WeighedSource[]) =>
  */
 export const frequentFoods = (limit = 6, meal?: Meal) =>
   invoke<FrequentFood[]>("frequent_foods", { limit, meal: meal ?? null });
+
+/** All recent foods for search, preferring portions from the selected meal. */
+export const searchPortions = (meal: Meal) =>
+  invoke<FrequentFood[]>("frequent_foods", { limit: 200, meal: null, preferredMeal: meal });
 
 /**
  * The restaurant dishes had lately, most recent first and one per name, each
@@ -517,10 +525,8 @@ export const deleteRecipe = (id: string) => invoke<void>("delete_recipe", { id }
  * Save a recipe: ingredients in proportion, and the reference batch they add
  * up to.
  *
- * `servings` is last among the optionals and defaults to null, because the
- * count is a note the user may volunteer and not a property of the dish. It is
- * deliberately not a positional argument any more — a required parameter is
- * what made every recipe answer a question it cannot answer.
+ * `servings` is an optional note about how many people the dish usually feeds.
+ * Pass the original id and revision when editing. Copies get a new id.
  */
 export const saveRecipe = (
   name: string,
@@ -530,8 +536,10 @@ export const saveRecipe = (
   notes: string | null = null,
   defaults: EntryTags = {},
   servings: number | null = null,
+  edit: Pick<Recipe, "id" | "revision"> | null = null,
 ) =>
   invoke<string>("save_recipe", {
+    edit,
     name,
     yieldG,
     servings,
@@ -553,8 +561,8 @@ export const draftCook = (recipeId: string, scale = 1) =>
   invoke<Cook>("draft_cook", { recipeId, scale });
 
 /**
- * Save a pot, new or edited. Unlike a recipe, a cook is editable in place — you
- * add the second onion later, and re-weigh when it comes off the heat. Nothing
+ * Save a pot, new or edited. You can add the second onion later and
+ * re-weigh when it comes off the heat. Nothing
  * already logged from it moves: an entry's nutrition was frozen when written.
  */
 export const saveCook = (cook: CookDraft, id: string | null = null) =>
@@ -731,6 +739,10 @@ export const deleteBottle = (id: string) => invoke<void>("delete_bottle", { id }
  */
 export const logWater = (loggedOn: string, bottleId: string, currentG: number) =>
   invoke<string>("log_water", { loggedOn, bottleId, currentG });
+
+/** Water entered directly by volume. No bottle or scale is involved. */
+export const logWaterMl = (loggedOn: string, ml: number) =>
+  invoke<string>("log_water_ml", { loggedOn, ml });
 
 /**
  * Log a whole bottle drunk, without weighing it: what the bottle holds, full

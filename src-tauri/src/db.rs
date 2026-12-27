@@ -605,6 +605,7 @@ pub struct TypicalRecipe {
 #[derive(Debug, Serialize)]
 pub struct RecipeLine {
     pub ingredient: String,
+    pub cooking_fat: bool,
     pub fdc_id: Option<i64>,
     pub raw_g: f64,
     pub role: String,
@@ -641,11 +642,20 @@ pub fn typical_recipe(conn: &Connection, fdc_id: i64) -> Result<Option<TypicalRe
         )
         .map_err(|e| e.to_string())?
         .query_map([fdc_id], |r| {
+            let ingredient: String = r.get(0)?;
+            let role: String = r.get(3)?;
+            // The panel offers a choice only for the same lines the log adjusts.
+            // Match words, so e.g. parboiled rice never counts as oil.
+            let cooking_fat = role == "food"
+                && ingredient.split(|c: char| !c.is_alphanumeric()).any(|word| {
+                    matches!(word.to_ascii_lowercase().as_str(), "oil" | "ghee" | "butter")
+                });
             Ok(RecipeLine {
-                ingredient: r.get(0)?,
+                ingredient,
+                cooking_fat,
                 fdc_id: r.get(1)?,
                 raw_g: r.get(2)?,
-                role: r.get(3)?,
+                role,
                 note: r.get(4)?,
             })
         })
