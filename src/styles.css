@@ -3906,9 +3906,14 @@ b, strong, th { font-weight: 600; }
     background: var(--bg); border-top: 1px solid var(--line);
   }
   /* Results rise from the field: held to the space above it and standing at
-     its foot, so your own, drawn last, are the nearest to it. */
+     its foot, the groups and the rows in each turned round, so the best match
+     is the nearest to it. Turned here and not in the page, which a screen
+     reader still meets best first. */
   .food__body.is-results { justify-content: flex-end; min-height: var(--food-fill, 0px); }
-  .food__results { flex-direction: column-reverse; }
+  .food__results, .food__results .tiles { flex-direction: column-reverse; }
+  /* The first row is at the foot of its run then, and the last at its head. */
+  .food__results .tile:first-child:not(:last-child) { border-radius: var(--r-in) var(--r-in) var(--r-md) var(--r-md); }
+  .food__results .tile:last-child:not(:first-child) { border-radius: var(--r-md) var(--r-md) var(--r-in) var(--r-in); }
   /* The dock is a row taller while its two add buttons show, and the page's
      own foot padding is sized for the bar this screen does not have. */
   .food__body:not(.is-results) { padding-bottom: calc(var(--btn-h) + var(--s2)); }

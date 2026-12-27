@@ -280,24 +280,52 @@ pub fn open(path: &PathBuf) -> Result<Connection, String> {
     Ok(conn)
 }
 
+/// `raw` with its punctuation read as spaces, the way the index reads a food's
+/// name: "long-grain" is "long" and "grain". Apostrophes stay.
+pub fn spaced(raw: &str) -> String {
+    raw.replace(|c: char| !c.is_alphanumeric() && c != '\'', " ")
+}
+
 /// Turn free text into an FTS5 prefix query, discarding anything that would be
 /// interpreted as FTS syntax rather than as a search term.
+///
+/// A word with a hyphen in it is looked for closed up as well as parted, since
+/// USDA writes "lowfat" and "V8"; and with its parts side by side, which finds
+/// nothing more but makes bm25 put a T-bone above a "tenderloin, boneless".
 fn fts_query(raw: &str) -> Option<String> {
     let terms: Vec<String> = raw
         .split_whitespace()
-        .map(|t| {
-            t.chars()
-                .filter(|c| c.is_alphanumeric() || *c == '\'')
-                .collect::<String>()
+        .filter_map(|typed| {
+            let typed = spaced(typed);
+            let parts: Vec<&str> = typed.split_whitespace().collect();
+            let prefix = |w: &str| format!("\"{w}\"*");
+            let parted = parts
+                .iter()
+                .map(|w| prefix(w))
+                .collect::<Vec<_>>()
+                .join(" AND ");
+            match parts.len() {
+                0 => None,
+                1 => Some(parted),
+                _ => {
+                    let (closed, beside) = (prefix(&parts.concat()), prefix(&parts.join(" ")));
+                    Some(format!("({closed} OR {beside} OR ({parted}))"))
+                }
+            }
         })
-        .filter(|t| !t.is_empty())
-        .map(|t| format!("\"{t}\"*"))
         .collect();
     if terms.is_empty() {
         None
     } else {
         Some(terms.join(" AND "))
     }
+}
+
+/// What was typed, as the alias table spells a name: "Urad-dal, raw" is "urad
+/// dal raw".
+pub fn alias_key(query: &str) -> String {
+    let words = spaced(query).to_lowercase();
+    words.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Search foods, ranking an exact Indian-name alias above the free-text index.
@@ -316,6 +344,7 @@ pub fn search(conn: &Connection, query: &str, limit: u32) -> Result<Vec<FoodHit>
     };
 
     let needle = query.trim().to_lowercase();
+    let alias = alias_key(query);
     let mut hits: Vec<FoodHit> = Vec::new();
     let mut seen: std::collections::HashSet<i64> = std::collections::HashSet::new();
 
@@ -330,7 +359,7 @@ pub fn search(conn: &Connection, query: &str, limit: u32) -> Result<Vec<FoodHit>
         )
         .map_err(|e| e.to_string())?;
     let alias_rows = astmt
-        .query_map(rusqlite::params![needle, limit], |r| {
+        .query_map(rusqlite::params![alias, limit], |r| {
             Ok(FoodHit::reference(
                 r.get(0)?,
                 r.get(1)?,
@@ -706,9 +735,72 @@ mod tests {
         let Some(c) = conn() else { return };
         // Bare FTS operators would otherwise raise a syntax error rather than
         // returning no results.
-        for q in ["\"", "AND", "*", "NEAR(", "a OR b", ")("] {
+        for q in [
+            "\"", "AND", "*", "NEAR(", "a OR b", ")(", "a-\"b", "a-'", "-", "a:b", "x-OR-y",
+        ] {
             assert!(search(&c, q, 5).is_ok(), "query {q:?} must not error");
         }
+    }
+
+    #[test]
+    fn a_word_with_a_hyphen_finds_all_it_finds_without_one() {
+        let Some(c) = conn() else { return };
+        let ids = |q: &str| -> std::collections::HashSet<i64> {
+            search(&c, q, 1000)
+                .unwrap()
+                .into_iter()
+                .filter_map(|h| h.fdc_id)
+                .collect()
+        };
+        for q in [
+            "corn-based",
+            "all-purpose flour",
+            "sugar-free",
+            "half-and-half",
+            "long-grain rice",
+            "ready-to-eat cereal",
+            "gluten-free bread",
+            "stir-fried",
+            "low-fat milk",
+            "urad-dal",
+        ] {
+            let without = ids(&q.replace('-', " "));
+            assert!(!without.is_empty(), "nothing to compare {q:?} with");
+            assert!(
+                without.is_subset(&ids(q)),
+                "{q:?} must find what it finds without its hyphens"
+            );
+        }
+        // USDA writes some of them as one word: "Yogurt, fruit variety, nonfat".
+        for (q, one_word) in [
+            ("low-fat milk", "lowfat milk"),
+            ("non-fat yogurt", "nonfat yogurt"),
+            ("v-8", "v8"),
+        ] {
+            assert!(
+                ids(one_word).is_subset(&ids(q)),
+                "{q:?} must still find {one_word:?}"
+            );
+        }
+        // Its words side by side come first: "t" and "bone" apart are a
+        // "tenderloin, boneless".
+        let first = &search(&c, "t-bone", 1).unwrap()[0].description;
+        assert!(first.to_lowercase().contains("t-bone"), "got {first:?}");
+    }
+
+    #[test]
+    fn an_alias_is_reached_however_its_name_is_punctuated() {
+        assert_eq!(alias_key(" Urad-dal, raw "), "urad dal raw");
+        let Some(c) = conn() else { return };
+        // An alias with punctuation of its own could never be typed.
+        let odd: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM food_aliases WHERE alias GLOB '*[^a-z0-9 ]*'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(odd, 0, "aliases are letters, digits and single spaces");
     }
 
     #[test]

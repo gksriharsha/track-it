@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { deleteCustomFood, listCustomFoods } from "../api";
+import { nameHas } from "../lib/foodForms";
 import { plural } from "../lib/nutrient";
 import type { CustomFood } from "../types";
 import Info from "../components/Info";
@@ -57,8 +58,8 @@ export default function CustomFoods(p: Props) {
     if (!q) return foods;
     return foods.filter(
       (f) =>
-        f.name.toLowerCase().includes(q) ||
-        (f.brand ?? "").toLowerCase().includes(q) ||
+        nameHas(f.name, q) ||
+        nameHas(f.brand ?? "", q) ||
         (f.barcode ?? "").includes(q),
     );
   }, [foods, filter]);

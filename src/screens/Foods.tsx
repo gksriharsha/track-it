@@ -59,7 +59,7 @@ import { digitsOf, weighing } from "../lib/amount";
 import { pieceText } from "../lib/pieces";
 import { HANDFUL, handfulGrams } from "../lib/handful";
 import type { Readout } from "../lib/amount";
-import { dishLabel, displayName, familyOf, familyTitle, formsLine, oneTapName, readoutOnSwitch } from "../lib/foodForms";
+import { dishLabel, displayName, familyOf, familyTitle, formsLine, nameHas, oneTapName, readoutOnSwitch } from "../lib/foodForms";
 import type { NamedServing } from "../lib/foodForms";
 import Amount, { AmountTitle, Dose } from "../components/Amount";
 import ThinPot from "../components/ThinPot";
@@ -378,6 +378,8 @@ export default function Foods(p: Props) {
   /** A dish someone else made, from an assistant's estimate pasted in. */
   const pasteSheet = useHashSheet("sheet", "paste");
   const wide = useMedia("(min-width: 1080px)");
+  /** On a phone the results rise from the field, so the next one is up (`.food__results`). */
+  const rising = useMedia("(max-width: 720px)");
   const keys = !useMedia("(hover: hover) and (pointer: fine)");
   const [recipes, setRecipes] = useState<Recipe[]>([]);
   const [pickedRecipe, setPickedRecipe] = useState<Recipe | null>(null);
@@ -1203,13 +1205,12 @@ export default function Foods(p: Props) {
     Your own pots, recipes and supplements answer a search too, matched on
     their names here: they are few, and already read for the list.
   */
-  const q2 = query.trim().toLowerCase();
-  const typed = q2.length >= 2;
-  const potHits = typed ? cooks.filter((c) => c.name.toLowerCase().includes(q2)) : [];
-  const recipeHits = typed ? recipes.filter((r) => r.name.toLowerCase().includes(q2)) : [];
-  const suppHits = typed ? supplements.filter((x) => supplementLabel(x).toLowerCase().includes(q2)) : [];
+  const typed = query.trim().length >= 2;
+  const potHits = typed ? cooks.filter((c) => nameHas(c.name, query)) : [];
+  const recipeHits = typed ? recipes.filter((r) => nameHas(r.name, query)) : [];
+  const suppHits = typed ? supplements.filter((x) => nameHas(supplementLabel(x), query)) : [];
   const yoursCount = potHits.length + recipeHits.length + suppHits.length + ownHits.length;
-  /** Every result in the order drawn — what ↑, ↓ and Enter walk. */
+  /** Every result in the order drawn, from the field outwards — what ↑, ↓ and Enter walk. */
   const choices: { key: string; open: () => void }[] = [
     ...potHits.map((c) => ({ key: `pot-${c.id}`, open: () => void openCook(c) })),
     ...recipeHits.map((r) => ({ key: `rec-${r.id}`, open: () => void openRecipe(r) })),
@@ -1221,10 +1222,11 @@ export default function Foods(p: Props) {
 
   function onSearchKey(e: React.KeyboardEvent<HTMLInputElement>) {
     if (choices.length === 0) return;
-    if (e.key === "ArrowDown") {
+    const [onward, back] = rising ? ["ArrowUp", "ArrowDown"] : ["ArrowDown", "ArrowUp"];
+    if (e.key === onward) {
       e.preventDefault();
       setActiveHit((i) => (i + 1) % choices.length);
-    } else if (e.key === "ArrowUp") {
+    } else if (e.key === back) {
       e.preventDefault();
       setActiveHit((i) => (i - 1 + choices.length) % choices.length);
     } else if (e.key === "Enter") {
@@ -1953,9 +1955,10 @@ export default function Foods(p: Props) {
                   )}
                 </div>
               ) : (
-                /* Yours, then the reference data, in that order in the page.
-                   On a phone they stand in reverse above the field, so your own
-                   are the nearest to it (`.food__results`). */
+                /* Yours, then the reference data, best first in each, in that
+                   order in the page. On a phone they stand in reverse above the
+                   field, so the best match is the nearest to it
+                   (`.food__results`). */
                 <div className="food__results" id="food-hits">
                   {yoursCount > 0 && (
                     <section className="food__sec" aria-label="Yours">

@@ -22,6 +22,7 @@ import {
   formName,
   formsLine,
   ingredientOf,
+  nameHas,
   rawFirst,
   rawness,
   readoutOnSwitch,
@@ -247,6 +248,12 @@ is("a starting figure keeps a tenth of a gram",
 is("a serving matched to a tenth, as its chip is",
   readoutOnSwitch({ digits: "12.5", from: "serving" }, [{ name: "1 tbsp", amount: 12.46 }], [{ name: "1 tbsp", amount: 9.9 }], 100),
   { digits: "9.9", from: "serving" });
+
+is("a hyphen typed finds a name with a space", nameHas("Stir fried okra", "stir-fried"), true);
+is("a space typed finds a name with a hyphen", nameHas("Stir-fried okra", "stir fried o"), true);
+is("a word begun, or the middle of one, is still found", nameHas("Moong-dal chilla", "hill"), true);
+is("words not in the name are not", nameHas("Stir-fried okra", "fried rice"), false);
+is("punctuation alone finds nothing", nameHas("Stir-fried okra", "--"), false);
 
 console.log(failed === 0 ? `\nall ${held} claims held` : `\n${failed} of ${held + failed} claims FAILED`);
 if (failed > 0) throw new Error(`${failed} claim(s) failed`);
