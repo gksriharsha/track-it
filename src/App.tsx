@@ -918,7 +918,7 @@ function Shell() {
   const openRestaurant = () => {
     if (new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("sheet") === "paste") return;
     if (tab !== "foods" || route.pick !== null) go("foods");
-    go("foods", { q: tab === "foods" ? route.q ?? undefined : undefined, sheet: "paste" });
+    go("foods", { ...(tab === "foods" && route.q !== null ? { q: route.q, asked: route.asked } : {}), sheet: "paste" });
   };
 
   const commands: Command[] = [
