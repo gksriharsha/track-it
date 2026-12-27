@@ -10,8 +10,9 @@
  * scaled with the coverage left where it was.
  */
 import { DOTS, KEYS, atGrams, digitsOf, netOf, pasted, press, readingOf, ticking, weighing } from "./amount.ts";
+import { DAY_TABLE, dayBreakdowns } from "./mockDay.ts";
 import type { Key, Readout } from "./amount.ts";
-import type { DailyTotal, Vessel } from "../types.ts";
+import type { DailyTotal, Per100g, Vessel } from "../types.ts";
 
 let failed = 0;
 let held = 0;
@@ -96,6 +97,26 @@ is("an unbounded total stays unbounded", atGrams(partial, 250).upper, null);
 is("the coverage does not move with the grams", atGrams(partial, 250).coverage, 0.8);
 is("a measured total's ceiling scales with it", atGrams(whole, 50).upper, 176);
 is("the count of what was measured does not move either", atGrams(partial, 40).items_covered, 4);
+
+// In the browser fixture the same typical recipe must drive preview, save and repeat.
+const day = "2026-01-10";
+const dish = { fdcId: 100000005, description: "Gunta ponganalu", grams: 132, loggedOn: day, meal: "lunch" };
+for (const [oilFactor, kcal] of [[0, 246], [0.5, 278], [1, 310], [1.5, 343]]) {
+  const src = { ...dish, oilFactor };
+  const [per] = DAY_TABLE.per_100g({ items: [src] }) as Per100g[];
+  const preview = atGrams(per.energy, src.grams);
+  is(`six pieces at oil level ${oilFactor}`, Math.round(preview.lower), kcal);
+  is("adding oil does not add protein", Math.round(atGrams(per.protein, src.grams).lower), 8);
+  const id = DAY_TABLE.add_log_entry(src);
+  const row = dayBreakdowns(day).find((e) => e.entry_id === id)!;
+  check("saved portion agrees with preview", Math.abs(row.energy!.lower - preview.lower) < 1e-6);
+  is("only a changed portion is marked", row.basis, oilFactor === 1 ? "logged" : "corrected");
+  if (oilFactor === 0) {
+    const { ids } = DAY_TABLE.copy_entries({ ids: [id], loggedOn: day }) as { ids: string[] };
+    const copied = dayBreakdowns(day).find((e) => e.entry_id === ids[0])!;
+    is("a fresh portion uses the original recipe", Math.round(copied.energy!.lower), 310);
+  }
+}
 
 check("every digit and the point have a pattern seven dots high",
   [..."0123456789."].every((c) => DOTS[c]?.length === 7));

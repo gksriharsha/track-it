@@ -4,7 +4,7 @@ import TagPicker from "../components/TagPicker";
 import { pct } from "../lib/nutrient";
 import { displayName, familyOf, formName, formsLine, ingredientOf, rawFirst } from "../lib/foodForms";
 import type { Origin } from "../types";
-import type { FoodFamily, FoodForm, FoodHit, RecipeIngredient, RecipeServing } from "../types";
+import type { FoodFamily, FoodForm, FoodHit, Recipe, RecipeIngredient, RecipeServing } from "../types";
 import { SOURCE_LABEL } from "../types";
 import ScreenHead from "../components/ScreenHead";
 import FormChips from "../components/FormChips";
@@ -64,7 +64,7 @@ interface Draft {
  */
 /**
  * A half-built recipe is real work. The builder is a history entry of its own
- * (`builder=new`, held by `Recipes`), so the Android back gesture closes it
+ * (held by `Recipes`), so the Android back gesture closes it
  * and lands on the recipe list — and an accidental swipe unmounts it just the
  * same, which would lose an ingredient list someone just typed. The draft is
  * mirrored to sessionStorage and restored on return, which is kinder than a
@@ -87,28 +87,60 @@ type Persisted = {
   /** Carried in the draft too, or a reload silently forgets what was answered. */
   defaultOrigin?: Origin | null;
   defaultCuisine?: string | null;
+  /** Keep the original version across Back, even if a newer one syncs in. */
+  revision?: number;
+  notes?: string | null;
+  servings?: number | null;
 };
 
-function loadDraft(): Persisted | null {
+function loadDraft(key: string): Persisted | null {
   try {
-    const raw = sessionStorage.getItem(DRAFT_KEY);
+    const raw = sessionStorage.getItem(key);
     return raw ? (JSON.parse(raw) as Persisted) : null;
   } catch {
     return null;
   }
 }
 
-export default function RecipeBuilder({ onDone, onCancel }: { onDone: () => void; onCancel: () => void }) {
-  const restored = loadDraft();
-  const [name, setName] = useState(restored?.name ?? "");
-  const [rows, setRows] = useState<Draft[]>(restored?.rows ?? []);
+function fromRecipe(recipe: Recipe, copy: boolean): Persisted {
+  return {
+    name: copy ? `${recipe.name} (copy)` : recipe.name,
+    rows: recipe.ingredients.map((i) => ({
+      key: i.id, fdcId: i.fdc_id, ownId: i.custom_food_id, description: i.description,
+      raw: String(i.raw_g), optional: i.optional, toTaste: i.to_taste,
+      source: i.custom_food_id !== null ? "yours" : i.fdc_id === null ? "no nutrition data" : "reference",
+    })),
+    yieldG: String(recipe.yield_g),
+    servingOpts: recipe.serving_options,
+    defaultOrigin: recipe.default_origin,
+    defaultCuisine: recipe.default_cuisine,
+    revision: recipe.revision,
+    notes: recipe.notes,
+    servings: recipe.servings,
+  };
+}
+
+interface Props {
+  recipe?: Recipe;
+  copy: boolean;
+  onDone: () => void;
+  onCancel: () => void;
+}
+
+export default function RecipeBuilder({ recipe, copy, onDone, onCancel }: Props) {
+  const editing = recipe && !copy;
+  const draftKey = recipe ? `${DRAFT_KEY}.${copy ? "copy" : "edit"}.${recipe.id}` : DRAFT_KEY;
+  const [original] = useState(() => recipe ? fromRecipe(recipe, copy) : null);
+  const [restored] = useState(() => loadDraft(draftKey));
+  const seed = restored ?? original;
+  const [name, setName] = useState(seed?.name ?? "");
+  const [rows, setRows] = useState<Draft[]>(seed?.rows ?? []);
   /**
    * What the whole dish weighs once it is cooked — the one cooked measurement
    * a recipe asks for, and the figure every portion is divided by.
    */
-  const [yieldG, setYieldG] = useState(restored?.yieldG ?? "");
-  const [servingOpts, setServingOpts] = useState<RecipeServing[]>(restored?.servingOpts ?? []);
-  const [wasRestored] = useState(() => !!restored && (restored.name !== "" || restored.rows.length > 0));
+  const [yieldG, setYieldG] = useState(seed?.yieldG ?? "");
+  const [servingOpts, setServingOpts] = useState<RecipeServing[]>(seed?.servingOpts ?? []);
   const [soLabel, setSoLabel] = useState("");
   const [soGrams, setSoGrams] = useState("");
   const [query, setQuery] = useState("");
@@ -123,22 +155,29 @@ export default function RecipeBuilder({ onDone, onCancel }: { onDone: () => void
    * that already exists. Asking here is the user's own statement about their own
    * construct, which is why reference foods get no equivalent.
    */
-  const [defaultOrigin, setDefaultOrigin] = useState<Origin | null>(restored?.defaultOrigin ?? null);
-  const [defaultCuisine, setDefaultCuisine] = useState<string | null>(restored?.defaultCuisine ?? null);
+  const [defaultOrigin, setDefaultOrigin] = useState<Origin | null>(seed?.defaultOrigin ?? null);
+  const [defaultCuisine, setDefaultCuisine] = useState<string | null>(seed?.defaultCuisine ?? null);
   const seq = useRef(0);
 
+  // Merely opening an existing recipe must not leave a draft that hides
+  // edits received from the household on the next visit.
+  const changed = original
+    ? name !== original.name || rows !== original.rows || yieldG !== original.yieldG
+      || servingOpts !== original.servingOpts || defaultOrigin !== original.defaultOrigin
+      || defaultCuisine !== original.defaultCuisine
+    : !!(name || rows.length || yieldG || servingOpts.length || defaultOrigin || defaultCuisine);
   useEffect(() => {
-    const draft: Persisted = { name, rows, yieldG, servingOpts, defaultOrigin, defaultCuisine };
+    const draft: Persisted = { ...seed, name, rows, yieldG, servingOpts, defaultOrigin, defaultCuisine };
     try {
-      if (name || rows.length) sessionStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
-      else sessionStorage.removeItem(DRAFT_KEY);
+      if (changed) sessionStorage.setItem(draftKey, JSON.stringify(draft));
+      else sessionStorage.removeItem(draftKey);
     } catch {
       // Private mode or blocked storage: the draft simply is not kept.
     }
-  }, [name, rows, yieldG, servingOpts, defaultOrigin, defaultCuisine]);
+  }, [draftKey, seed, changed, name, rows, yieldG, servingOpts, defaultOrigin, defaultCuisine]);
 
   function clearDraft() {
-    try { sessionStorage.removeItem(DRAFT_KEY); } catch { /* nothing to clean up */ }
+    try { sessionStorage.removeItem(draftKey); } catch { /* nothing to clean up */ }
   }
 
   // An ingredient may be a reference food OR one of the user's own. Search
@@ -249,13 +288,14 @@ export default function RecipeBuilder({ onDone, onCancel }: { onDone: () => void
     setSoLabel(""); setSoGrams("");
   }
 
-  async function save() {
+  async function save(asCopy = false) {
+    if (saving) return;
     setError(null);
     if (!name.trim()) return setError("Give the recipe a name.");
     if (rows.length === 0) return setError("Add at least one ingredient.");
     // Zero belongs on a cook, not here. A recipe line at zero is not an
     // ingredient left out — it is a recipe that does not call for it.
-    const bad = rows.find((r) => !(Number(r.raw) > 0));
+    const bad = rows.find((r) => !Number.isFinite(Number(r.raw)) || !(Number(r.raw) > 0));
     if (bad) return setError(`“${bad.name ?? bad.description}” needs a weight above zero.`);
     // The one cooked figure the recipe asks for, and the divisor for every
     // portion ever logged from it. Without it a helping cannot be valued at all.
@@ -271,10 +311,12 @@ export default function RecipeBuilder({ onDone, onCancel }: { onDone: () => void
 
     setSaving(true);
     try {
-      await saveRecipe(name.trim(), yieldNum, ingredients, servingOpts, null, {
+      const savedName = asCopy && name.trim() === recipe?.name ? `${name.trim()} (copy)` : name.trim();
+      const edit = editing && !asCopy ? { id: recipe.id, revision: seed?.revision ?? recipe.revision } : null;
+      await saveRecipe(savedName, yieldNum, ingredients, servingOpts, seed?.notes ?? null, {
         origin: defaultOrigin,
         cuisine: defaultCuisine,
-      });
+      }, seed?.servings ?? null, edit);
       clearDraft();
       // Still "Saving…" after it has saved. Recipes closes the builder by
       // going back a step, which lands a moment later rather than at once,
@@ -292,18 +334,20 @@ export default function RecipeBuilder({ onDone, onCancel }: { onDone: () => void
   return (
     <div className="screen">
       <ScreenHead
-        title="New recipe"
+        title={editing ? "Edit recipe" : copy ? "Duplicate recipe" : "New recipe"}
         // Back keeps the draft, as the Android gesture does. Throwing it away
         // is the quiet link at the foot, which asks first.
         onBack={onCancel}
         action={
-          <button className="btn" onClick={save} disabled={saving}>
-            {saving ? "Saving…" : "Save"}
+          <button className="btn" onClick={() => save()} disabled={saving || (editing && !changed)}>
+            {saving ? "Saving…" : copy ? "Save copy" : "Save"}
           </button>
         }
       />
 
-      {wasRestored && <p className="rb__note">Your unsaved draft is back.</p>}
+      {restored && <p className="rb__note">Your unsaved draft is back.</p>}
+      {editing && <p className="rb__note">Changes apply to future meals. Existing pots and logged meals stay as they are.</p>}
+      {copy && <p className="rb__note">This makes a new recipe. The original stays as it is.</p>}
 
       {error && <p className="alert" role="alert">{error}</p>}
 
@@ -315,7 +359,7 @@ export default function RecipeBuilder({ onDone, onCancel }: { onDone: () => void
         aria-label="Recipe name"
         // Not over a draft that already has its name: the keyboard would
         // cover the ingredients someone came back to finish.
-        autoFocus={!restored?.name}
+        autoFocus={!seed?.name}
       />
 
       <section className="rb" aria-label="Ingredients">
@@ -535,11 +579,17 @@ export default function RecipeBuilder({ onDone, onCancel }: { onDone: () => void
         />
       </section>
 
-      {(name || rows.length > 0) && (
+      {editing && (
+        <button className="link rb__untracked" onClick={() => save(true)} disabled={saving}>
+          Save as copy
+        </button>
+      )}
+      {changed && (
         <button
           className="link rb__discard"
+          disabled={saving}
           onClick={() => {
-            if (!window.confirm("Discard this recipe? The ingredients you added will be lost.")) return;
+            if (!window.confirm("Discard your unsaved changes? Saved recipes will stay as they are.")) return;
             clearDraft();
             onCancel();
           }}

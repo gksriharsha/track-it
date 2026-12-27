@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { getRange, humanDate, shiftIso, todayIso } from "../api";
+import { ACTIVITY_CHANGED, listActivityDays } from "../lib/activity";
+import Glyph from "../components/Glyph";
 import NutrientFoods from "../components/NutrientFoods";
 import NutrientRow from "../components/NutrientRow";
 import { FASTS, chosenFasts, fastsOn, saveChosenFasts } from "../lib/fasts";
@@ -33,6 +35,7 @@ export default function History({ onPickDate, onImport, onOpenTrends }: Props) {
   const [to, setTo] = useState(today);
   const [data, setData] = useState<RangeView | null>(null);
   const [monthData, setMonthData] = useState<RangeView | null>(null);
+  const [activeDays, setActiveDays] = useState<ReadonlySet<string>>(new Set());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const foods = useHashSheetValue("nutrient");
@@ -52,24 +55,44 @@ export default function History({ onPickDate, onImport, onOpenTrends }: Props) {
     return { from, to };
   }, [preset, month, from, to, today]);
 
-  const load = useCallback(async () => {
+  useEffect(() => {
+    let live = true;
     setLoading(true);
-    try {
-      const [r, m] = await Promise.all([
-        getRange(range.from, range.to),
-        getRange(`${month}-01`, lastDayOf(month)),
-      ]);
-      setData(r);
-      setMonthData(m);
-      setError(null);
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setLoading(false);
-    }
-  }, [range.from, range.to, month]);
+    getRange(range.from, range.to)
+      .then((r) => { if (live) { setData(r); setError(null); } })
+      .catch((e) => { if (live) setError(String(e)); })
+      .finally(() => { if (live) setLoading(false); });
+    return () => { live = false; };
+  }, [range.from, range.to]);
 
-  useEffect(() => { load(); }, [load]);
+  // A session can be undone from the bar after navigating here. Activity
+  // marks are independent of the food days used for the averages.
+  const [calendarError, setCalendarError] = useState<string | null>(null);
+  useEffect(() => {
+    let request = 0;
+    const start = `${month}-01`;
+    const end = lastDayOf(month);
+    const load = async () => {
+      const mine = ++request;
+      try {
+        const [m, active] = await Promise.all([getRange(start, end), listActivityDays(start, end)]);
+        if (mine !== request) return;
+        setMonthData(m);
+        setActiveDays(new Set(active));
+        setCalendarError(null);
+      } catch (e) {
+        if (mine === request) setCalendarError(String(e));
+      }
+    };
+    setMonthData(null);
+    setActiveDays(new Set());
+    void load();
+    window.addEventListener(ACTIVITY_CHANGED, load);
+    return () => {
+      request++;
+      window.removeEventListener(ACTIVITY_CHANGED, load);
+    };
+  }, [month]);
 
   const byDate = useMemo(() => {
     const m = new Map<string, DaySummary>();
@@ -149,6 +172,7 @@ export default function History({ onPickDate, onImport, onOpenTrends }: Props) {
             items competing for one row, and the sentence won — on a 390pt
             screen it squeezed the month nav down to the width of its own
             border. */}
+        {calendarError && <p className="alert" role="alert">{calendarError}</p>}
         {monthData && (
           <p className="monthnav__note">
             {monthData.days_logged} day{monthData.days_logged === 1 ? "" : "s"} of food
@@ -156,10 +180,11 @@ export default function History({ onPickDate, onImport, onOpenTrends }: Props) {
               `, ${monthData.days_with_supplements} with a supplement`}
             {monthData.days_with_water > 0 &&
               `, ${monthData.days_with_water} with water logged`}
+            {activeDays.size > 0 && `, ${activeDays.size} with activity`}
           </p>
         )}
 
-        <div className="cal">
+        <div className={activeDays.size ? "cal cal--active" : "cal"}>
           {WEEKDAYS.map((w) => (
             <div className="cal__wd" key={w}>{w}</div>
           ))}
@@ -172,6 +197,7 @@ export default function History({ onPickDate, onImport, onOpenTrends }: Props) {
                 iso={iso}
                 today={today}
                 day={byDate.get(iso) ?? null}
+                active={activeDays.has(iso)}
                 fasts={fastsOn(iso, fasts)}
                 maxKcal={maxKcal}
                 onPick={onPickDate}
@@ -193,8 +219,14 @@ export default function History({ onPickDate, onImport, onOpenTrends }: Props) {
           </span>
           <span className="callegend__item">
             <span className="callegend__sw is-supplement" aria-hidden />
-            supplement only
+            water or supplements without food
           </span>
+          {activeDays.size > 0 && (
+            <span className="callegend__item">
+              <span className="cal__activity"><Glyph name="walk" size={16} /></span>
+              activity
+            </span>
+          )}
           {fasts.length > 0 && (
             <span className="callegend__item">
               <span className="cal__fast cal__fast--key" aria-hidden />
@@ -273,7 +305,7 @@ export default function History({ onPickDate, onImport, onOpenTrends }: Props) {
         <div className="card__head">
           <h2>Average per day</h2>
           <span className="card__note">
-            {loading ? "…" : `${daysLogged} logged day${daysLogged === 1 ? "" : "s"}`}
+            {loading ? "…" : `${daysLogged} day${daysLogged === 1 ? "" : "s"} with food`}
           </span>
         </div>
 
@@ -304,16 +336,14 @@ export default function History({ onPickDate, onImport, onOpenTrends }: Props) {
           [0, 1, 2, 3, 4].map((i) => <div className="skel skel--row" key={i} style={{ width: `${92 - i * 8}%` }} />)
         ) : daysLogged === 0 ? (
           <div className="empty" style={{ padding: "var(--s6) 0" }}>
-            <h3>Nothing logged in this period</h3>
-            <p>Averages need at least one logged day. Pick a different range, or log a meal.</p>
+            <h3>No food logged in this period</h3>
+            <p>Averages need at least one day with food. Pick a different range or log a meal.</p>
           </div>
         ) : (
           <>
             <p className="rangenote">
-              Averaged over the <strong>{daysLogged}</strong> day
-              {daysLogged === 1 ? "" : "s"} you logged between {humanDate(range.from)} and{" "}
-              {humanDate(range.to)} — not over the whole calendar period, which would divide
-              your intake by days you never recorded.
+              Averages include the <strong>{daysLogged}</strong> day{daysLogged === 1 ? "" : "s"} with food
+              between {humanDate(range.from)} and {humanDate(range.to)}. Select a nutrient to see its sources.
             </p>
 
             {worst.length > 0 && (
@@ -352,9 +382,8 @@ const ORIGIN_KEYS = ["home", "ordered_in", "eaten_out", "packaged"] as const;
 /**
  * One day in the month grid.
  *
- * Three things are encoded and they have to stay separable at 44 px: the date,
- * how much energy the day carried, and where its dishes came from. Energy is
- * the bar's opacity, origin is a segmented strip below it.
+ * Date, activity, food energy and dish origins should be legible at 44 px.
+ * Activity has its own icon above the energy bar and the origin strip.
  *
  * A day with nothing on it stays blank — never a zero-height bar, which would
  * read as "you ate almost nothing" rather than "you did not log". A day
@@ -366,6 +395,7 @@ function CalendarCell({
   iso,
   today,
   day,
+  active,
   fasts,
   maxKcal,
   onPick,
@@ -373,6 +403,7 @@ function CalendarCell({
   iso: string;
   today: string;
   day: DaySummary | null;
+  active: boolean;
   /** The fasts the user keeps that fall on this day, by name. */
   fasts: string[];
   maxKcal: number;
@@ -382,21 +413,23 @@ function CalendarCell({
     day !== null && day.food_items === 0 && (day.supplement_items > 0 || day.water_items > 0);
   const hasFood = day !== null && day.food_items > 0;
 
-  const label = day === null
-    ? `${humanDate(iso)}, nothing logged`
-    : noFoodOnly
-      ? `${humanDate(iso)}, ${describeNoFood(day)}`
-      : `${humanDate(iso)}, ${day.items} items${describeMix(day)}`;
+  const details: string[] = [];
+  if (day) {
+    details.push(noFoodOnly ? describeNoFood(day) : `${day.items} ${day.items === 1 ? "item" : "items"}${describeMix(day)}`);
+  }
+  if (active) details.push("activity logged");
+  const label = `${humanDate(iso)}, ${details.join(", ") || "nothing logged"}`;
 
   return (
     <button
-      className={`cal__day${iso === today ? " is-today" : ""}${day ? " has-data" : ""}`}
+      className={`cal__day${iso === today ? " is-today" : ""}${day || active ? " has-data" : ""}`}
       onClick={() => onPick(iso)}
       disabled={iso > today}
       aria-label={fasts.length > 0 ? `${label}, ${fasts.join(", ")}` : label}
     >
       {fasts.length > 0 && <span className="cal__fast" aria-hidden />}
       <span className="cal__n tnum">{Number(iso.slice(8))}</span>
+      {active && <span className="cal__activity"><Glyph name="walk" size={16} /></span>}
       {day && (
         <>
           <span className="cal__k tnum">
@@ -438,7 +471,7 @@ function describeNoFood(day: DaySummary): string {
   const bits: string[] = [];
   if (day.supplement_items > 0) bits.push("a supplement");
   if (day.water_items > 0) bits.push("water");
-  return `${bits.join(" and ")} only`;
+  return `${bits.join(" and ")}, no food`;
 }
 
 /** The day's mix, for the cell's accessible name. */

@@ -132,6 +132,8 @@ const LOG: ExportLog = {
       ml: 500,
       measured: true,
     },
+    { logged_on: "2026-01-06", description: "Water", ml: 250, measured: true },
+    { logged_on: "2026-01-07", description: "Desk bottle", ml: 415, measured: false },
   ],
   activities: [
     {
@@ -293,10 +295,11 @@ check(
   "the supplement sheet carries the dose, in units and not in grams",
   XLSX.utils.sheet_to_csv(book.Sheets.Supplements).includes("Calcium tablets,2"),
 );
-check(
-  "the water sheet says whether the bottle was weighed empty",
-  XLSX.utils.sheet_to_csv(book.Sheets.Water).includes("Steel bottle,500,yes"),
-);
+const waterCsv = XLSX.utils.sheet_to_csv(book.Sheets.Water);
+check("the water sheet supports glasses and bottles", waterCsv.includes("Description,Water (ml),Volume entered or calibrated"));
+check("a calibrated bottle supplies its own volume", waterCsv.includes("Steel bottle,500,yes"));
+check("a glass keeps the volume entered", waterCsv.includes("Water,250,yes"));
+check("water converted at the assumed density is distinct", waterCsv.includes("Desk bottle,415,no"));
 
 /* ── the csv round trip ───────────────────────────────────────────────── */
 

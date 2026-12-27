@@ -59,6 +59,8 @@ const DRAFT_KEY = "trackit.cook-draft";
 
 type Persisted = {
   key: string;
+  /** Keep the original recipe's yield together with its ingredient amounts. */
+  base?: Pick<Cook, "name" | "scale" | "expected_yield_g">;
   rows: CookIngredient[];
   scale: number;
   origin: Origin | null;
@@ -67,9 +69,9 @@ type Persisted = {
   yieldG: string;
 };
 
-function loadDraft(key: string): Persisted | null {
+function loadDraft(key: string, storageKey = `${DRAFT_KEY}.${key}`): Persisted | null {
   try {
-    const raw = sessionStorage.getItem(DRAFT_KEY);
+    const raw = sessionStorage.getItem(storageKey);
     if (!raw) return null;
     const d = JSON.parse(raw) as Persisted;
     // Keyed, so a draft of one pot can never be restored onto another.
@@ -77,6 +79,18 @@ function loadDraft(key: string): Persisted | null {
   } catch {
     return null;
   }
+}
+
+function clearDraft(key: string) {
+  try {
+    sessionStorage.removeItem(`${DRAFT_KEY}.${key}`);
+    // Older versions kept a single draft for the entire kitchen.
+    if (loadDraft(key, DRAFT_KEY)) sessionStorage.removeItem(DRAFT_KEY);
+  } catch { /* storage disabled */ }
+}
+
+function initialWeight(cook: Cook) {
+  return cook.weighed_yield_g === null ? "" : String(Math.round(cook.weighed_yield_g));
 }
 
 export default function CookSheet(p: Props) {
@@ -112,14 +126,16 @@ export default function CookSheet(p: Props) {
           ? await draftCook(p.recipeId, 1)
           : null;
       if (!c) throw new Error("nothing to cook — open this from a recipe");
-      setCook(c);
       setOrigin(c.default_origin);
       setCuisine(c.default_cuisine);
 
       // A draft is what the user last had on screen, so it wins over what the
       // backend says — the stored pot is either older than these edits or, for
       // a fresh cook, has never existed at all.
-      const d = loadDraft(draftKey);
+      const d = loadDraft(draftKey) ?? loadDraft(draftKey, DRAFT_KEY);
+      setCook(d?.base && !p.cookId ? { ...c, ...d.base } : c);
+      setRestored(!!d);
+      setWeighed(null);
       if (d) {
         setRows(d.rows);
         setScale(d.scale);
@@ -127,7 +143,6 @@ export default function CookSheet(p: Props) {
         setCuisine(d.cuisine);
         setNotes(d.notes);
         setYieldG(d.yieldG);
-        setRestored(true);
       } else {
         setRows(c.ingredients);
         setScale(c.scale);
@@ -135,7 +150,7 @@ export default function CookSheet(p: Props) {
         // Only a weighed pot pre-fills the field. The expected yield must not
         // appear in a box labelled "what it weighed" — typing it back would
         // turn what the recipe says into a reading off a scale.
-        setYieldG(c.weighed_yield_g === null ? "" : String(Math.round(c.weighed_yield_g)));
+        setYieldG(initialWeight(c));
       }
       setError(null);
     } catch (e) {
@@ -158,20 +173,27 @@ export default function CookSheet(p: Props) {
   // Mirrored on every change. Not while still loading, or the initial empty
   // state would overwrite the very draft being restored.
   useEffect(() => {
-    if (loading || !cook) return;
+    if (loading || !cook || (cook.id || `r:${cook.recipe_id}`) !== draftKey) return;
+    // A visit without changes must not mask later edits to this recipe.
+    if (rows === cook.ingredients && scale === cook.scale && notes === (cook.notes ?? "")
+      && origin === cook.default_origin && cuisine === cook.default_cuisine
+      && yieldG === initialWeight(cook) && !weighed) {
+      clearDraft(draftKey);
+      return;
+    }
     const draft: Persisted = {
       key: draftKey, rows, scale, origin, cuisine, notes, yieldG,
+      base: p.cookId ? undefined : {
+        name: cook.name, scale: cook.scale, expected_yield_g: cook.expected_yield_g,
+      },
     };
     try {
-      sessionStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+      sessionStorage.setItem(`${DRAFT_KEY}.${draftKey}`, JSON.stringify(draft));
     } catch {
       // Private mode or blocked storage: the draft simply is not kept.
     }
-  }, [loading, cook, draftKey, rows, scale, origin, cuisine, notes, yieldG]);
+  }, [loading, cook, draftKey, rows, scale, origin, cuisine, notes, yieldG, weighed, p.cookId]);
 
-  function clearDraft() {
-    try { sessionStorage.removeItem(DRAFT_KEY); } catch { /* nothing to clean up */ }
-  }
   useEffect(() => { listVessels().then(setVessels).catch(() => { /* the picker simply stays empty */ }); }, []);
 
   useEffect(() => {
@@ -367,7 +389,7 @@ export default function CookSheet(p: Props) {
         },
         p.cookId,
       );
-      clearDraft();
+      clearDraft(draftKey);
       // Still "Saving…" after it has saved: the screen closes by going back a
       // step, which lands a moment later, and a Save live again in that moment
       // could write the same thing twice.
@@ -409,7 +431,7 @@ export default function CookSheet(p: Props) {
               className="btn btn--quiet"
               onClick={() => {
                 if (!window.confirm("Leave this pot? The amounts you adjusted will be lost.")) return;
-                clearDraft();
+                clearDraft(draftKey);
                 p.onBack();
               }}
             >
@@ -424,7 +446,16 @@ export default function CookSheet(p: Props) {
 
       {restored && (
         <p className="rangenote" style={{ marginTop: "calc(var(--s4) * -1)" }}>
-          Picked up where you left off — this pot was still unsaved.
+          Your unsaved pot is back. Check its amounts and yield before saving.{" "}
+          {!p.cookId && (
+            <button className="btn btn--quiet" disabled={saving} onClick={() => {
+              if (!window.confirm("Discard this pot's unsaved changes and start with the latest recipe?")) return;
+              clearDraft(draftKey);
+              setSwapping(null);
+              setQuery("");
+              load();
+            }}>Start from latest recipe</button>
+          )}
         </p>
       )}
 

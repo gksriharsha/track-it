@@ -113,17 +113,11 @@ pub struct ExportWaterRow {
     pub description: String,
     /// What was drunk, in millilitres.
     ///
-    /// Note where this comes from. Unlike every other figure in this file it is
-    /// not out of the snapshot: the grams are frozen on the entry but the
-    /// conversion belongs to the bottle, and `store::day` applies the bottle's
-    /// registered weights as they stand today — see `LogEntry::water`. So
-    /// re-registering a bottle moves a past figure here exactly as it moves it
-    /// on the day screen. That is the app's existing behaviour, said out loud
-    /// rather than quietly inherited.
+    /// Direct entries retain the recorded ml. Bottle entries use today's
+    /// registered calibration, just as they do on the day screen.
     pub ml: f64,
-    /// False when the millilitres came from the density of water rather than
-    /// from this bottle's own two weighings. Carried into the file for the same
-    /// reason it is carried on screen — see `trackit_core::water::Volume`.
+    /// True for direct amounts and calibrated bottles. False when the volume
+    /// was estimated from the density of water.
     pub measured: bool,
 }
 
@@ -1073,6 +1067,21 @@ mod tests {
         assert_eq!(log.water.len(), 1);
         assert_eq!(log.water[0].ml, 500.0, "a calibrated litre bottle");
         assert!(log.water[0].measured, "weighed empty, so not assumed");
+    }
+
+    #[test]
+    fn direct_water_exports_the_corrected_ml_on_the_water_sheet() {
+        let rc = Connection::open_in_memory().unwrap();
+        let mut uc = user_db();
+        let id = crate::water_ml_into(&rc, &mut uc, DAY, 200.0).unwrap();
+        store::correct_amount(&mut uc, &id, store::Quantity::Millilitres(325.5)).unwrap();
+        let log = assemble(&uc, DAY, DAY).unwrap();
+        assert!(log.rows.is_empty());
+        assert_eq!(log.unexportable, 0);
+        assert_eq!(log.water.len(), 1);
+        assert_eq!(log.water[0].description, "Water");
+        assert_eq!(log.water[0].ml, 325.5);
+        assert!(log.water[0].measured);
     }
 
     /// An entry the app has not frozen is left out and SAID, rather than valued

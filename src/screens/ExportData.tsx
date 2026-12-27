@@ -279,7 +279,7 @@ function count(n: number, one: string, many: string): string {
 function aside(doses: number, water: number, kind: ExportKind): string {
   const parts = [
     doses > 0 ? count(doses, "supplement dose", "supplement doses") : null,
-    water > 0 ? count(water, "bottle", "bottles") : null,
+    water > 0 ? count(water, "water entry", "water entries") : null,
   ].filter((x): x is string => x !== null);
   if (parts.length === 0) return "";
   const both = parts.join(" and ");

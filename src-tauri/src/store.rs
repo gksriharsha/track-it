@@ -16,8 +16,10 @@ use serde::{Deserialize, Serialize};
 
 pub struct Store(pub Mutex<Connection>);
 
-pub const SCHEMA: &str = r#"
-CREATE TABLE IF NOT EXISTS log_entries (
+// The v29 rebuild and a fresh log must enforce the same constraints.
+macro_rules! log_entries_v29 {
+    ($table:literal) => {
+        concat!("CREATE TABLE ", $table, r#" (
   id          TEXT PRIMARY KEY,
   logged_on   TEXT NOT NULL,              -- ISO date, local
   -- Which sitting this was part of, or NULL for a thing that was not had at
@@ -33,8 +35,7 @@ CREATE TABLE IF NOT EXISTS log_entries (
   -- would silently stop constraining the non-null case. Same trap as `grams`.
   meal        TEXT CHECK (meal IS NULL OR
                 meal IN ('breakfast','lunch','dinner','snack')),
-  -- Polymorphic reference: exactly one of fdc_id / recipe_id / cook_id /
-  -- custom_food_id / supplement_id / bottle_id is set.
+  -- Exactly one source id, except for water entered directly in ml.
   source_kind TEXT NOT NULL DEFAULT 'food'
                 CHECK (source_kind IN ('food','recipe','cook','custom','supplement','water')),
   fdc_id      INTEGER,
@@ -90,13 +91,9 @@ CREATE TABLE IF NOT EXISTS log_entries (
   created_at  TEXT NOT NULL,
   updated_at  TEXT NOT NULL,
   deleted_at  TEXT,
-  -- How much was had in millilitres, for one of the user's own foods whose pack
-  -- gives its figures per ml (`custom_foods.serving_ml`): a can, a carton. NULL
-  -- for everything weighed or counted. `grams` is still set beside it, as the
-  -- volume counted at that food's grams per ml, because every nutrient sum in
-  -- the app runs on a mass; but the volume is what was measured, so it is the
-  -- amount the entry is shown as. Last in the table because it was added last,
-  -- and a fresh table matches one upgraded to it column for column.
+  -- A drink measured in ml, either from a pack or plain water entered
+  -- directly. Keep the volume for display and correction alongside the mass
+  -- used by nutrient sums. Bottle readings still use their own calibration.
   ml          REAL CHECK (ml IS NULL OR (ml > 0 AND grams IS NOT NULL)),
   -- How many pieces were had, for one of the user's own foods whose pack
   -- counts its serving (`custom_foods.serving_pieces`): "3 figs". With what a
@@ -117,10 +114,14 @@ CREATE TABLE IF NOT EXISTS log_entries (
   -- satisfied by a row with every id NULL (FALSE = FALSE is TRUE), so without
   -- this one a supplement row could be stored naming no supplement at all.
   CHECK ((source_kind = 'supplement') = (supplement_id IS NOT NULL)),
-  -- A bottle is weighed, not counted, so it sits with food rather than beside
-  -- the supplement exemptions below: `grams` stays required for it, and it is
-  -- what the day's coverage denominator sees.
-  CHECK ((source_kind = 'water') = (bottle_id IS NOT NULL)),
+  -- Water has either a bottle or a direct volume. A direct volume has no
+  -- scale reading or bottle note. Other drinks may still carry their own ml.
+  CONSTRAINT water_source CHECK (
+    CASE WHEN source_kind = 'water' THEN
+      (bottle_id IS NOT NULL AND ml IS NULL) OR
+      (bottle_id IS NULL AND ml IS NOT NULL AND gross_g IS NULL AND tare_note IS NULL)
+    ELSE bottle_id IS NULL END
+  ),
   -- Water has no sitting, and everything else has one. A biconditional rather
   -- than a one-way rule, for the reason the id checks above are: permitting a
   -- NULL meal generally would let a plain food be stored with no sitting at
@@ -139,7 +140,11 @@ CREATE TABLE IF NOT EXISTS log_entries (
   CHECK ((gross_g IS NULL) = (tare_g IS NULL)),
   CHECK (gross_g IS NULL OR gross_g > tare_g),
   CHECK ((cuisine IS NULL) = (cuisine_key IS NULL))
-);
+);"#)
+    };
+}
+
+pub const SCHEMA: &str = concat!(log_entries_v29!("IF NOT EXISTS log_entries"), r#"
 CREATE INDEX IF NOT EXISTS idx_log_day ON log_entries(logged_on) WHERE deleted_at IS NULL;
 -- The index on cuisine_key is deliberately NOT here. SCHEMA runs before
 -- migrate(), so on a database still in an older shape the column it indexes
@@ -1110,14 +1115,13 @@ CREATE TABLE IF NOT EXISTS sync_control (
   applying INTEGER NOT NULL DEFAULT 0 CHECK (applying IN (0,1))
 );
 INSERT OR IGNORE INTO sync_control (id, applying) VALUES (1, 0);
-"#;
+"#);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LogEntry {
     pub id: String,
-    /// What this came to in millilitres, for a water entry, with whether the
-    /// bottle it came from was calibrated. `None` for everything else — food is
-    /// a mass and stays one.
+    /// The entered volume of water or the volume derived from a bottle,
+    /// including whether that conversion needed a density assumption.
     ///
     /// Computed here rather than on the screen because the conversion belongs
     /// to the bottle, and a screen holding a list of entries does not have the
@@ -1154,11 +1158,8 @@ pub struct LogEntry {
     /// The dose taken, counted in the supplement's own unit noun. `Some` for a
     /// supplement and `None` for everything else.
     pub units: Option<f64>,
-    /// How much was had in millilitres, for one of the user's own foods whose
-    /// pack is per ml. `grams` is set beside it as the mass the sums ran on, but
-    /// this is what was measured and what the entry is shown as. `None` for
-    /// everything weighed or counted — and for water, whose volume is worked
-    /// out from its bottle (`water`) rather than measured.
+    /// Millilitres entered directly for plain water or a pack measured by
+    /// volume. Bottle entries have only a derived volume in `water`.
     pub ml: Option<f64>,
     /// How many pieces were had, for one of the user's own foods whose pack
     /// counts its serving, and what a piece was called then: 3 and "fig".
@@ -1444,6 +1445,8 @@ pub fn thin_cook(conn: &Connection, id: &str, added_g: Option<f64>) -> Result<Co
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Recipe {
     pub id: String,
+    /// Local change sequence. A draft can outlive a household sync.
+    pub revision: i64,
     pub name: String,
     /// The reference batch the proportions happen to be written at, not a
     /// claim about how much will be made.
@@ -1539,7 +1542,7 @@ const LABEL_KINDS: [&str; 4] = ["measured", "label_zero", "below_loq", "trace"];
 
 /// The schema version this build expects. Bump it whenever `SCHEMA` changes
 /// shape, and add the corresponding arm to `migrate`.
-pub(crate) const SCHEMA_VERSION: i64 = 28;
+pub(crate) const SCHEMA_VERSION: i64 = 29;
 
 /// Change tracking for the household-shared tables.
 ///
@@ -1950,6 +1953,69 @@ fn column_is_not_null(conn: &Connection, table: &str, column: &str) -> Result<bo
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
     Ok(rows.iter().any(|(name, notnull)| name == column && *notnull == 1))
+}
+
+/// SQLite cannot loosen a CHECK in place. Rebuild only the personal log,
+/// leaving all household tables alone. Keep rowid as well as position because
+/// it breaks ties for entries created in the same second.
+fn migrate_water_source(conn: &mut Connection) -> rusqlite::Result<()> {
+    let current: bool = conn.query_row(
+        "SELECT instr(sql, 'CONSTRAINT water_source') > 0 FROM sqlite_master
+         WHERE type = 'table' AND name = 'log_entries'",
+        [], |r| r.get(0),
+    )?;
+    if current {
+        return Ok(());
+    }
+
+    // Some early logs already have missing references. Preserve their rows
+    // and refuse any new violations. FK numbers can change on a rebuild.
+    fn violations(c: &Connection) -> rusqlite::Result<Vec<(String, Option<i64>, String)>> {
+        let mut stmt = c.prepare(
+            "SELECT \"table\", rowid, parent FROM pragma_foreign_key_check ORDER BY 1, 2, 3",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        rows.collect()
+    }
+
+    // OFF must precede BEGIN. Otherwise dropping the old parent cascades
+    // through every frozen snapshot. Restore enforcement even on rollback.
+    conn.pragma_update(None, "foreign_keys", "OFF")?;
+    let result = (|| {
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let before = violations(&tx)?;
+        let definitions = {
+            let mut stmt = tx.prepare(
+                "SELECT sql FROM sqlite_master WHERE tbl_name = 'log_entries'
+                   AND type IN ('index', 'trigger') AND sql IS NOT NULL ORDER BY rowid",
+            )?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        tx.execute_batch(log_entries_v29!("log_entries_migrating"))?;
+        // Upgraded databases can have a different physical column order.
+        const COLUMNS: &str = "rowid, id, logged_on, meal, source_kind, fdc_id, recipe_id,
+            cook_id, custom_food_id, supplement_id, bottle_id, description, grams, units,
+            gross_g, tare_g, tare_note, origin, cuisine, cuisine_key, created_at, updated_at,
+            deleted_at, ml, pieces, piece_noun, position";
+        tx.execute_batch(&format!(
+            "INSERT INTO log_entries_migrating ({COLUMNS}) SELECT {COLUMNS} FROM log_entries;
+             DROP TABLE log_entries;
+             ALTER TABLE log_entries_migrating RENAME TO log_entries;"
+        ))?;
+        for sql in definitions {
+            tx.execute(&sql, [])?;
+        }
+        if violations(&tx)? != before {
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY),
+                Some("the rebuilt log changed foreign key references".into()),
+            ));
+        }
+        tx.commit()
+    })();
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    result
 }
 
 /// Bring an existing user database up to `SCHEMA_VERSION`, preserving its rows.
@@ -3449,6 +3515,9 @@ fn migrate(conn: &mut Connection) -> Result<(), String> {
         .map_err(|e| format!("migrating cooks to v28: {e}"))?;
     }
 
+    // v28 -> v29: water can be logged in ml without a bottle.
+    migrate_water_source(conn).map_err(|e| format!("migrating log_entries to v29: {e}"))?;
+
     // Not in SCHEMA, for the reason `idx_log_cuisine` is not: SCHEMA runs
     // before this function, so on a database still in an older shape the
     // column this indexes does not exist yet and the whole batch would fail.
@@ -3479,6 +3548,8 @@ pub enum Source<'a> {
     Custom(&'a str),
     Supplement(&'a str),
     Water(&'a str),
+    /// A glass or other amount entered directly in ml, with no library item.
+    DirectWater,
 }
 
 impl Source<'_> {
@@ -3489,7 +3560,7 @@ impl Source<'_> {
             Source::Cook(_) => "cook",
             Source::Custom(_) => "custom",
             Source::Supplement(_) => "supplement",
-            Source::Water(_) => "water",
+            Source::Water(_) | Source::DirectWater => "water",
         }
     }
 }
@@ -3521,6 +3592,15 @@ pub enum Quantity {
 /// would only show if such a drink were put on the scale, and nothing offers
 /// that.
 pub const GRAMS_PER_ML: f64 = 1.0;
+
+/// A direct water entry keeps its ml unchanged. Only its nutrient contribution
+/// needs a mass, using the same density as uncalibrated bottles in reverse.
+pub fn water_mass(ml: f64) -> Result<f64, String> {
+    if !(ml.is_finite() && ml > 0.0) {
+        return Err("enter a positive volume of water in ml".into());
+    }
+    Ok(trackit_core::water::mass_of(ml))
+}
 
 /// The mass basis of `pieces` of one of the user's own foods, and what a piece
 /// of it is called now.
@@ -3651,10 +3731,10 @@ pub fn add(
     // pair above is: the table can only answer with a constraint code, and the
     // caller deserves a sentence.
     match (meal, source) {
-        (Some(_), Source::Water(_)) => {
+        (Some(_), Source::Water(_) | Source::DirectWater) => {
             return Err("water is drunk across the day, so it is not logged against a meal".into())
         }
-        (None, s) if !matches!(s, Source::Water(_)) => {
+        (None, s) if !matches!(s, Source::Water(_) | Source::DirectWater) => {
             return Err(format!("a {} has to say which meal it was part of", s.kind()))
         }
         _ => {}
@@ -3662,6 +3742,10 @@ pub fn add(
     // Counted xor weighed, checked here as well as in SQL: the table can only
     // answer with a constraint code, and the caller deserves a sentence.
     let (grams, units, ml, pieces, piece_noun) = match (quantity, source) {
+        (Quantity::Millilitres(v), Source::DirectWater) => {
+            (Some(water_mass(v)?), None, Some(v), None, None)
+        }
+        (_, Source::DirectWater) => return Err("enter the water volume in ml".into()),
         (Quantity::Grams(_), Source::Supplement(_)) => {
             return Err("a supplement is taken by count, not by weight".into())
         }
@@ -3680,7 +3764,7 @@ pub fn add(
             }
             (None, Some(u), None, None, None)
         }
-        // Measured, and only for a pack that gives its figures per ml. The
+        // For a pack that gives its figures per ml, the
         // mass beside it is what the sums run on; the volume is what was had.
         (Quantity::Millilitres(v), Source::Custom(id)) => {
             (Some(mass_of_volume(conn, id, v)?), None, Some(v), None, None)
@@ -3726,6 +3810,7 @@ pub fn add(
         Source::Custom(id) => (None, None, None, Some(id), None, None),
         Source::Supplement(id) => (None, None, None, None, Some(id), None),
         Source::Water(id) => (None, None, None, None, None, Some(id)),
+        Source::DirectWater => (None, None, None, None, None, None),
     };
     // The gross/tare/net invariant is checked where the row is written, not
     // only in the UI: a caller that has already done the subtraction wrong must
@@ -4119,8 +4204,31 @@ pub fn touch_bottle(conn: &Connection, id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Seed a new recipe in tests using the same write as the builder.
+#[cfg(test)]
 pub fn save_recipe(
     conn: &mut Connection,
+    name: &str,
+    yield_g: f64,
+    servings: Option<f64>,
+    notes: Option<&str>,
+    ingredients: &[RecipeIngredient],
+    serving_options: &[RecipeServing],
+    defaults: &Tags,
+) -> Result<String, String> {
+    write_recipe(conn, None, name, yield_g, servings, notes, ingredients, serving_options, defaults)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RecipeEdit {
+    pub id: String,
+    pub revision: i64,
+}
+
+/// Only an edit supplies an existing id. A copy gets a new id and its own lines.
+pub fn write_recipe(
+    conn: &mut Connection,
+    edit: Option<&RecipeEdit>,
     name: &str,
     yield_g: f64,
     servings: Option<f64>,
@@ -4157,26 +4265,46 @@ pub fn save_recipe(
             bad.description
         ));
     }
+    if let Some(bad) = ingredients.iter().find(|i| !i.raw_g.is_finite() || i.raw_g <= 0.0) {
+        return Err(format!("“{}” needs a weight above zero.", bad.description));
+    }
+    if serving_options.iter().any(|s| !s.grams.is_finite() || s.grams <= 0.0) {
+        return Err("Each portion needs a weight above zero.".into());
+    }
     let tx = conn.transaction().map_err(|e| e.to_string())?;
-    let id = new_id(&tx)?;
     let now = now_iso(&tx)?;
-    tx.execute(
-        "INSERT INTO recipes
-           (id,name,yield_g,servings,notes,default_origin,default_cuisine,
-            created_at,updated_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?8)",
-        rusqlite::params![
-            id,
-            name.trim(),
-            yield_g,
-            servings,
-            notes,
-            defaults.origin.as_deref(),
-            opt_trim(defaults.cuisine.as_ref()),
-            now
-        ],
-    )
-    .map_err(|e| e.to_string())?;
+    let cuisine = opt_trim(defaults.cuisine.as_ref());
+    let id = if let Some(edit) = edit {
+        // Updating the parent once publishes the entire recipe through the sync
+        // trigger. Pots and logged entries keep their own lines and weights.
+        let changed = tx.execute(
+            "UPDATE recipes SET name=?2, yield_g=?3, servings=?4, notes=?5,
+                    default_origin=?6, default_cuisine=?7, updated_at=?8
+             WHERE id=?1 AND deleted_at IS NULL AND ?9=COALESCE(
+               (SELECT seq FROM row_version WHERE table_name='recipes' AND row_id=?1), 0)",
+            rusqlite::params![edit.id, name.trim(), yield_g, servings, notes,
+                              defaults.origin, cuisine, now, edit.revision],
+        ).map_err(|e| e.to_string())?;
+        if changed == 0 {
+            return Err("This recipe changed or was deleted. Save your changes as a copy or discard the draft and reopen it.".into());
+        }
+        tx.execute("DELETE FROM recipe_ingredients WHERE recipe_id=?1", [&edit.id])
+            .map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM recipe_servings WHERE recipe_id=?1", [&edit.id])
+            .map_err(|e| e.to_string())?;
+        edit.id.clone()
+    } else {
+        let id = new_id(&tx)?;
+        tx.execute(
+            "INSERT INTO recipes
+               (id,name,yield_g,servings,notes,default_origin,default_cuisine,
+                created_at,updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?8)",
+            rusqlite::params![id, name.trim(), yield_g, servings, notes,
+                              defaults.origin, cuisine, now],
+        ).map_err(|e| e.to_string())?;
+        id
+    };
     for (i, ing) in ingredients.iter().enumerate() {
         let iid = new_id(&tx)?;
         tx.execute(
@@ -4227,15 +4355,12 @@ pub fn get_recipe_for_history(conn: &Connection, id: &str) -> Result<Recipe, Str
 }
 
 fn get_recipe_inner(conn: &Connection, id: &str, include_deleted: bool) -> Result<Recipe, String> {
-    let sql = if include_deleted {
-        "SELECT name, yield_g, servings, notes, default_origin, default_cuisine
-         FROM recipes WHERE id = ?1"
-    } else {
-        "SELECT name, yield_g, servings, notes, default_origin, default_cuisine
-         FROM recipes WHERE id = ?1 AND deleted_at IS NULL"
-    };
-    let (name, yield_g, servings, notes, default_origin, default_cuisine) = conn
-        .query_row(sql, [id], |r| {
+    let sql = "SELECT name, yield_g, servings, notes, default_origin, default_cuisine,
+                      COALESCE(v.seq, 0)
+               FROM recipes r LEFT JOIN row_version v ON v.table_name='recipes' AND v.row_id=r.id
+               WHERE r.id=?1 AND (?2 OR r.deleted_at IS NULL)";
+    let (name, yield_g, servings, notes, default_origin, default_cuisine, revision) = conn
+        .query_row(sql, rusqlite::params![id, include_deleted], |r| {
             Ok((
                 r.get(0)?,
                 r.get(1)?,
@@ -4243,6 +4368,7 @@ fn get_recipe_inner(conn: &Connection, id: &str, include_deleted: bool) -> Resul
                 r.get(3)?,
                 r.get::<_, Option<String>>(4)?,
                 r.get::<_, Option<String>>(5)?,
+                r.get(6)?,
             ))
         })
         .map_err(|e| format!("recipe {id}: {e}"))?;
@@ -4288,6 +4414,7 @@ fn get_recipe_inner(conn: &Connection, id: &str, include_deleted: bool) -> Resul
 
     Ok(Recipe {
         id: id.to_string(),
+        revision,
         name,
         yield_g,
         servings,
@@ -5594,6 +5721,21 @@ pub fn restore(conn: &mut Connection, id: &str) -> Result<(), String> {
     tx.commit().map_err(|e| e.to_string())
 }
 
+/// Today, History and exports use the entered volume verbatim. Only a bottle
+/// needs calibration. Missing historical bottles still have no known volume.
+fn water_volume(
+    ml: Option<f64>,
+    grams: f64,
+    empty_g: Option<f64>,
+    full_g: Option<f64>,
+    volume_ml: Option<f64>,
+) -> Option<trackit_core::water::Volume> {
+    if let Some(ml) = ml {
+        return Some(trackit_core::water::Volume::Measured { ml });
+    }
+    full_g.map(|full| trackit_core::water::volume_of(grams, empty_g, full, volume_ml))
+}
+
 pub fn day(conn: &Connection, logged_on: &str) -> Result<Vec<LogEntry>, String> {
     let mut stmt = conn
         .prepare(
@@ -5612,24 +5754,20 @@ pub fn day(conn: &Connection, logged_on: &str) -> Result<Vec<LogEntry>, String> 
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map([logged_on], |r| {
-            let grams: Option<f64> = r.get(8)?;
-            let full_g: Option<f64> = r.get(19)?;
+            let source_kind: String = r.get(3)?;
+            let ml: Option<f64> = r.get(21)?;
+            let water = if source_kind == "water" {
+                water_volume(ml, r.get(8)?, r.get(18)?, r.get(19)?, r.get(20)?)
+            } else {
+                None
+            };
             Ok(LogEntry {
                 id: r.get(0)?,
-                // Only a water entry has a bottle, and only a bottle has a
-                // capacity to scale against.
-                water: match (grams, full_g) {
-                    (Some(g), Some(full)) => Some(trackit_core::water::volume_of(
-                        g,
-                        r.get::<_, Option<f64>>(18)?,
-                        full,
-                        r.get::<_, Option<f64>>(20)?,
-                    )),
-                    _ => None,
-                },
+                water,
                 logged_on: r.get(1)?,
                 meal: r.get(2)?,
-                source_kind: r.get(3)?,
+                implied_origin: implied_origin(&source_kind, r.get(24)?).map(str::to_string),
+                source_kind,
                 fdc_id: r.get(4)?,
                 recipe_id: r.get(5)?,
                 custom_food_id: r.get(6)?,
@@ -5644,13 +5782,11 @@ pub fn day(conn: &Connection, logged_on: &str) -> Result<Vec<LogEntry>, String> 
                 tare_note: r.get(11)?,
                 supplement_id: r.get(12)?,
                 units: r.get(13)?,
-                ml: r.get(21)?,
+                ml,
                 pieces: r.get(22)?,
                 piece_noun: r.get(23)?,
                 origin: r.get(14)?,
                 cuisine: r.get(15)?,
-                implied_origin: implied_origin(&r.get::<_, String>(3)?, r.get(24)?)
-                    .map(str::to_string),
                 bottle_id: r.get(16)?,
                 cook_id: r.get(17)?,
             })
@@ -5908,11 +6044,8 @@ pub struct LoggedDay {
 
 /// Water drunk on each day of a range, in millilitres, keyed by date.
 ///
-/// Separate from `logged_days_between` because water is the one thing in this
-/// app measured in a unit it is not stored in: the log holds the mass that came
-/// off the scale, and the bottle holds what turns that into a volume. Days with
-/// no water simply have no entry — absent, not zero, so a caller can tell a day
-/// nobody recorded a bottle on from a day someone drank nothing.
+/// Include both direct amounts and bottle readings. Omit days without a
+/// recorded volume so an unlogged day is distinct from zero.
 pub fn water_ml_between(
     conn: &Connection,
     from: &str,
@@ -5920,8 +6053,8 @@ pub fn water_ml_between(
 ) -> Result<HashMap<String, f64>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT e.logged_on, e.grams, b.empty_g, b.full_g, b.volume_ml
-             FROM log_entries e JOIN bottles b ON b.id = e.bottle_id
+            "SELECT e.logged_on, e.grams, b.empty_g, b.full_g, b.volume_ml, e.ml
+             FROM log_entries e LEFT JOIN bottles b ON b.id = e.bottle_id
              WHERE e.source_kind = 'water' AND e.deleted_at IS NULL
                AND e.logged_on BETWEEN ?1 AND ?2",
         )
@@ -5930,10 +6063,7 @@ pub fn water_ml_between(
         .query_map(rusqlite::params![from, to], |r| {
             Ok((
                 r.get::<_, String>(0)?,
-                r.get::<_, f64>(1)?,
-                r.get::<_, Option<f64>>(2)?,
-                r.get::<_, f64>(3)?,
-                r.get::<_, Option<f64>>(4)?,
+                water_volume(r.get(5)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?),
             ))
         })
         .map_err(|e| e.to_string())?
@@ -5941,9 +6071,10 @@ pub fn water_ml_between(
         .map_err(|e| e.to_string())?;
 
     let mut out: HashMap<String, f64> = HashMap::new();
-    for (day, grams, empty_g, full_g, volume_ml) in rows {
-        let v = trackit_core::water::volume_of(grams, empty_g, full_g, volume_ml);
-        *out.entry(day).or_insert(0.0) += v.ml();
+    for (day, volume) in rows {
+        if let Some(v) = volume {
+            *out.entry(day).or_insert(0.0) += v.ml();
+        }
     }
     Ok(out)
 }
@@ -6092,7 +6223,7 @@ pub fn recall_tags(conn: &Connection, source: Source<'_>) -> Result<Tags, String
         Source::Cook(_) => "cook_id",
         Source::Custom(_) => "custom_food_id",
         // Neither a supplement nor a bottle is a dish, and neither carries tags.
-        Source::Supplement(_) | Source::Water(_) => return Ok(Tags::default()),
+        Source::Supplement(_) | Source::Water(_) | Source::DirectWater => return Ok(Tags::default()),
     };
     let mut out = Tags::default();
     // `created_at` is accurate only to the second, and logging two dishes
@@ -6112,7 +6243,7 @@ pub fn recall_tags(conn: &Connection, source: Source<'_>) -> Result<Tags, String
             Source::Recipe(id) | Source::Cook(id) | Source::Custom(id) => conn
                 .query_row(&sql, rusqlite::params![id], |r| r.get(0))
                 .ok(),
-            Source::Supplement(_) | Source::Water(_) => None,
+            Source::Supplement(_) | Source::Water(_) | Source::DirectWater => None,
         };
         match field {
             "origin" => out.origin = found,
@@ -6475,6 +6606,26 @@ pub fn frequent_foods_at(
     Ok(out)
 }
 
+/// Search offers all recent foods, including those logged just once. Prefer
+/// the last helping at the chosen meal within the same window, then fall back
+/// to the latest helping at any meal. Widget and habit rankings stay separate.
+pub fn search_portions(
+    conn: &Connection,
+    since: &str,
+    limit: u32,
+    meal: &str,
+) -> Result<Vec<FrequentFood>, String> {
+    let mut out = Vec::new();
+    for t in sitting_tallies(conn, since, None)?.into_iter().take(limit as usize) {
+        if let Some(row) = frequent_row(
+            conn, t.source_kind, t.fdc_id, t.custom_food_id, Some(meal), Some(since),
+        )? {
+            out.push(row);
+        }
+    }
+    Ok(out)
+}
+
 /// How many supplements follow a sitting's usual foods.
 pub const USUAL_SUPPLEMENTS: usize = 2;
 
@@ -6770,7 +6921,7 @@ fn tally_row(conn: &Connection, t: &Tally, meal: Option<&str>) -> Result<Option<
             // may not have been had at this sitting, so its helping is read
             // unfiltered.
             let at = if t.dish { None } else { meal };
-            frequent_row(conn, t.source_kind.clone(), t.fdc_id, t.custom_food_id.clone(), at)
+            frequent_row(conn, t.source_kind.clone(), t.fdc_id, t.custom_food_id.clone(), at, None)
         }
     }
 }
@@ -6784,6 +6935,7 @@ fn frequent_row(
     fdc_id: Option<i64>,
     custom_food_id: Option<String>,
     meal: Option<&str>,
+    fallback_since: Option<&str>,
 ) -> Result<Option<FrequentFood>, String> {
     // Deliberately a second query per surviving row rather than a window
     // function over the whole log. There are at most `limit` of them, and
@@ -6797,10 +6949,11 @@ fn frequent_row(
               WHERE deleted_at IS NULL AND source_kind = ?1
                 AND (?2 IS NULL OR fdc_id = ?2)
                 AND (?3 IS NULL OR custom_food_id = ?3)
-                AND (?4 IS NULL OR meal = ?4)
-              ORDER BY logged_on DESC, created_at DESC, rowid DESC
+                AND (?4 IS NULL OR meal = ?4 OR ?5 IS NOT NULL)
+                AND (?5 IS NULL OR logged_on >= ?5)
+              ORDER BY (meal = ?4) DESC, logged_on DESC, created_at DESC, rowid DESC
               LIMIT 1",
-            rusqlite::params![source_kind, fdc_id, custom_food_id, meal],
+            rusqlite::params![source_kind, fdc_id, custom_food_id, meal, fallback_since],
             |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -6933,7 +7086,7 @@ pub fn recent_restaurant_dishes(
             continue;
         }
         let Some(rep) = stands_for.get(key) else { continue };
-        if let Some(row) = frequent_row(conn, "custom".into(), None, Some(rep.clone()), None)? {
+        if let Some(row) = frequent_row(conn, "custom".into(), None, Some(rep.clone()), None, None)? {
             out.push(row);
         }
     }
@@ -9775,18 +9928,39 @@ mod tests {
     }
 
     fn db() -> Connection {
+        db_for(SCHEMA, SCHEMA_VERSION)
+    }
+
+    fn db_for(schema: &str, version: i64) -> Connection {
         let c = Connection::open_in_memory().unwrap();
         // Match production: foreign keys on, so a log entry cannot point at a
         // recipe that does not exist.
         c.pragma_update(None, "foreign_keys", "ON").unwrap();
-        c.execute_batch(SCHEMA).unwrap();
+        c.execute_batch(schema).unwrap();
         // Also match production: `open` mints an identity and installs the
         // change-tracking triggers, and `SCHEMA` does neither. Without them a
         // helping out of a pot fails its NOT NULL and nothing is ever tracked
         // — so a test would be measuring a database the app is never in.
         ensure_device_identity(&c).unwrap();
         install_sync_triggers(&c).unwrap();
-        c.pragma_update(None, "user_version", SCHEMA_VERSION).unwrap();
+        c.pragma_update(None, "user_version", version).unwrap();
+        c
+    }
+
+    fn db_v28() -> Connection {
+        // v28 had the same columns but required a bottle for every drink of
+        // water. Earlier fixtures that drop ml also need that older CHECK.
+        let mut sql = SCHEMA.to_owned();
+        let start = sql.find("CONSTRAINT water_source CHECK").unwrap();
+        let end = start + sql[start..].find("\n  ),").unwrap() + "\n  )".len();
+        sql.replace_range(start..end, "CHECK ((source_kind = 'water') = (bottle_id IS NOT NULL))");
+        let c = db_for(&sql, 28);
+        c.execute_batch(
+            "CREATE INDEX idx_log_cuisine ON log_entries(cuisine_key)
+               WHERE deleted_at IS NULL AND cuisine_key IS NOT NULL;
+             CREATE INDEX idx_log_cook ON log_entries(cook_id)
+               WHERE deleted_at IS NULL AND cook_id IS NOT NULL;",
+        ).unwrap();
         c
     }
 
@@ -12024,6 +12198,79 @@ mod tests {
         // Order must survive, since a recipe reads as a list.
         assert_eq!(r.ingredients[0].description, "Kidney beans, dry");
         assert_eq!(r.ingredients[2].position, 2);
+    }
+
+    #[test]
+    fn recipe_edit_changes_only_future_helpings_and_copies_are_independent() {
+        let mut c = db();
+        // A line with no measured nutrients exercises the real freeze and
+        // portioning paths without requiring the reference bundle in CI.
+        let reference = Connection::open_in_memory().unwrap();
+        let id = save_recipe(
+            &mut c, "Dal", 800.0, Some(4.0), Some("soak"),
+            &[ing("Dal mix", None, 200.0)],
+            &[RecipeServing { id: String::new(), label: "Bowl".into(), grams: 200.0 }],
+            &Tags::default(),
+        ).unwrap();
+        let original = get_recipe(&c, &id).unwrap();
+        let serving = |c: &mut Connection, name| {
+            crate::add_frozen(
+                &reference, c, "2026-09-04", Some("lunch"), Source::Recipe(&id), name,
+                Quantity::Grams(200.0), None, &Tags::default(),
+            ).unwrap()
+        };
+        let old = serving(&mut c, &original.name);
+        let before = snapshot_of(&c, &old).unwrap().unwrap();
+        let copy = write_recipe(
+            &mut c, None, "Dal (copy)", original.yield_g, original.servings, original.notes.as_deref(),
+            &original.ingredients, &original.serving_options, &Tags::default(),
+        ).unwrap();
+        let edit = RecipeEdit { id: id.clone(), revision: original.revision };
+        let saved = write_recipe(
+            &mut c, Some(&edit), "Thicker dal", 600.0, original.servings, original.notes.as_deref(),
+            &[ing("Dal mix", None, 300.0)], &[], &Tags::default(),
+        ).unwrap();
+        assert_eq!(saved, id);
+        assert_eq!(list_recipes(&c).unwrap().len(), 2);
+        let new = serving(&mut c, "Thicker dal");
+        assert_eq!(before, snapshot_of(&c, &old).unwrap().unwrap());
+        assert_eq!(before.components[0].quantity, SnapQuantity::Grams(50.0));
+        let after = snapshot_of(&c, &new).unwrap().unwrap();
+        assert_eq!(after.components[0].quantity, SnapQuantity::Grams(100.0));
+        assert_eq!(after.recipe.unwrap().name, "Thicker dal");
+        assert!(get_recipe(&c, &id).unwrap().serving_options.is_empty());
+        let copy = get_recipe(&c, &copy).unwrap();
+        assert_ne!(copy.ingredients[0].id, original.ingredients[0].id);
+        assert_ne!(copy.serving_options[0].id, original.serving_options[0].id);
+        assert_eq!(copy.ingredients[0].raw_g, 200.0);
+        assert_eq!(copy.notes, original.notes);
+        assert_eq!(copy.servings, original.servings);
+    }
+
+    #[test]
+    fn recipe_edit_is_atomic_and_rejects_stale_or_deleted_drafts() {
+        let mut c = db();
+        let (id, _) = kitchen(&mut c);
+        let original = get_recipe(&c, &id).unwrap();
+        let mut edit = RecipeEdit { id: id.clone(), revision: original.revision };
+        let change = |c: &mut Connection, edit: &RecipeEdit, lines: &[RecipeIngredient]| {
+            write_recipe(c, Some(edit), "Changed", 600.0, None, None, lines, &[], &Tags::default())
+        };
+        let missing = RecipeIngredient {
+            custom_food_id: Some("not-there".into()), ..ing("Missing pack", None, 25.0)
+        };
+        assert!(change(&mut c, &edit, &[missing]).is_err());
+        let intact = get_recipe(&c, &id).unwrap();
+        assert_eq!(intact.revision, original.revision);
+        assert_eq!(intact.name, original.name);
+        assert_eq!(intact.ingredients[0].id, original.ingredients[0].id);
+        assert_eq!(intact.serving_options[0].id, original.serving_options[0].id);
+        change(&mut c, &edit, &original.ingredients).unwrap();
+        assert!(change(&mut c, &edit, &original.ingredients).is_err());
+        edit.revision = get_recipe(&c, &id).unwrap().revision;
+        delete_recipe(&c, &id).unwrap();
+        assert!(change(&mut c, &edit, &original.ingredients).is_err());
+        assert!(list_recipes(&c).unwrap().is_empty());
     }
 
     #[test]
@@ -14555,7 +14802,7 @@ mod tests {
         // with NO ACTION, so a delete would abort the batch and wedge the sync
         // on one row for good.
         let (mut a, mut b) = paired();
-        let (rid, _cid) = kitchen(&mut a);
+        let (rid, cid) = kitchen(&mut a);
         let a_id = device_id(&a).unwrap();
         hand_over(&a, &mut b, &a_id);
 
@@ -14606,21 +14853,17 @@ mod tests {
         .unwrap();
 
         // A edits both, and both have to land.
-        save_recipe(
+        let revision = get_recipe(&a, &rid).unwrap().revision;
+        write_recipe(
             &mut a,
+            Some(&RecipeEdit { id: rid.clone(), revision }),
             "Rajma, less salt",
-            900.0,
+            750.0,
             Some(4.0),
             None,
-            &[ing("kidney beans", Some(16033), 300.0)],
+            &[ing("kidney beans", Some(16033), 240.0)],
             &[],
             &Tags::default(),
-        )
-        .unwrap();
-        a.execute(
-            "UPDATE recipes SET name = 'Rajma, less salt', updated_at = '2026-09-06T09:00:00Z'
-              WHERE id = ?1",
-            [&rid],
         )
         .unwrap();
         a.execute(
@@ -14635,6 +14878,15 @@ mod tests {
             .query_row("SELECT name FROM recipes WHERE id = ?1", [&rid], |r| r.get(0))
             .unwrap();
         assert_eq!(name, "Rajma, less salt");
+        let edited = get_recipe(&b, &rid).unwrap();
+        assert_eq!(edited.ingredients[0].raw_g, 240.0);
+        assert!(edited.serving_options.is_empty());
+        for conn in [&a, &b] {
+            let pot = get_cook(conn, &cid).unwrap();
+            assert_eq!(pot.name, "Rajma");
+            assert_eq!(pot.expected_yield_g, 900.0);
+            assert_eq!(pot.ingredients[0].raw_g, 300.0);
+        }
         let food: String = b
             .query_row("SELECT name FROM custom_foods WHERE id = ?1", [&fid], |r| r.get(0))
             .unwrap();
@@ -15261,6 +15513,23 @@ mod tests {
     }
 
     #[test]
+    fn search_prefers_a_recent_helping_at_this_meal_even_if_only_once() {
+        let c = db();
+        logged_at(&c, 111, "2026-09-02", "lunch", 120.0);
+        logged_at(&c, 111, "2026-09-03", "dinner", 85.0);
+        logged_at(&c, 222, "2026-07-01", "lunch", 40.0);
+        logged_at(&c, 222, "2026-09-04", "breakfast", 150.0);
+        let lunch = search_portions(&c, SINCE, 6, "lunch").unwrap();
+        assert_eq!(lunch.len(), 2);
+        assert_eq!(lunch[0].last_grams, 120.0);
+        assert_eq!(lunch[0].last_amount_label, "120 g");
+        assert_eq!(lunch[1].last_grams, 150.0, "old lunch is outside the window");
+        assert_eq!(search_portions(&c, SINCE, 1, "snack").unwrap()[0].last_grams, 85.0);
+        assert_eq!(frequent_foods(&c, SINCE, 6).unwrap()[0].last_grams, 85.0);
+        assert!(frequent_foods_at(&c, SINCE, 6, Some("lunch")).unwrap().is_empty());
+    }
+
+    #[test]
     fn a_meals_list_counts_only_what_was_had_at_that_meal() {
         let c = db();
         // Curd most days, but at dinner; idli three times, all at breakfast.
@@ -15343,8 +15612,77 @@ mod tests {
     }
 
     #[test]
+    fn migrating_v28_for_direct_water_preserves_the_existing_log() {
+        let mut c = db_v28();
+        let rc = Connection::open_in_memory().unwrap();
+        let date = "2026-10-01";
+        let bottle = save_bottle(&c, None, "Steel", 900.0, Some(100.0), Some(750.0)).unwrap();
+        let drink = crate::bottle_share_into(&rc, &mut c, date, &bottle, 0.5).unwrap();
+        correct_amount(&mut c, &drink, Quantity::Grams(200.0)).unwrap();
+        let frozen = snapshot_of(&c, &drink).unwrap().unwrap();
+        c.execute_batch(crate::containers::SCHEMA).unwrap();
+        c.execute_batch(
+            "INSERT INTO log_entries
+               (rowid, id, logged_on, meal, fdc_id, description, grams, created_at, updated_at,
+                position, deleted_at)
+             VALUES (11, 'a', '2026-10-01', 'lunch', 1, 'Rice', 50, 't', 't', 1, NULL),
+                    (13, 'b', '2026-10-01', 'lunch', 2, 'Sauce', 10, 't', 't', 0, NULL),
+                    (27, 'c', '2026-10-01', 'snack', 3, 'Nuts', 15, 't', 't', NULL, 't');
+             INSERT INTO container_uses (entry_id,mode,created_at) VALUES ('b','measured','t');
+             CREATE TRIGGER keep_log_trigger BEFORE UPDATE OF description ON log_entries
+               BEGIN SELECT RAISE(ABORT,'unchanged'); END;",
+        ).unwrap();
+        let cola = save_custom_food(&mut c, None, &can()).unwrap();
+        let can_id = add(&c, date, Some("lunch"), Source::Custom(&cola), "Cola",
+            Quantity::Millilitres(330.0), None, &Tags::default()).unwrap();
+        assert!(crate::water_ml_into(&rc, &mut c, date, 250.0).is_err());
+
+        fn rows(c: &Connection, sql: &str) -> Vec<Vec<rusqlite::types::Value>> {
+            let mut stmt = c.prepare(sql).unwrap();
+            let count = stmt.column_count();
+            let rows = stmt.query_map([], |r| (0..count).map(|i| r.get(i)).collect()).unwrap();
+            rows.collect::<Result<_, _>>().unwrap()
+        }
+        let log = "SELECT rowid, * FROM log_entries ORDER BY rowid";
+        let schema = "SELECT name, sql FROM sqlite_master WHERE type IN ('index','trigger')
+                      AND sql IS NOT NULL ORDER BY name";
+        let before = (rows(&c, log), rows(&c, schema));
+        migrate(&mut c).unwrap();
+        assert_eq!(before, (rows(&c, log), rows(&c, schema)));
+        assert_eq!(snapshot_of(&c, &drink).unwrap().unwrap(), frozen);
+        assert_eq!(rows(&c, "SELECT * FROM container_uses").len(), 1);
+        assert!(rows(&c, "PRAGMA foreign_key_check").is_empty());
+        assert!(c.query_row("PRAGMA foreign_keys", [], |r| r.get::<_, bool>(0)).unwrap());
+        assert_eq!(c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
+        assert!(c.execute("UPDATE log_entries SET description='Test' WHERE id='a'", []).is_err());
+        assert!(c.execute("UPDATE log_entries SET bottle_id='missing' WHERE id=?1", [&drink]).is_err());
+        assert!(c.execute("UPDATE log_entries SET ml=200 WHERE id=?1", [&drink]).is_err());
+        assert!(c.execute("UPDATE log_entries SET bottle_id=NULL WHERE id=?1", [&drink]).is_err());
+
+        let glass = crate::water_ml_into(&rc, &mut c, date, 250.0).unwrap();
+        assert!(c.execute("UPDATE log_entries SET meal='lunch' WHERE id=?1", [&glass]).is_err());
+        let entries = day(&c, date).unwrap();
+        assert_eq!((&entries[0].id[..], &entries[1].id[..]), ("b", "a"));
+        assert!(entries.iter().find(|e| e.id == can_id).unwrap().water.is_none());
+        assert_eq!(water_ml_between(&c, date, date).unwrap()[date], 187.5 + 250.0);
+    }
+
+    #[test]
+    fn a_failed_direct_water_migration_restores_foreign_keys_and_can_retry() {
+        let mut c = db_v28();
+        logged_at(&c, 1, "2026-10-01", "lunch", 120.0);
+        c.execute_batch("CREATE TABLE log_entries_migrating (id TEXT);").unwrap();
+        assert!(migrate(&mut c).is_err());
+        assert!(c.query_row("PRAGMA foreign_keys", [], |r| r.get::<_, bool>(0)).unwrap());
+        assert_eq!(c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 28);
+        c.execute_batch("DROP TABLE log_entries_migrating;").unwrap();
+        migrate(&mut c).unwrap();
+        assert_eq!(day(&c, "2026-10-01").unwrap()[0].grams, Some(120.0));
+    }
+
+    #[test]
     fn migrates_a_v20_database_and_only_then_measures_a_drink() {
-        let mut c = db();
+        let mut c = db_v28();
         // The v20 shape: neither column, and a food and an entry already in it,
         // written as that build wrote them — this build's writers name a column
         // a v20 table does not have.

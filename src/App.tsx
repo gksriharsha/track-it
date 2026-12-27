@@ -741,6 +741,10 @@ function Shell() {
     depth of the screen this render drew, so each callback carries its own.
   */
   const back = (steps = 1, fallback: Tab = "statistics") => backBy(steps, fallback, here);
+  const [date, setDate] = useState(todayIso());
+  const [meal, setMeal] = useState<Meal>(defaultMeal());
+  // A fresh widget launch must not carry an old tray or portion onto the new day.
+  const [widgetSession, setWidgetSession] = useState(0);
 
   /*
     A tap on an Android home-screen widget, landed on the right screen.
@@ -765,12 +769,21 @@ function Shell() {
         const l = await takeWidgetLanding();
         if (l === null || !ROUTES.includes(l.route)) return;
         const pick = parsePick(l.pick);
+        // A nudge or widget opens a fresh log, even if the app was left on
+        // an older day. Use one clock reading in case it is near midnight.
+        const now = new Date();
+        setDate(todayIso(now));
+        setMeal(defaultMeal(now));
+        setWidgetSession((n) => n + 1);
         // A widget is a front door, like the launcher icon: whatever was on
         // screen gives way, and Trends stands behind where it lands. A form
         // left open keeps its draft (see each editor's own draft store); the
         // tap is the person saying where they want to be now.
         if (l.route === "statistics") toTab("statistics");
-        else reset([{ t: l.route as Tab, nav: pick === null ? {} : { pick: l.pick as string, asked: Date.now() } }]);
+        else if (l.route === "foods" && pick?.kind === "water") {
+          reset([{ t: "today" }, { t: "today", nav: { sheet: "water" } }]);
+        }
+        else reset([{ t: l.route as Tab, nav: pick === null ? {} : { pick: l.pick as string, asked: now.getTime() } }]);
       } catch {
         // Silence, not an alert. The app has simply opened on its usual front
         // door, which is where it opens anyway.
@@ -781,8 +794,6 @@ function Shell() {
     void land();
     return () => { delete w.__widgetTap; };
   }, [toTab, reset]);
-  const [date, setDate] = useState(todayIso());
-  const [meal, setMeal] = useState<Meal>(defaultMeal());
 
   /*
     The bar's + and the sidebar's Add: one sheet that asks food or activity
@@ -1268,6 +1279,7 @@ function Shell() {
         {(tab === "foods" || overFoods) && (
           <div hidden={tab !== "foods"}>
             <Foods
+              key={widgetSession}
               date={date}
               meal={meal}
               active={tab === "foods"}
@@ -1619,8 +1631,8 @@ function BarLink({
   );
 }
 
-function defaultMeal(): Meal {
-  const h = new Date().getHours();
+function defaultMeal(now = new Date()): Meal {
+  const h = now.getHours();
   if (h < 11) return "breakfast";
   if (h < 16) return "lunch";
   if (h < 21) return "dinner";

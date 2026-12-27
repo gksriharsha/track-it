@@ -173,10 +173,9 @@ function doseAoa(doses: ExportDoseRow[]): unknown[][] {
 
 function waterAoa(water: ExportWaterRow[]): unknown[][] {
   return [
-    // "Bottle weighed empty" rather than a bare "Measured": the column is
-    // saying where the conversion from grams came from, and one word on its own
-    // would read as a judgement of the figure instead.
-    ["Date", "Bottle", "Water (ml)", "Bottle weighed empty"],
+    // A glass entered in ml and a calibrated bottle both supply a volume.
+    // Only a bottle converted at water's assumed density is marked "no".
+    ["Date", "Description", "Water (ml)", "Volume entered or calibrated"],
     ...water.map((w) => [w.logged_on, description(w.description), w.ml, w.measured ? "yes" : "no"]),
   ];
 }

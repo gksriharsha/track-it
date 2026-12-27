@@ -595,11 +595,31 @@ fn add_frozen(
     tare: Option<&store::Tare>,
     tags: &store::Tags,
 ) -> Result<String, String> {
-    let (recipe, components) = resolve_contribution(refconn, conn, source, description, quantity)?;
+    add_frozen_portion(refconn, conn, logged_on, meal, source, description, quantity, tare, tags, None)
+}
+
+/// Apply this helping's oil choice before the entry and snapshot are committed.
+/// A later repeat uses the recipe as written, so keep the correction visible.
+#[allow(clippy::too_many_arguments)]
+fn add_frozen_portion(
+    refconn: &rusqlite::Connection,
+    conn: &mut rusqlite::Connection,
+    logged_on: &str,
+    meal: Option<&str>,
+    source: store::Source<'_>,
+    description: &str,
+    quantity: store::Quantity,
+    tare: Option<&store::Tare>,
+    tags: &store::Tags,
+    oil_factor: Option<f64>,
+) -> Result<String, String> {
+    let (recipe, components) = resolve_portion(refconn, conn, source, description, quantity, oil_factor)?;
+    let adjusted = oil_factor.unwrap_or(1.0) != 1.0;
+    let now = store::now_iso(conn)?;
     let snap = store::Snapshot {
-        basis: store::SnapBasis::Logged,
-        frozen_at: store::now_iso(conn)?,
-        corrected_at: None,
+        basis: if adjusted { store::SnapBasis::Corrected } else { store::SnapBasis::Logged },
+        corrected_at: adjusted.then(|| now.clone()),
+        frozen_at: now,
         recipe,
         components,
     };
@@ -637,6 +657,7 @@ fn add_log_entry(
     ml: Option<f64>,
     // Likewise for a count of pieces.
     pieces: Option<f64>,
+    oil_factor: Option<f64>,
     app: AppHandle,
     refdb: State<'_, db::Db>,
     user: State<'_, store::Store>,
@@ -668,6 +689,10 @@ fn add_log_entry(
     };
 
     let tags = store::Tags { origin, cuisine };
+
+    if oil_factor.is_some() && (pieces.is_some() || ml.is_some() || units.is_some()) {
+        return Err("an oil setting needs a typical dish weighed in grams".into());
+    }
 
     // Pieces are counted and never weighed: two figs off a pack that counts
     // its serving. No scale reading, so no tare.
@@ -742,7 +767,7 @@ fn add_log_entry(
         (None, None) => Err("a log entry needs either a net weight or a scale reading".into()),
         (Some(grams), None) => after_write(
             &app,
-            add_frozen(
+            add_frozen_portion(
                 &refconn,
                 &mut conn,
                 &logged_on,
@@ -752,6 +777,7 @@ fn add_log_entry(
                 store::Quantity::Grams(grams),
                 None,
                 &tags,
+                oil_factor,
             ),
         ),
         (None, Some(gross_g)) => {
@@ -772,7 +798,7 @@ fn add_log_entry(
                      which leaves no food to log"
                 ));
             }
-            let id = add_frozen(
+            let id = add_frozen_portion(
                 &refconn,
                 &mut conn,
                 &logged_on,
@@ -786,6 +812,7 @@ fn add_log_entry(
                     note,
                 }),
                 &tags,
+                oil_factor,
             )?;
             // Only after the row is written, so a rejected entry does not
             // reorder the picker.
@@ -794,6 +821,35 @@ fn add_log_entry(
             Ok(id)
         }
     }
+}
+
+/// Log a glass directly without creating or touching a shared bottle.
+#[tauri::command]
+fn log_water_ml(
+    logged_on: String,
+    ml: f64,
+    app: AppHandle,
+    refdb: State<'_, db::Db>,
+    user: State<'_, store::Store>,
+) -> Result<String, String> {
+    let refconn = refdb.0.lock().map_err(|e| e.to_string())?;
+    let mut conn = user.0.lock().map_err(|e| e.to_string())?;
+    after_write(&app, water_ml_into(&refconn, &mut conn, &logged_on, ml))
+}
+
+fn water_ml_into(
+    refconn: &rusqlite::Connection,
+    conn: &mut rusqlite::Connection,
+    logged_on: &str,
+    ml: f64,
+) -> Result<String, String> {
+    if !valid_iso_date(logged_on) {
+        return Err(format!("“{logged_on}” is not a valid date"));
+    }
+    add_frozen(
+        refconn, conn, logged_on, None, store::Source::DirectWater, "Water",
+        store::Quantity::Millilitres(ml), None, &store::Tags::default(),
+    )
 }
 
 /// Log how much of a bottle was drunk: the difference between its full weight
@@ -1001,6 +1057,7 @@ fn list_cuisines(user: State<'_, store::Store>) -> Result<Vec<String>, String> {
 
 #[tauri::command]
 fn save_recipe(
+    edit: Option<store::RecipeEdit>,
     name: String,
     yield_g: f64,
     // Absent unless the user volunteered a count. `Option` rather than a
@@ -1015,8 +1072,9 @@ fn save_recipe(
     user: State<'_, store::Store>,
 ) -> Result<String, String> {
     let mut conn = user.0.lock().map_err(|e| e.to_string())?;
-    store::save_recipe(
+    store::write_recipe(
         &mut conn,
+        edit.as_ref(),
         &name,
         yield_g,
         servings,
@@ -1575,22 +1633,23 @@ const FREQUENT_POOL_FACTOR: u32 = 3;
 fn frequent_foods(
     limit: Option<u32>,
     meal: Option<String>,
+    preferred_meal: Option<String>,
     refdb: State<'_, db::Db>,
     user: State<'_, store::Store>,
 ) -> Result<Vec<store::FrequentFood>, String> {
     let want = limit.unwrap_or(6);
     check_meal_filter(meal.as_deref())?;
+    check_meal_filter(preferred_meal.as_deref())?;
     let index = family_index(&refdb);
     let refconn = refdb.0.lock().map_err(|e| e.to_string())?;
     let conn = user.0.lock().map_err(|e| e.to_string())?;
 
     let since = store::days_ago_iso(&conn, store::FREQUENT_WINDOW_DAYS)?;
-    let candidates = store::frequent_foods_at(
-        &conn,
-        &since,
-        want.saturating_mul(FREQUENT_POOL_FACTOR),
-        meal.as_deref(),
-    )?;
+    let pool = want.saturating_mul(FREQUENT_POOL_FACTOR);
+    let candidates = match (meal.as_deref(), preferred_meal.as_deref()) {
+        (None, Some(preferred)) => store::search_portions(&conn, &since, pool, preferred)?,
+        (filter, _) => store::frequent_foods_at(&conn, &since, pool, filter)?,
+    };
     // A USDA dish a typical recipe replaces drops out for search's reason.
     let mut overridden = store::overridden_fdc_ids(&conn)?;
     overridden.extend(db::replaced_ids(&refconn)?);
@@ -3806,6 +3865,26 @@ fn resolve_contribution(
     description: &str,
     quantity: store::Quantity,
 ) -> Result<(Option<store::SnapRecipe>, Vec<store::SnapComponent>), String> {
+    resolve_portion(refconn, uconn, source, description, quantity, None)
+}
+
+/// The preview and the frozen entry both use this recipe, including any
+/// adjustment to cooking fat. The portion size and stated batch yield stay fixed.
+fn resolve_portion(
+    refconn: &rusqlite::Connection,
+    uconn: &rusqlite::Connection,
+    source: store::Source<'_>,
+    description: &str,
+    quantity: store::Quantity,
+    oil_factor: Option<f64>,
+) -> Result<(Option<store::SnapRecipe>, Vec<store::SnapComponent>), String> {
+    let oil = oil_factor.unwrap_or(1.0);
+    if ![0.0, 0.5, 1.0, 1.5].contains(&oil) {
+        return Err("choose None, Less, As written or More for the cooking fat".into());
+    }
+    if oil != 1.0 && !matches!(source, store::Source::Food(_)) {
+        return Err("only a typical recipe can have its cooking fat adjusted".into());
+    }
     // A weighed entry must have a mass, and a counted one a dose. The caller
     // has already enforced the pairing; this only unpacks it.
     //
@@ -3819,9 +3898,10 @@ fn resolve_contribution(
         (store::Quantity::Millilitres(v), store::Source::Custom(cid)) => {
             Some(store::mass_of_volume(uconn, cid, v)?)
         }
+        (store::Quantity::Millilitres(v), store::Source::DirectWater) => Some(store::water_mass(v)?),
         (store::Quantity::Millilitres(_), _) => {
             return Err(
-                "only one of your own foods whose pack is per ml is measured in ml".into(),
+                "only plain water or one of your own foods whose pack is per ml is measured in ml".into(),
             )
         }
         // Counted: valued at the pieces' share of the serving the pack counts,
@@ -4059,8 +4139,13 @@ fn resolve_contribution(
             if let Some(recipe) = db::typical_recipe(refconn, fdc_id)? {
                 let fraction = grams / recipe.cooked_g;
                 let mut components = Vec::new();
+                let mut found_fat = false;
                 for line in recipe.lines.iter().filter(|l| l.role != "water") {
-                    let portion = line.raw_g * fraction;
+                    let mut portion = line.raw_g * fraction;
+                    if line.cooking_fat && portion > 0.0 {
+                        found_fat = true;
+                        portion *= oil;
+                    }
                     if !(portion.is_finite() && portion > 0.0) {
                         continue;
                     }
@@ -4072,6 +4157,9 @@ fn resolve_contribution(
                         values: reference_values(refconn, line.fdc_id)?,
                     });
                 }
+                if oil != 1.0 && (!found_fat || components.is_empty()) {
+                    return Err("this recipe has no cooking fat that can be adjusted".into());
+                }
                 return Ok((
                     Some(store::SnapRecipe {
                         name: recipe.name,
@@ -4081,6 +4169,9 @@ fn resolve_contribution(
                     }),
                     components,
                 ));
+            }
+            if oil != 1.0 {
+                return Err("only a typical recipe can have its cooking fat adjusted".into());
             }
             Ok((
                 None,
@@ -4110,8 +4201,8 @@ fn resolve_contribution(
         // sodium, calcium, every mineral a water source can genuinely vary in
         // — stays `Absent`: this bottle's true mineral content is not knowable
         // from its weight alone.
-        store::Source::Water(_bottle_id) => {
-            let grams = grams.ok_or("water is logged by weight")?;
+        store::Source::Water(_) | store::Source::DirectWater => {
+            let grams = grams.ok_or("water needs a weight or a volume")?;
             Ok((
                 None,
                 vec![store::SnapComponent {
@@ -4208,6 +4299,7 @@ fn resolve_entry(
         ("custom", _, _, _, Some(id), _, _) => store::Source::Custom(id),
         ("supplement", _, _, _, _, Some(id), _) => store::Source::Supplement(id),
         ("water", _, _, _, _, _, Some(id)) => store::Source::Water(id),
+        ("water", _, _, _, _, _, None) if entry.ml.is_some() => store::Source::DirectWater,
         _ => {
             return Err(format!(
                 "log entry {} says it is a {} but does not name one",
@@ -4448,7 +4540,7 @@ fn contribution_of(c: &store::SnapComponent, value: NutrientValue) -> Contributi
 ///
 /// For the line under the amount being set, which scales it by the grams.
 /// Worked out the way a logged entry's own energy is — resolved by
-/// `resolve_contribution` as though 100 g were being logged, then summed per
+/// `resolve_portion` as though 100 g were being logged, then summed per
 /// nutrient through `contribution_of` and `sum` — so a figure seen before
 /// logging cannot be arrived at by a different law from the entry it becomes.
 ///
@@ -4469,10 +4561,11 @@ pub struct Per100g {
 /// one of a reference food, one of the user's own foods, a recipe or a pot.
 /// Never a supplement, which is counted rather than weighed, and never water,
 /// which is not food.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToValue {
     fdc_id: Option<i64>,
+    oil_factor: Option<f64>,
     custom_food_id: Option<String>,
     recipe_id: Option<String>,
     cook_id: Option<String>,
@@ -4501,6 +4594,7 @@ fn per_100g_of(
     refconn: &rusqlite::Connection,
     uconn: &rusqlite::Connection,
     source: store::Source<'_>,
+    oil_factor: Option<f64>,
 ) -> Result<Per100g, String> {
     // Per 100 of whatever the food is measured in: 100 ml of a drink whose
     // pack is per ml, because that is the unit the amount on the screen is
@@ -4519,7 +4613,7 @@ fn per_100g_of(
     };
     // The description only names a plain food's one component, and nothing is
     // written here, so there is none to give.
-    let (_, components) = resolve_contribution(refconn, uconn, source, "", hundred)?;
+    let (_, components) = resolve_portion(refconn, uconn, source, "", hundred, oil_factor)?;
     let total = |id: i64| {
         let parts: Vec<Contribution> = components
             .iter()
@@ -4557,7 +4651,7 @@ fn per_100g_each(
         .iter()
         .map(|it| {
             it.source()
-                .and_then(|s| per_100g_of(refconn, uconn, s))
+                .and_then(|s| per_100g_of(refconn, uconn, s, it.oil_factor))
                 .map_err(|e| eprintln!("could not value {it:?} per 100 g: {e}"))
                 .ok()
         })
@@ -5844,6 +5938,7 @@ pub fn run() {
             save_bottle,
             delete_bottle,
             log_water,
+            log_water_ml,
             log_whole_bottle,
             log_bottle_share,
             per_100g,
@@ -5918,6 +6013,7 @@ pub fn run() {
             restore_backup,
             unlock_log,
             take_widget_landing,
+            activity::list_activity_days,
             activity::list_activities,
             activity::get_activity,
             activity::save_activity,
@@ -8756,6 +8852,67 @@ mod tests {
         }
 
         #[test]
+        fn direct_water_uses_ml_on_the_day_in_history_and_after_corrections() {
+            let rc = Connection::open_in_memory().unwrap();
+            let mut uc = user_db();
+            let id = water_ml_into(&rc, &mut uc, DAY, 250.0).unwrap();
+            let e = store::day(&uc, DAY).unwrap().remove(0);
+            assert_eq!(e.source_kind, "water");
+            assert_eq!((e.meal, e.bottle_id, e.tare_note), (None, None, None));
+            assert_eq!((e.gross_g, e.tare_g), (None, None));
+            assert_eq!(e.ml, Some(250.0));
+            assert!(close(e.grams.unwrap(), 249.55));
+            let v = e.water.unwrap();
+            assert!(v.is_measured());
+            assert_eq!(v.ml(), 250.0);
+            assert!(store::list_bottles(&uc).unwrap().is_empty());
+            assert_eq!(uc.query_row("SELECT count(*) FROM row_version", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+            let history = |c: &Connection| store::water_ml_between(c, DAY, DAY).unwrap();
+            assert_eq!(history(&uc)[DAY], 250.0);
+            let logged = store::snapshot_of(&uc, &id).unwrap().unwrap();
+            assert_eq!(logged.basis, store::SnapBasis::Logged);
+            assert_eq!(logged.components[0].quantity, store::SnapQuantity::Grams(e.grams.unwrap()));
+            assert!(store::correct_amount(&mut uc, &id, store::Quantity::Grams(300.0)).is_err());
+            store::correct_amount(&mut uc, &id, store::Quantity::Millilitres(400.0)).unwrap();
+            let corrected = store::snapshot_of(&uc, &id).unwrap().unwrap();
+            assert_eq!(corrected.basis, store::SnapBasis::Corrected);
+            assert_eq!(corrected.frozen_at, logged.frozen_at);
+            assert_eq!(history(&uc)[DAY], 400.0);
+            store::remove(&uc, &id).unwrap();
+            assert!(history(&uc).is_empty());
+            store::restore(&mut uc, &id).unwrap();
+            let e = store::entry_by_id(&uc, &id).unwrap();
+            assert_eq!(e.ml, Some(400.0));
+            assert!(close(e.grams.unwrap(), 399.28));
+            let rebuilt = resolve_entry(&rc, &uc, &e, store::SnapBasis::Backfilled).unwrap();
+            assert_eq!(rebuilt.components[0].quantity, store::SnapQuantity::Grams(e.grams.unwrap()));
+            let days = store::logged_days_between(&uc, DAY, DAY).unwrap();
+            assert_eq!((days[0].food_items, days[0].water_items, days[0].grams), (0, 1, 0.0));
+            let user = store::Store(Mutex::new(uc));
+            let dim = [1051, 1008, 1003, 1004, 1005].into_iter()
+                .map(|id| (id, "".into(), "".into(), "".into(), "".into(), "".into())).collect();
+            let (_, _, by) = collect_day(&rc, &user, &dim, DAY).unwrap();
+            assert!(close(sum(&by[&1051]).lower, 399.28));
+            assert_eq!(by.len(), 1, "water never claims energy or macro coverage");
+        }
+
+        #[test]
+        fn direct_water_rejects_invalid_input_and_rolls_back_a_failed_snapshot() {
+            let rc = Connection::open_in_memory().unwrap();
+            let mut uc = user_db();
+            for bad in [0.0, -10.0, f64::NAN, f64::INFINITY] {
+                assert!(water_ml_into(&rc, &mut uc, DAY, bad).is_err());
+            }
+            assert!(water_ml_into(&rc, &mut uc, "2026-02-30", 250.0).is_err());
+            uc.execute_batch(
+                "CREATE TRIGGER fail_water BEFORE INSERT ON entry_nutrients
+                   BEGIN SELECT RAISE(ABORT,'snapshot failure'); END;",
+            ).unwrap();
+            assert!(water_ml_into(&rc, &mut uc, DAY, 250.0).unwrap_err().contains("snapshot failure"));
+            assert_eq!(uc.query_row("SELECT count(*) FROM log_entries", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        }
+
+        #[test]
         fn a_whole_bottle_logs_what_it_holds_and_freezes_like_a_weighed_one() {
             let Some(rc) = refdb() else { return };
             let dim = nutrient_dim(&rc).unwrap();
@@ -8820,7 +8977,7 @@ mod tests {
         const DAY: &str = "2026-10-02";
 
         fn by_food(fdc_id: i64) -> ToValue {
-            ToValue { fdc_id: Some(fdc_id), custom_food_id: None, recipe_id: None, cook_id: None }
+            ToValue { fdc_id: Some(fdc_id), ..Default::default() }
         }
 
         /// Cheddar, and drumstick pods with no data, 50 g of each raw for 100 g made.
@@ -8853,8 +9010,8 @@ mod tests {
 
             let per = per_100g_each(&rc, &uc, &[
                 by_food(328637),
-                ToValue { fdc_id: None, custom_food_id: None, recipe_id: Some(rid.clone()), cook_id: None },
-                ToValue { fdc_id: None, custom_food_id: Some(bar_id.clone()), recipe_id: None, cook_id: None },
+                ToValue { recipe_id: Some(rid.clone()), ..Default::default() },
+                ToValue { custom_food_id: Some(bar_id.clone()), ..Default::default() },
             ]);
             let [Some(cheddar), Some(dish), Some(pack)] = &per[..] else {
                 panic!("all three valued: {per:?}")
@@ -8903,9 +9060,9 @@ mod tests {
             let Some(rc) = refdb() else { return };
             let uc = user_db();
             let per = per_100g_each(&rc, &uc, &[
-                ToValue { fdc_id: None, custom_food_id: None, recipe_id: None, cook_id: None },
-                ToValue { fdc_id: Some(328637), custom_food_id: None, recipe_id: Some("r".into()), cook_id: None },
-                ToValue { fdc_id: None, custom_food_id: None, recipe_id: None, cook_id: Some("no-such-pot".into()) },
+                ToValue::default(),
+                ToValue { fdc_id: Some(328637), recipe_id: Some("r".into()), ..Default::default() },
+                ToValue { cook_id: Some("no-such-pot".into()), ..Default::default() },
                 by_food(328637),
             ]);
             assert!(per[0].is_none(), "naming nothing values nothing");
@@ -8984,7 +9141,7 @@ mod tests {
             let mut uc = user_db();
             let id = store::save_custom_food(&mut uc, None, &cola()).unwrap();
             let per = per_100g_each(&rc, &uc, &[
-                ToValue { fdc_id: None, custom_food_id: Some(id), recipe_id: None, cook_id: None },
+                ToValue { custom_food_id: Some(id), ..Default::default() },
             ]);
             let Some(Some(cola)) = per.first() else { panic!("valued: {per:?}") };
             assert!(close(cola.energy.lower, 139.0 * 100.0 / CAN), "{:?}", cola.energy);

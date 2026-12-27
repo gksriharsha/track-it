@@ -1,5 +1,6 @@
 import { useState } from "react";
 import NutrientRow from "../components/NutrientRow";
+import { useDaySources } from "../components/NutrientFoods";
 import type { DayView, NutrientTotal, TargetBasis } from "../types";
 import { read } from "../lib/nutrient";
 import { rangeFor, referenceFor } from "../lib/reference";
@@ -42,6 +43,7 @@ export default function Nutrients({
   label: string;
 }) {
   const [filter, setFilter] = useState<Filter>("all");
+  const sources = useDaySources(day);
   const totals = day?.totals ?? [];
   const energy = day?.energy_target ?? null;
   const ranges = day?.macro_ranges ?? [];
@@ -96,13 +98,14 @@ export default function Nutrients({
 
       {!logged && (
         <div className="empty">
-          <h3>Nothing logged for {label.toLowerCase()}</h3>
+          <h3>No nutrients logged for {label.toLowerCase()}</h3>
           <p>Every nutrient is listed below so you can see what is tracked, but there is
             nothing to total yet.</p>
         </div>
       )}
 
       <section className="card">
+        <p className="daysheet__note">Select a nutrient to see where it came from.</p>
         {/* The core tier is wrapped so it alone can flow into two columns on a
             wide window — see `.panel`. The "Limited data" tier below stays one
             column: it opens with a paragraph explaining what the blanks mean,
@@ -113,7 +116,7 @@ export default function Nutrients({
               <div className="group__name">{group}</div>
               <div className="rows">
                 {rows.map((t) => (
-                  <NutrientRow key={t.id} t={t} verdict={false}
+                  <NutrientRow key={t.id} t={t} onOpen={sources.open(t)} verdict={false}
                     reference={referenceFor(t, energy)} aside={rangeFor(t, ranges)} />
                 ))}
               </div>
@@ -132,12 +135,13 @@ export default function Nutrients({
             <p>{LIMITED_DATA}</p>
             <div className="rows">
               {extended.map((t) => (
-                <NutrientRow key={t.id} t={t} verdict={false} reference={referenceFor(t, energy)} />
+                <NutrientRow key={t.id} t={t} onOpen={sources.open(t)} verdict={false} reference={referenceFor(t, energy)} />
               ))}
             </div>
           </div>
         )}
       </section>
+      {sources.sheet}
 
       <p className="t-cap" style={{ color: "var(--ink-3)", textAlign: "center" }}>
         {basisNote(totals)} “—” means no data, not zero.

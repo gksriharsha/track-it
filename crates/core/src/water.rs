@@ -1,9 +1,7 @@
-//! Turning a weighed bottle into a volume of water.
+//! Water entered by volume or weighed in a bottle.
 //!
-//! Water is drunk by volume and weighed by mass, and this app only ever
-//! measures the mass: a bottle goes on the scale full, and again later, and the
-//! difference is what was drunk. Reporting that difference in grams is exact
-//! and useless — nobody thinks about their day in grams of water.
+//! A directly entered volume stays in ml for display. A bottle goes on the
+//! scale full and again later, and the difference is the mass drunk.
 //!
 //! The conversion is not a constant. Water is close to 1 g per ml, but a
 //! bottle sold as one litre rarely holds exactly one litre of water to the brim
@@ -19,12 +17,12 @@
 
 use serde::{Deserialize, Serialize};
 
-/// A volume of water, and where the conversion from mass came from.
+/// A volume of water and whether deriving that volume required an assumption.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Volume {
-    /// Converted using this bottle's own empty weight, full weight and stated
-    /// volume. The scale factor came from the user's own two weighings.
+    /// Entered in ml or converted using a calibrated bottle's empty weight,
+    /// full weight and stated volume.
     Measured { ml: f64 },
     /// Converted at the density of water, because the bottle has not been
     /// weighed empty or has no stated volume.
@@ -52,6 +50,12 @@ impl Volume {
 
 /// Water at 20 °C, in grams per millilitre.
 const DENSITY: f64 = 0.9982;
+
+/// Grams for the nutrient totals when ml were entered directly. This is the
+/// inverse of the density conversion for a bottle with no calibration.
+pub fn mass_of(ml: f64) -> f64 {
+    ml * DENSITY
+}
 
 /// What a weighed amount of water from one bottle comes to in millilitres.
 ///

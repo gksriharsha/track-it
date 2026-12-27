@@ -314,22 +314,24 @@ pub fn activities_on(conn: &Connection, day: &str) -> Result<Vec<ActivityView>, 
     Ok(out)
 }
 
+/// The calendar needs just the dates, including days without food. Keep the
+/// same live sessions as activities_on without reading a month of sets.
+fn days_between(conn: &Connection, from: &str, to: &str) -> Result<Vec<String>, String> {
+    let mut st = conn
+        .prepare(
+            "SELECT DISTINCT logged_on FROM activities
+             WHERE deleted_at IS NULL AND logged_on BETWEEN ?1 AND ?2 ORDER BY logged_on",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = st
+        .query_map(params![from, to], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
 /// Every session in a period, oldest day first, for the export.
 pub fn between(conn: &Connection, from: &str, to: &str) -> Result<Vec<ActivityView>, String> {
-    let days: Vec<String> = {
-        let mut st = conn
-            .prepare(
-                "SELECT DISTINCT logged_on FROM activities
-                 WHERE deleted_at IS NULL AND logged_on BETWEEN ?1 AND ?2 ORDER BY logged_on",
-            )
-            .map_err(|e| e.to_string())?;
-        let days = st
-            .query_map(params![from, to], |r| r.get(0))
-            .map_err(|e| e.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?;
-        days
-    };
+    let days = days_between(conn, from, to)?;
     let mut out = Vec::new();
     for d in days {
         out.extend(activities_on(conn, &d)?);
@@ -967,6 +969,16 @@ pub fn range(conn: &Connection, from: &str, to: &str) -> Result<ActivityRange, S
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
+pub fn list_activity_days(
+    from: String,
+    to: String,
+    user: State<'_, store::Store>,
+) -> Result<Vec<String>, String> {
+    let conn = user.0.lock().map_err(|e| e.to_string())?;
+    days_between(&conn, &from, &to)
+}
+
+#[tauri::command]
 pub fn list_activities(
     logged_on: String,
     user: State<'_, store::Store>,
@@ -1171,6 +1183,24 @@ mod tests {
         let b = add_set(&c, Some(&a.activity_id), &t, &shouty, lift(60.0, 5)).unwrap();
         assert_eq!(a.set.exercise_id, b.set.exercise_id);
         assert_eq!(b.set.exercise_name, "Squat");
+    }
+
+    #[test]
+    fn the_calendar_counts_each_active_date_once_without_creating_a_food_day() {
+        let c = db();
+        let t = today(&c);
+        let past = store::shift_iso(&c, &t, -1).unwrap();
+        let walk_id = save(&c, walk(&past, 20.0)).unwrap();
+        let second = save(&c, walk(&past, 10.0)).unwrap();
+        let lift = add_set(&c, None, &t, &squat(), lift(40.0, 5)).unwrap();
+        assert_eq!(days_between(&c, &past, &t).unwrap(), [past.clone(), t.clone()]);
+        assert!(store::logged_days_between(&c, &past, &t).unwrap().is_empty());
+        remove(&c, &walk_id).unwrap();
+        assert_eq!(days_between(&c, &past, &past).unwrap(), [past.clone()]);
+        remove(&c, &second).unwrap();
+        assert_eq!(days_between(&c, &past, &t).unwrap(), [t.clone()]);
+        remove_set(&c, &lift.set.id).unwrap();
+        assert!(days_between(&c, &past, &t).unwrap().is_empty());
     }
 
     #[test]

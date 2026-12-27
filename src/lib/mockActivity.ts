@@ -285,6 +285,8 @@ function byId(id: string): Session {
 }
 
 export const ACTIVITY_TABLE: Record<string, (a: Record<string, unknown>) => unknown> = {
+  list_activity_days: (a) => [...new Set(live().map((s) => s.logged_on)
+    .filter((d) => d >= String(a.from) && d <= String(a.to)))].sort(),
   list_activities: (a) => copy(live().filter((s) => s.logged_on === String(a.loggedOn ?? today()))),
   get_activity: (a) => copy(byId(String(a.id))),
   save_activity: (a) => {

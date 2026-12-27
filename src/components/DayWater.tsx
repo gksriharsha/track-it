@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { deleteLogEntry, listBottles, logBottleShare, logWholeBottle } from "../api";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { deleteLogEntry, humanDate, listBottles, logBottleShare, logWaterMl, logWholeBottle } from "../api";
 import type { Bottle, LogEntry } from "../types";
 import { describeVolume } from "../types";
-import { shareMl, shareOf } from "../lib/bottleShare";
+import { dayLitres, glassMl, shareMl, shareOf } from "../lib/bottleShare";
 import { quantityText, waterNote } from "../lib/entryText";
 import { useHashSheet } from "../lib/hashSheet";
 import BottleShare from "./BottleShare";
@@ -10,8 +10,7 @@ import Sheet from "./Sheet";
 import { useAnnounce } from "./UndoBar";
 
 /**
- * The day's water, as one row: what it came to, the bottles it came from,
- * and a + that logs your usual bottle whole in one tap.
+ * The day's water, from glasses and bottles, with the usual bottle one tap away.
  *
  * Its own row and never a meal. A bottle is refilled and sipped from across
  * the whole day, so naming a sitting for it would record a fact the user never
@@ -23,7 +22,7 @@ import { useAnnounce } from "./UndoBar";
  * bottle (see BottleShare), and the way to weigh one instead. The + logs the
  * bottle used most recently, and only one weighed empty — without the empty
  * weight, what a full one holds is not known, and a + that guessed would
- * write the guess into the day. With no such bottle it opens Add's Water tab.
+ * write the guess into the day. With no such bottle it opens the glass form.
  *
  * The total is in litres, which is how a day of water is thought about.
  */
@@ -44,7 +43,7 @@ export default function DayWater(p: {
   }, []);
   useEffect(readBottles, [readBottles]);
   // A bottle just used moves to the front, so the list is read again too.
-  const { drink, pending, error } = useBottleLog(p.date, () => {
+  const { drink, pending, error } = useWaterLog(p.date, () => {
     p.onChanged();
     readBottles();
   });
@@ -53,18 +52,21 @@ export default function DayWater(p: {
   // weighed empty can be logged without the scale, whole or in part.
   const calibrated = bottles.filter((b) => b.empty_g !== null);
   const usual = calibrated[0] ?? null;
+  const whole = usual && shareMl(usual, 1);
   // Summed from what each entry came to in millilitres — the bottle's own
   // scale where it has one — never from grams.
   const ml = p.entries.reduce((n, e) => n + (e.water?.ml ?? 0), 0);
-  const names = [...new Set(p.entries.map((e) => e.description))];
+  const total = dayLitres(ml);
+  const title = ml > 0 ? `Water, ${total} L` : "Water";
+  const names = [...new Set(p.entries.map((e) => e.ml != null ? "a glass" : e.description))];
 
   /*
     Logged from the sheet, the sheet goes: the bar that says what was written,
     and offers the way back, sits under any sheet, and an Undo nobody can see
     is no Undo. The row it closes onto already shows the new total.
   */
-  async function drinkPart(b: Bottle, share: number): Promise<boolean> {
-    const ok = await drink(b, share);
+  async function logFromSheet(source: WaterSource): Promise<boolean> {
+    const ok = await drink(source);
     if (ok) sheet.hide();
     return ok;
   }
@@ -73,32 +75,43 @@ export default function DayWater(p: {
     <section className="water btile btile--water" aria-label="Water">
       <div className="water__row">
         <button className="btile__open" onClick={sheet.show} aria-haspopup="dialog"
-          aria-label={`Water, ${ml > 0 ? litres(ml) : "none logged yet"}${names.length > 0 ? `, from ${names.join(", ")}` : ""}`}>
+          aria-label={`${ml > 0 ? title : "Water, none logged yet"}${names.length > 0 ? `, from ${names.join(", ")}` : ""}`}>
           <span className="btile__name">Water</span>
           <span className="btile__fig fig tnum">
-            {ml > 0 ? (ml / 1000).toFixed(ml < 1000 ? 2 : 1) : "0"}<span className="btile__u"> L</span>
+            {total}<span className="btile__u"> L</span>
           </span>
           {/* A glass, as full as the day's water against two litres of it:
               a picture of how much, not a mark to reach. */}
           <span className="glass" aria-hidden><i style={{ height: `${Math.min(100, ml / 20)}%` }} /></span>
         </button>
         <button
-          className="water__add btile__add"
-          onClick={() => (usual ? drink(usual) : p.onAdd())}
-          disabled={pending !== null}
-          aria-busy={pending !== null}
+          className={`water__add btile__add${whole === null ? "" : " water__amount tnum"}`}
+          onClick={() => (usual ? drink({ bottle: usual }) : sheet.show())}
+          disabled={pending}
+          aria-busy={pending}
+          aria-haspopup={usual ? undefined : "dialog"}
           aria-label={usual
-            ? `Log a whole ${usual.name}${usual.volume_ml === null ? "" : `, ${describeVolume(usual.volume_ml)}`}`
+            ? `Log a whole ${usual.name}${whole === null ? "" : `, ${describeVolume(whole)}`}`
             : "Add water"}
         >
           <PlusGlyph />
+          {whole !== null && describeVolume(whole)}
         </button>
       </div>
       {error && !sheet.open && <p className="alert" role="alert">{error}</p>}
 
-      <Sheet open={sheet.open} onClose={sheet.hide} title={ml > 0 ? `Water, ${litres(ml)}` : "Water"}
+      <Sheet open={sheet.open} onClose={sheet.hide} title={title}
         className="water-area">
         <div className="water-sheet">
+          <Glass busy={pending} onLog={(ml) => logFromSheet({ ml })} />
+          {error && <p className="alert" role="alert">{error}</p>}
+          {calibrated.length > 0 && (
+            <BottleShare bottles={calibrated.slice(0, 4)} busy={pending}
+              onLog={(bottle, share) => logFromSheet({ bottle, share })} />
+          )}
+          <button className="btn btn--quiet" disabled={pending} onClick={p.onAdd}>
+            Weigh a bottle
+          </button>
           {p.entries.length > 0 && (
             <div className="rows">
               {p.entries.map((e) => {
@@ -115,44 +128,72 @@ export default function DayWater(p: {
               })}
             </div>
           )}
-          {calibrated.length > 0 && (
-            <BottleShare bottles={calibrated.slice(0, 4)} busy={pending !== null} onLog={drinkPart} />
-          )}
-          {error && <p className="alert" role="alert">{error}</p>}
-          <button className="btn btn--quiet" onClick={p.onAdd}>
-            {calibrated.length > 0 ? "Weigh it on the scale instead" : "Weigh a bottle"}
-          </button>
         </div>
       </Sheet>
     </section>
   );
 }
 
-/**
- * Logging a bottle without the scale — all of it, or a share judged by eye —
- * with the Undo every log gets. Shared by the water row and the bar's + sheet,
- * so a bottle is written and announced the same way from either.
- */
-export function useBottleLog(date: string, onChanged: () => void) {
+/** A glass always starts at 250 ml and saves only when explicitly submitted. */
+function Glass({ busy, onLog }: { busy: boolean; onLog: (ml: number) => Promise<boolean> }) {
+  const [text, setText] = useState("250");
+  const ml = glassMl(text);
+  const hint = useId();
+  const invalid = ml === null && text !== "";
+  return (
+    <form className="water-glass" aria-label="Add a glass" onSubmit={(e) => {
+      e.preventDefault();
+      if (ml !== null && !busy) void onLog(ml);
+    }}>
+      <label>
+        Glass
+        <input className="field tnum" inputMode="numeric" value={text} disabled={busy}
+          aria-label="Glass size in millilitres" aria-invalid={invalid}
+          aria-describedby={invalid ? hint : undefined}
+          onFocus={(e) => e.currentTarget.select()} onChange={(e) => setText(e.target.value)} />
+        ml
+      </label>
+      <button className="btn" type="submit" disabled={ml === null || busy}>
+        {ml === null ? "Log water" : `Log ${ml} ml`}
+      </button>
+      {invalid && <p className="alert" id={hint} role="alert">Enter a whole number of ml above zero.</p>}
+    </form>
+  );
+}
+
+type WaterSource = { ml: number } | { bottle: Bottle; share?: number };
+
+/** The tile, its sheet and the bar's + sheet all offer the same Undo. */
+export function useWaterLog(date: string, onChanged: () => void) {
   const announce = useAnnounce();
-  const [pending, setPending] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // The latest, for an Undo pressed after the screen that raised it has moved on.
   const changedRef = useRef(onChanged);
   changedRef.current = onChanged;
 
   /** True once it is written. */
-  const drink = useCallback(async (b: Bottle, share = 1): Promise<boolean> => {
-    if (pending !== null) return false;
-    setPending(b.id);
+  const drink = useCallback(async (source: WaterSource): Promise<boolean> => {
+    if (pending) return false;
+    setPending(true);
     setError(null);
     try {
-      const id = share === 1 ? await logWholeBottle(date, b.id) : await logBottleShare(date, b.id, share);
+      let id: string;
+      let what: string;
+      if ("ml" in source) {
+        id = await logWaterMl(date, source.ml);
+        what = `${source.ml} ml of water`;
+      } else {
+        const { bottle, share = 1 } = source;
+        id = share === 1 ? await logWholeBottle(date, bottle.id) : await logBottleShare(date, bottle.id, share);
+        const held = shareMl(bottle, share);
+        const name = share === 1 ? bottle.name : shareOf(share, bottle.name);
+        what = held === null ? name : `${name}, ${describeVolume(held)}`;
+      }
       changedRef.current();
-      const held = shareMl(b, share);
-      const amount = held === null ? "a whole bottle" : describeVolume(held);
+      const day = humanDate(date);
       announce({
-        message: share === 1 ? `${b.name}, ${amount}, added` : `${shareOf(share, b.name)}, ${amount}, added`,
+        message: `${what} added${day === "Today" ? "" : ` to ${day}`}`,
         // Written seconds ago and nothing built on it yet, so taking it back
         // is removing it rather than rewriting history.
         undo: async () => {
@@ -165,17 +206,11 @@ export function useBottleLog(date: string, onChanged: () => void) {
       setError(String(e));
       return false;
     } finally {
-      setPending(null);
+      setPending(false);
     }
   }, [announce, date, pending]);
 
   return { drink, pending, error };
-}
-
-/** A day of water, in litres: "1.5 L", and "0.75 L" for under one. */
-function litres(ml: number): string {
-  const l = ml / 1000;
-  return `${l.toFixed(l < 1 ? 2 : 1)} L`;
 }
 
 /** The + the app draws on every "add" — the bottom bar's own, smaller. */

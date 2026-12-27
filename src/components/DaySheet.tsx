@@ -5,6 +5,7 @@ import { rangeFor, rangeShares, referenceFor, sharedCoverage } from "../lib/refe
 import { LIMITED_DATA, basisNote, groupBy } from "../screens/Nutrients";
 import Info from "./Info";
 import NutrientRow from "./NutrientRow";
+import { useDaySources } from "./NutrientFoods";
 import Sheet from "./Sheet";
 
 /**
@@ -39,6 +40,7 @@ export default function DaySheet(p: {
   onClose: () => void;
   onOpenProfile: () => void;
 }) {
+  const sources = useDaySources(p.day);
   const totals = p.day?.totals ?? [];
   const energy = p.day?.energy_target ?? null;
   const ranges = p.day?.macro_ranges ?? [];
@@ -106,6 +108,7 @@ export default function DaySheet(p: {
           </p>
         )}
 
+        <p className="daysheet__note">Select a nutrient to see where it came from.</p>
         {core.map(([group, rows]) => (
           <div className="group" key={group}>
             {/* "Energy" over a single row called Energy is the heading saying
@@ -113,7 +116,7 @@ export default function DaySheet(p: {
             {!(rows.length === 1 && rows[0].name === group) && <div className="group__name">{group}</div>}
             <div className="rows">
               {rows.map((t) => (
-                <NutrientRow key={t.id} t={t} verdict={false} saidAbove={saidAbove}
+                <NutrientRow key={t.id} t={t} onOpen={sources.open(t)} verdict={false} saidAbove={saidAbove}
                   reference={referenceFor(t, energy)} aside={rangeFor(t, ranges)} />
               ))}
             </div>
@@ -130,13 +133,14 @@ export default function DaySheet(p: {
             </h3>
             <div className="rows">
               {extended.map((t) => (
-                <NutrientRow key={t.id} t={t} verdict={false} saidAbove={saidAbove}
+                <NutrientRow key={t.id} t={t} onOpen={sources.open(t)} verdict={false} saidAbove={saidAbove}
                   reference={referenceFor(t, energy)} />
               ))}
             </div>
           </div>
         )}
       </div>
+      {sources.sheet}
     </Sheet>
   );
 }

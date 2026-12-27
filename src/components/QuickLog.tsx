@@ -5,6 +5,7 @@ import {
 import type { FrequentFood, Meal } from "../types";
 import { dishLabel, oneTapName } from "../lib/foodForms";
 import { useAnnounce } from "./UndoBar";
+import { writeBatch } from "../lib/foodTray";
 
 /**
  * Logging a food you have had before, in one tap.
@@ -76,20 +77,14 @@ export function useQuickLog(date: string, meal: Meal, onLogged: () => void) {
    * what the Undo takes back.
    */
   const logMany = useCallback(
-    async (list: FrequentFood[], key: string = MANY): Promise<boolean> => {
-      if (pending !== null || list.length === 0) return false;
+    async (list: FrequentFood[], key: string = MANY): Promise<number> => {
+      if (pending !== null || list.length === 0) return 0;
       setPending(key);
       setError(null);
-      const ids: string[] = [];
-      let failed: string | null = null;
-      try {
-        for (const f of list) ids.push(await writeFrequent(date, meal, f));
-      } catch (e) {
-        failed = String(e);
-        setError(failed);
-      }
+      const { ids, error } = await writeBatch(list, (f) => writeFrequent(date, meal, f));
       setPending(null);
-      if (ids.length === 0) return false;
+      if (error !== null) setError(`Couldn’t add ${oneTapName(list[ids.length])}. ${error}`);
+      if (ids.length === 0) return 0;
       onLoggedRef.current();
       const first = list[0];
       announce({
@@ -104,13 +99,13 @@ export function useQuickLog(date: string, meal: Meal, onLogged: () => void) {
           onLoggedRef.current();
         },
       });
-      return failed === null;
+      return ids.length;
     },
     [announce, date, meal, pending],
   );
 
   /** True once the entry is written: a sheet it was pressed in can go. */
-  const log = useCallback((f: FrequentFood) => logMany([f], f.key), [logMany]);
+  const log = useCallback(async (f: FrequentFood) => (await logMany([f], f.key)) === 1, [logMany]);
 
   return { log, logMany, pending, error };
 }

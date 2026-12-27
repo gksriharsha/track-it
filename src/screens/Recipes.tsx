@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { deleteRecipe, listRecipes } from "../api";
 import RecipeBuilder from "./RecipeBuilder";
-import { useHashSheet, useHashSheetValue } from "../lib/hashSheet";
+import { useHashSheetValue } from "../lib/hashSheet";
 import { plural } from "../lib/nutrient";
 import type { Recipe } from "../types";
 import { AddRow, BoardRow, RowSheet, useFresh } from "../components/Board";
@@ -28,20 +28,10 @@ export default function Recipes(p: Props) {
   const [recipes, setRecipes] = useState<Recipe[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  /*
-    The builder is held in the hash, as `builder=new`, rather than in state.
-
-    It covers the whole screen, so it reads as a screen of its own, and Back
-    from it is expected to land on this list. Held in state it was invisible
-    to history: the Android gesture went past it and took the person out of
-    Recipes altogether. As a history entry, Back closes the builder and
-    nothing else, and Cancel and Save close it the same way.
-
-    Its own param rather than the shared `sheet` one, because `sheet` is
-    swapped in place by whichever sheet opens next, and this is not one of
-    those sheets.
-  */
-  const builder = useHashSheet("builder", "new");
+  // One history entry for a row and the editor it opens. Changing the
+  // value replaces the row, so Back and Save both land on the list.
+  const builder = useHashSheetValue("builder");
+  const create = () => builder.show("new");
 
   const load = useCallback(async () => {
     try {
@@ -58,24 +48,31 @@ export default function Recipes(p: Props) {
 
   async function remove(id: string, name: string) {
     if (!window.confirm(`Delete “${name}”? Days that already used it keep their entries.`)) return;
-    await deleteRecipe(id);
-    load();
+    try {
+      await deleteRecipe(id);
+      await load();
+    } catch (e) {
+      setError(String(e));
+    }
   }
 
   const list = recipes;
-  /** The recipe whose row was tapped, in the hash so Back closes its sheet. */
-  const row = useHashSheetValue("row");
-  const picked = list.find((r) => r.id === row.value) ?? null;
-  const fresh = useFresh(list.map((r) => r.id));
+  const route = builder.value;
+  const picked = list.find((r) => route === `view:${r.id}`);
+  const source = list.find((r) => route === `edit:${r.id}` || route === `copy:${r.id}`);
+  const fresh = useFresh(list.map((r) => `${r.id}:${r.revision}`));
 
-  if (builder.open) {
+  if (route === "new" || source) {
     return (
       <RecipeBuilder
-        onCancel={builder.hide}
+        key={route}
+        recipe={source}
+        copy={route?.startsWith("copy:") === true}
+        onCancel={() => { builder.hide(); if (source) load(); }}
         // Going back is what closes the builder. This screen stayed mounted
         // while it was open, so its own load on mount will not run again, and
         // the list is reloaded here to show the recipe just saved.
-        onDone={() => { builder.hide(); load(); }}
+        onDone={() => { builder.closeIf(route); load(); }}
       />
     );
   }
@@ -94,29 +91,31 @@ export default function Recipes(p: Props) {
         <div className="empty">
           <h3>No recipes yet</h3>
           <p>Save a dish you cook often, and log a bowl of it without weighing each ingredient.</p>
-          <button className="btn" onClick={builder.show}>Build your first recipe</button>
+          <button className="btn" onClick={create}>Build your first recipe</button>
         </div>
       ) : (
         <div className="tiles" aria-label="Saved recipes">
           {list.map((r) => (
-            <BoardRow key={r.id} glyph="pot" tone="cook" fresh={fresh.has(r.id)}
+            <BoardRow key={r.id} glyph="pot" tone="cook" fresh={fresh.has(`${r.id}:${r.revision}`)}
               title={r.name}
               sub={r.ingredients.slice(0, 3).map((i) => i.description).join(", ")
                 + (r.ingredients.length > 3 ? ` +${r.ingredients.length - 3}` : "")}
               // The written batch, not a promise about the next one.
               figure={Math.round(r.yield_g).toLocaleString()} unit="g"
-              onClick={() => row.show(r.id)} />
+              onClick={() => builder.show(`view:${r.id}`)} />
           ))}
-          <AddRow label="New recipe" onClick={builder.show} />
+          <AddRow label="New recipe" onClick={create} />
         </div>
       )}
 
-      <RowSheet open={picked !== null} onClose={row.hide} title={picked?.name ?? ""}
+      <RowSheet open={!!picked} onClose={builder.hide} title={picked?.name ?? ""}
         actions={picked ? [
           // The primary action on a recipe is to cook it. Logging straight off
           // the written batch is still there in Add food.
           { label: "Cook this", glyph: "pot", onClick: () => p.onCook(picked.id) },
-          { label: "Delete", glyph: "bin", danger: true, onClick: () => { row.hide(); remove(picked.id, picked.name); } },
+          { label: "Edit", glyph: "pencil", onClick: () => builder.show(`edit:${picked.id}`) },
+          { label: "Duplicate", glyph: "copy", onClick: () => builder.show(`copy:${picked.id}`) },
+          { label: "Delete", glyph: "bin", danger: true, onClick: () => { builder.hide(); remove(picked.id, picked.name); } },
         ] : []}>
         {picked && (
           <div className="info__body" style={{ marginBottom: "var(--s4)" }}>
@@ -130,9 +129,9 @@ export default function Recipes(p: Props) {
               {picked.servings !== null && `, usually feeds ${picked.servings}`}.
             </p>
             <p>{picked.ingredients.map((i) => i.description).join(", ")}</p>
-            {picked.ingredients.some((i) => i.fdc_id === null) && (
+            {picked.ingredients.some((i) => i.fdc_id === null && i.custom_food_id === null) && (
               <p>
-                {plural(picked.ingredients.filter((i) => i.fdc_id === null).length, "ingredient")} without
+                {plural(picked.ingredients.filter((i) => i.fdc_id === null && i.custom_food_id === null).length, "ingredient")} without
                 composition data, so what they add counts as unmeasured.
               </p>
             )}

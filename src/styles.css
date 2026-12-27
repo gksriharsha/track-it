@@ -1087,11 +1087,20 @@ b, strong, th { font-weight: 600; }
   transition: background-color 140ms ease-out, color 140ms ease-out;
 }
 .water__add .plus { width: 18px; height: 18px; }
+.water__whole { display: flex; width: auto; padding-inline: var(--s2) var(--s3); font-size: var(--t-sm); font-weight: 600; }
 .water__add:disabled { opacity: 0.55; cursor: default; }
 @media (hover: hover) { .water__add:hover:not(:disabled) { background: var(--water); color: var(--surface); } }
 .water .alert { margin-top: var(--s2); }
 .water-sheet { display: flex; flex-direction: column; gap: var(--s4); align-items: flex-start; }
 .water-sheet .rows { align-self: stretch; }
+.water-glass {
+  display: flex; align-items: center; flex-wrap: wrap; align-self: stretch; gap: var(--s3);
+  padding-bottom: var(--s4); border-bottom: 1px solid var(--line);
+}
+.water-glass label { flex: 1 1 148px; display: flex; align-items: center; gap: var(--s2); }
+.water-glass .field { min-width: 0; min-height: var(--btn-h); padding: var(--s1) var(--s2); text-align: center; }
+.water-glass .btn { flex: 1 1 112px; padding-inline: var(--s2); overflow-wrap: anywhere; }
+.water-glass .alert { flex-basis: 100%; }
 
 /* The water sheet is water's own area: its chosen bottle, its slider and its
    Log button take the water's blue, the way an activity area takes plum. */
@@ -1598,6 +1607,11 @@ b, strong, th { font-weight: 600; }
 .cal__day.is-today { box-shadow: inset 0 0 0 1.5px var(--accent); }
 .cal__n { font-size: var(--t-sm); line-height: var(--t-sm-lh); font-weight: 500; }
 .cal__k { font-size: var(--t-cap); line-height: var(--t-cap-lh); color: var(--ink-3); }
+/* Reserve one line for activity when any day in the month needs it. The
+   walking figure sits clear of both the fasting ring and food bars. */
+.cal--active .cal__day { padding-bottom: 30px; }
+.cal__activity { display: inline-flex; color: var(--act-ink); }
+.cal__day .cal__activity { position: absolute; bottom: var(--s3); }
 /* A fasting day the person keeps: a small ring, a moon, in the corner. */
 .cal__fast {
   position: absolute; top: 5px; right: 5px; width: 7px; height: 7px;
@@ -3909,6 +3923,7 @@ b, strong, th { font-weight: 600; }
      its foot, the groups and the rows in each turned round, so the best match
      is the nearest to it. Turned here and not in the page, which a screen
      reader still meets best first. */
+  .food__list:has(.food__tray) { padding-bottom: max(0px, calc(var(--dock-top, 0px) - var(--bar-h))); }
   .food__body.is-results { justify-content: flex-end; min-height: var(--food-fill, 0px); }
   .food__results, .food__results .tiles { flex-direction: column-reverse; }
   /* The first row is at the foot of its run then, and the last at its head. */
@@ -4539,7 +4554,7 @@ img.menu__mk { width: auto; max-width: 100%; padding: 5px; background: #fff; }
 
 .selbar {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 33;
-  display: grid; grid-template-columns: repeat(3, 1fr);
+  display: grid; grid-template-columns: repeat(4, 1fr);
   height: calc(var(--bar-h) + var(--safe-bottom)); padding: 0 var(--s3) var(--safe-bottom);
   background: var(--surface); border-top: 1px solid var(--line);
 }
@@ -4549,7 +4564,7 @@ img.menu__mk { width: auto; max-width: 100%; padding: 5px; background: #fff; }
 }
 .selbar__act:disabled { opacity: 0.4; cursor: default; }
 .selbar__act--del { color: var(--over); }
-.selbar__n, .selbar__done { display: none; }
+.selbar__n { display: none; }
 /* The round + stands taller than the bar it sits in, and would show over this one. */
 body:has(.selbar) .bar { visibility: hidden; }
 /* A wide window has no bar to take the place of, and no title to count in:
@@ -4562,7 +4577,6 @@ body:has(.selbar) .bar { visibility: hidden; }
     border: 1px solid var(--line); border-radius: var(--r-md); box-shadow: var(--lift-hi);
   }
   .selbar__n { display: block; margin-right: var(--s3); color: var(--ink-2); font-size: var(--t-sm); }
-  .selbar__done { display: grid; }
   .selbar__act { padding: var(--s1) 0; border-radius: var(--r-in); }
   .selbar__act:hover:not(:disabled) { background: var(--sunken); }
 }
@@ -4583,7 +4597,14 @@ body:has(.selbar) .bar { visibility: hidden; }
   color: var(--ink-2); font-size: var(--t-cap); line-height: var(--t-cap-lh); white-space: nowrap;
 }
 .target__seg button[aria-pressed="true"] { background: var(--surface); color: var(--ink); font-weight: 600; box-shadow: 0 1px 3px rgba(15, 22, 21, 0.14); }
-.target__go { width: 100%; }
+.target__go { width: 100%; white-space: normal; }
+.target__review { font-size: var(--t-sm); }
+.target__review summary { cursor: pointer; color: var(--area-ink); font-weight: 600; padding-block: var(--s2); }
+.target__review > div { display: flex; gap: var(--s3); justify-content: space-between; padding-block: var(--s1); }
+.target__review .tnum { flex: none; color: var(--ink-2); }
+.target__check { display: flex; gap: var(--s2); align-items: center; min-height: 40px; font-size: var(--t-sm); }
+.target__check input { flex: none; width: 18px; height: 18px; accent-color: var(--area); }
+.meal__select { min-height: 42px; padding-inline: var(--s2); font-size: var(--t-sm); }
 
 /* What an entry offers: four tiles of one shape, an icon over a word. */
 .esheet__acts { gap: var(--s2); }
@@ -4611,10 +4632,24 @@ body:has(.selbar) .bar { visibility: hidden; }
 }
 .food__plus .plus { width: 14px; height: 14px; }
 .food__tick[aria-pressed="true"] .food__plus { background: var(--area); color: var(--on-area); box-shadow: none; }
-.food__tray { display: flex; align-items: center; gap: var(--s3); margin-bottom: var(--s2); }
-.food__traynames {
-  flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  color: var(--ink-2); font-size: var(--t-sm);
+.food__tray { display: grid; gap: var(--s2); margin-bottom: var(--s2); font-size: var(--t-sm); }
+.food__trayitems {
+  max-height: clamp(52px, calc((100dvh - var(--sys-ime)) * .23), 210px);
+  overflow-y: auto; overscroll-behavior: contain; background: var(--surface); border-radius: var(--r-md);
+}
+.food__trayrow {
+  display: grid; grid-template-columns: minmax(0, 1fr) 78px auto 44px;
+  align-items: center; gap: var(--s2); padding: 4px 0 4px var(--s3); overflow-wrap: anywhere;
+}
+.food__trayrow + .food__trayrow { border-top: 1px solid var(--line); }
+.food__trayrow .field { min-width: 0; width: 100%; padding: var(--s2); text-align: right; font-size: 16px; }
+.food__trayrow .field[aria-invalid="true"] { border-color: var(--over); }
+.food__unpick { display: grid; place-items: center; min-height: 44px; color: var(--ink-2); }
+.food__trayactions { display: flex; gap: var(--s3); align-items: center; justify-content: space-between; }
+.food__trayactions .link { padding: var(--s2); }
+.food__tray .alert { margin: 0; max-height: 64px; overflow-y: auto; }
+@media (min-width: 721px) {
+  .food__tray { order: 1; margin: var(--s3) 0 0; }
 }
 .food__tray .btn { flex: none; white-space: nowrap; padding: var(--s1) var(--s3); }
 
@@ -4661,7 +4696,7 @@ body:has(.selbar) .bar { visibility: hidden; }
   min-height: 220px; padding: var(--s3); border-radius: var(--r-lg); background: var(--mat);
 }
 .bento__plate > .info { position: absolute; top: var(--s1); right: var(--s1); }
-.plate { position: relative; width: 100%; max-width: 232px; aspect-ratio: 1; }
+.plate { position: relative; width: 100%; max-width: 232px; aspect-ratio: 1; container-type: inline-size; }
 .plate__svg { display: block; width: 100%; height: 100%; overflow: visible; }
 .plate__rim { fill: var(--plate); stroke: var(--ink); stroke-width: 2.2; }
 .plate__track { stroke: var(--track); }
@@ -4678,12 +4713,12 @@ body:has(.selbar) .bar { visibility: hidden; }
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
   text-align: center; color: var(--ink);
 }
-.plate__fig { font-size: 30px; line-height: 1; white-space: nowrap; }
-.plate__of { max-width: 11ch; color: var(--ink-3); font-size: var(--t-cap); line-height: 1.25; }
+.plate__fig { font-size: clamp(17px, 14.5cqi, 30px); line-height: 1; white-space: nowrap; }
+.plate__of { max-width: 11ch; color: var(--ink-3); font-size: clamp(10px, 7.3cqi, var(--t-cap)); line-height: 1.25; }
 
 .btile { position: relative; display: flex; min-width: 0; border-radius: var(--r-lg); }
 .btile--water { background: var(--aqua); }
-.btile--act { background: var(--pink); }
+.btile--act { background: var(--pink); container-type: inline-size; }
 .btile > .water__row { position: static; flex: 1; display: flex; min-width: 0; }
 .btile__open {
   flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto 1fr;
@@ -4700,6 +4735,37 @@ body:has(.selbar) .bar { visibility: hidden; }
   border-radius: var(--r-pill); background: var(--surface); color: var(--ink);
 }
 .btile__add::before { content: ""; position: absolute; inset: -8px; }
+/* The water + writes a whole bottle immediately. Keep its volume on the
+   button and put it below the total in a narrow tile. */
+.btile--water { container-type: inline-size; }
+/* Reserve the complete volume, including the unit, before fitting the glass. */
+.btile--water .btile__open { grid-template-columns: max-content minmax(0, 1fr); column-gap: var(--s1); }
+.btile--water .btile__fig { font-size: clamp(18px, 15cqi, 28px); }
+.btile--water .glass { max-width: 100%; }
+.water__add.water__amount {
+  display: flex; align-items: center; width: auto; padding: 0 var(--s2) 0 var(--s1);
+  font-size: var(--t-cap); font-weight: 600; white-space: nowrap;
+}
+@container (max-width: 170px) {
+  .btile--water .glass { width: 20px; height: 32px; }
+  .btile--act .btile__art svg { width: 24px; height: 28px; }
+}
+@container (max-width: 145px) {
+  /* Split these tap targets vertically. A tap in the centre of Water should
+     open the glass form, never log an entire bottle. */
+  .btile--water .water__row:has(.water__amount) {
+    flex-direction: column; align-items: stretch; gap: 0; padding-bottom: var(--s2);
+  }
+  .btile--water .water__row:has(.water__amount) .btile__open {
+    min-height: 72px; padding: var(--s3) var(--s3) var(--s2);
+  }
+  .water__add.water__amount { position: relative; inset: auto; margin-inline: var(--s3); justify-content: center; }
+}
+@container (max-width: 125px) {
+  .btile--water .glass, .btile--act .btile__art { display: none; }
+  .btile--act .btile__fig { font-size: 22px; }
+  .btile--act .btile__open { padding-inline: var(--s3); }
+}
 /* A glass, drawn in the one outline every kitchen object here has. */
 .glass {
   align-self: end; justify-self: end; display: flex; align-items: flex-end;
