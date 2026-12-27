@@ -248,6 +248,19 @@ function salted(label: string): boolean {
   return /\b(salted|salt added|with salt|added salt|sodium added)\b/.test(l);
 }
 
+/** A name's words, in lower case and without their punctuation. */
+const wordsOf = (s: string) => s.toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
+
+/**
+ * Whether what was typed is in one of your own names. Punctuation counts as a
+ * space, as it does to the backend's search: "stir-fried" finds "Stir fried
+ * okra", and "stir fried" a "Stir-fried okra".
+ */
+export function nameHas(name: string, typed: string): boolean {
+  const q = wordsOf(typed).join(" ");
+  return q !== "" && wordsOf(name).join(" ").includes(q);
+}
+
 /**
  * The forms the words typed single out: those whose descriptions carry every
  * typed word that some forms' descriptions carry and others' do not, each
@@ -257,7 +270,6 @@ function salted(label: string): boolean {
  * was named, or when no form carries all that was.
  */
 function namedBy(query: string, forms: readonly FoodForm[]): FoodForm[] {
-  const wordsOf = (s: string) => s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
   const has = (f: FoodForm, term: string) => wordsOf(f.description).some((w) => w.startsWith(term));
   const telling = wordsOf(query).filter((t) => {
     const n = forms.filter((f) => has(f, t)).length;

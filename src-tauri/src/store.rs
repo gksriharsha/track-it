@@ -5238,7 +5238,10 @@ pub fn search_custom_foods(
     limit: u32,
     dishes: bool,
 ) -> Result<Vec<CustomFood>, String> {
-    let q = folded(query);
+    // Punctuation is read as a space on both sides, as the reference search
+    // reads it: "stir-fried" finds "Stir fried okra", "coca cola" "Coca-Cola".
+    let read = |s: &str| folded(&crate::db::spaced(s));
+    let q = read(query);
     if q.is_empty() {
         return Ok(Vec::new());
     }
@@ -5286,9 +5289,9 @@ pub fn search_custom_foods(
     let inner_word = format!(" {q}");
     let mut scored: Vec<(u8, usize, String, String)> = rows
         .filter_map(|(id, name, brand, barcode)| {
-            let n = folded(&name);
-            let b = folded(&brand);
-            let c = folded(&barcode);
+            let n = read(&name);
+            let b = read(&brand);
+            let c = read(&barcode);
             let score = if n == q {
                 0
             } else if c == q {
@@ -5307,9 +5310,9 @@ pub fn search_custom_foods(
                 return None;
             };
             // Shortest name first within a score: it is the one that says least
-            // beyond what was typed. A `%` or a `_` typed into the box is a
-            // character being looked for, not a pattern — there is no pattern
-            // language left to escape.
+            // beyond what was typed. A `%` or a `_` typed into the box is
+            // punctuation, not a pattern — there is no pattern language left to
+            // escape.
             Some((score, name.chars().count(), name, id))
         })
         .collect();
@@ -12419,7 +12422,7 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].id, cid);
 
-        // A wildcard typed into the box is a character, not a pattern.
+        // A wildcard typed into the box is punctuation, not a pattern.
         save_custom_food(&mut c, None, &pack("100% cocoa", 10.0, vec![])).unwrap();
         let hits = search_custom_foods(&c, "100%", 20, false).unwrap();
         assert_eq!(
@@ -12433,6 +12436,23 @@ mod tests {
         // A deleted food is not a food you can log.
         delete_custom_food(&c, &cid).unwrap();
         assert!(search_custom_foods(&c, "034000002405", 20, false).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_hyphen_and_a_space_find_each_other_in_your_own_foods() {
+        let mut c = db();
+        for name in ["Stir fried okra", "Coca-Cola"] {
+            save_custom_food(&mut c, None, &pack(name, 40.0, vec![])).unwrap();
+        }
+        for (typed, name) in [
+            ("stir-fried", "Stir fried okra"),
+            ("stir fried", "Stir fried okra"),
+            ("coca cola", "Coca-Cola"),
+            ("coca-cola", "Coca-Cola"),
+        ] {
+            let hits = search_custom_foods(&c, typed, 20, false).unwrap();
+            assert_eq!(hits.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), vec![name], "{typed:?}");
+        }
     }
 
     /// Packs are set in capitals, and an accented capital used to make a food

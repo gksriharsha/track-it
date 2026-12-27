@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex};
 
 use rusqlite::Connection;
 
-use crate::db::{FoodFamily, FoodForm, FoodHit};
+use crate::db::{self, FoodFamily, FoodForm, FoodHit};
 use crate::tidy::{self, SURVEY};
 
 /// One repeat group's place in its family. Labels are kept in two readings:
@@ -129,11 +129,7 @@ pub(crate) fn hold_index_cache() -> std::sync::MutexGuard<'static, Vec<(String, 
 /// letters of "salted", read the way the search index reads terms. Only then is
 /// a kitchen-salted twin worth offering beside the food cooked without it.
 pub fn asks_for_salt(query: &str) -> bool {
-    query.split_whitespace().any(|t| {
-        let t: String = t
-            .chars()
-            .filter(|c| c.is_alphanumeric() || *c == '\'')
-            .collect();
+    db::spaced(query).split_whitespace().any(|t| {
         let t = t.to_lowercase();
         t.starts_with("salt") || (t.chars().count() >= 3 && "salted".starts_with(t.as_str()))
     })
@@ -257,7 +253,7 @@ impl Index {
         let v = usize::from(salt_q);
         let exact: &[i64] = self
             .aliases
-            .get(&query.trim().to_lowercase())
+            .get(&db::alias_key(query))
             .map_or(&[], Vec::as_slice);
         let mut order: Vec<Slot> = Vec::new();
         let mut about: HashMap<usize, (Option<String>, bool)> = HashMap::new();
