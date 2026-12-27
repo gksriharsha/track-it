@@ -390,6 +390,12 @@ interface Route {
    */
   pick: string | null;
   /**
+   * When `q` or `pick` was asked for, or 0. The same food tapped twice on a
+   * widget is the same hash twice, and only a later time tells the second tap
+   * from Back returning to the first.
+   */
+  asked: number;
+  /**
    * A barcode read off a pack, on its way to the custom-food editor.
    *
    * In the hash for the reason `q` and `pick` are: reading a code off a packet
@@ -407,6 +413,8 @@ interface Nav {
   q?: string;
   /** A widget's pick token, on its way to `Foods`. See `Route.pick`. */
   pick?: string;
+  /** When `q` or `pick` was asked for. See `Route.asked`. */
+  asked?: number;
   /** A scanned barcode, on its way to the custom-food editor. See `Route.code`. */
   code?: string;
   /**
@@ -460,6 +468,7 @@ function readRoute(): Route {
     from: from !== null && ROUTES.includes(from) ? (from as Tab) : null,
     q: params.get("q"),
     pick: params.get("pick"),
+    asked: Number(params.get("asked")),
     code: params.get("code"),
   };
 }
@@ -484,6 +493,7 @@ function hashOf(t: Tab, nav: Nav = {}): string {
   if (nav.from) q.set("from", nav.from);
   if (nav.q) q.set("q", nav.q);
   if (nav.pick) q.set("pick", nav.pick);
+  if (nav.asked) q.set("asked", String(nav.asked));
   if (nav.code) q.set("code", nav.code);
   if (nav.sheet) q.set("sheet", nav.sheet);
   const s = q.toString();
@@ -760,7 +770,7 @@ function Shell() {
         // left open keeps its draft (see each editor's own draft store); the
         // tap is the person saying where they want to be now.
         if (l.route === "statistics") toTab("statistics");
-        else reset([{ t: l.route as Tab, nav: pick === null ? {} : { pick: l.pick as string } }]);
+        else reset([{ t: l.route as Tab, nav: pick === null ? {} : { pick: l.pick as string, asked: Date.now() } }]);
       } catch {
         // Silence, not an alert. The app has simply opened on its usual front
         // door, which is where it opens anyway.
@@ -1038,7 +1048,7 @@ function Shell() {
         open={palOpen}
         onClose={() => setPalOpen(false)}
         commands={commands}
-        onSearchFood={(q) => go("foods", { q })}
+        onSearchFood={(q) => go("foods", { q, asked: Date.now() })}
       />
 
       {/* Each choice replaces the sheet's own history entry with where it
@@ -1263,6 +1273,7 @@ function Shell() {
               active={tab === "foods"}
               seed={route.q}
               preselect={route.pick}
+              asked={route.asked}
               onMealChange={setMeal}
               onLogged={onLogged}
               onChanged={refreshShown}
