@@ -5226,22 +5226,26 @@ fn folded(s: &str) -> String {
         .to_lowercase()
 }
 
+/// [`folded`] for a search, which reads punctuation as a space and an
+/// apostrophe as nothing: "stir-fried" finds "Stir fried okra", and "haldirams"
+/// finds "Haldiram's", its apostrophe straight or curly.
+pub(crate) fn searched(s: &str) -> String {
+    folded(&crate::db::spaced(&s.replace(['\'', '’'], "")))
+}
+
 /// Name/brand/barcode match over the user's own foods, best first.
 ///
 /// A few hundred rows, so scoring them in memory is right here — an FTS table
 /// would be another migration for no gain, and the reference database's FTS
 /// index is what this deliberately outranks rather than joins. Scoring in Rust
-/// also means one case-folding implementation rather than two: see [`folded`].
+/// also means one case-folding implementation rather than two: see [`searched`].
 pub fn search_custom_foods(
     conn: &Connection,
     query: &str,
     limit: u32,
     dishes: bool,
 ) -> Result<Vec<CustomFood>, String> {
-    // Punctuation is read as a space on both sides, as the reference search
-    // reads it: "stir-fried" finds "Stir fried okra", "coca cola" "Coca-Cola".
-    let read = |s: &str| folded(&crate::db::spaced(s));
-    let q = read(query);
+    let q = searched(query);
     if q.is_empty() {
         return Ok(Vec::new());
     }
@@ -5289,9 +5293,9 @@ pub fn search_custom_foods(
     let inner_word = format!(" {q}");
     let mut scored: Vec<(u8, usize, String, String)> = rows
         .filter_map(|(id, name, brand, barcode)| {
-            let n = read(&name);
-            let b = read(&brand);
-            let c = read(&barcode);
+            let n = searched(&name);
+            let b = searched(&brand);
+            let c = searched(&barcode);
             let score = if n == q {
                 0
             } else if c == q {
@@ -12439,12 +12443,17 @@ mod tests {
     }
 
     #[test]
-    fn a_hyphen_and_a_space_find_each_other_in_your_own_foods() {
+    fn your_own_foods_are_found_whatever_their_punctuation() {
         let mut c = db();
-        for name in ["Stir fried okra", "Coca-Cola"] {
+        // The second apostrophe is the curly one a pasted name carries.
+        for name in ["Stir fried okra", "Coca-Cola", "Haldiram's bhujia", "Domino’s pizza"] {
             save_custom_food(&mut c, None, &pack(name, 40.0, vec![])).unwrap();
         }
         for (typed, name) in [
+            ("haldirams", "Haldiram's bhujia"),
+            ("haldiram's", "Haldiram's bhujia"),
+            ("dominos", "Domino’s pizza"),
+            ("domino's", "Domino’s pizza"),
             ("stir-fried", "Stir fried okra"),
             ("stir fried", "Stir fried okra"),
             ("coca cola", "Coca-Cola"),

@@ -25,6 +25,7 @@ import type {
   SetFigures,
   Week,
 } from "./activity";
+import { closedUp } from "./foodForms";
 
 function iso(d: Date): string {
   const p = (n: number) => String(n).padStart(2, "0");
@@ -230,16 +231,16 @@ function lastSets(liftId: string, excluding: string | null): { sets: SetFigures[
 }
 
 function find(query: string, excluding: string | null): ExerciseHit[] {
-  const k = key(query);
+  const k = closedUp(query);
   const used = (id: string) =>
     live().filter((s) => s.sets.some((x) => x.exercise_id === id)).map((s) => s.logged_on).sort().pop() ?? "";
-  const own: ExerciseHit[] = LIFTS.filter((l) => key(l.name).includes(k))
+  const own: ExerciseHit[] = LIFTS.filter((l) => closedUp(l.name).includes(k))
     .sort((a, b) => (used(a.id) < used(b.id) ? 1 : -1))
     .map((l) => {
       const last = lastSets(l.id, excluding);
       return { id: l.id, name: l.name, load: l.load, own: true, last_sets: last.sets, last_on: last.on };
     });
-  const common: ExerciseHit[] = COMMON.filter(([n]) => key(n).includes(k) && !own.some((h) => key(h.name) === key(n)))
+  const common: ExerciseHit[] = COMMON.filter(([n]) => closedUp(n).includes(k) && !own.some((h) => closedUp(h.name) === closedUp(n)))
     .map(([name, load]) => ({ id: null, name, load, own: false, last_sets: [], last_on: null }));
   return [...own, ...common].slice(0, 300);
 }

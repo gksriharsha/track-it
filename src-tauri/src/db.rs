@@ -292,6 +292,9 @@ pub fn spaced(raw: &str) -> String {
 /// A word with a hyphen in it is looked for closed up as well as parted, since
 /// USDA writes "lowfat" and "V8"; and with its parts side by side, which finds
 /// nothing more but makes bm25 put a T-bone above a "tenderloin, boneless".
+///
+/// A word ending in "s" may be a name typed without its apostrophe, which the
+/// index holds as two words: "kelloggs" is looked for as "kellogg", "s" too.
 fn fts_query(raw: &str) -> Option<String> {
     let terms: Vec<String> = raw
         .split_whitespace()
@@ -299,11 +302,11 @@ fn fts_query(raw: &str) -> Option<String> {
             let typed = spaced(typed);
             let parts: Vec<&str> = typed.split_whitespace().collect();
             let prefix = |w: &str| format!("\"{w}\"*");
-            let parted = parts
-                .iter()
-                .map(|w| prefix(w))
-                .collect::<Vec<_>>()
-                .join(" AND ");
+            let word = |w: &&str| match w.strip_suffix(['s', 'S']) {
+                Some(stem) if !stem.is_empty() => format!("({} OR \"{stem} s\")", prefix(w)),
+                _ => prefix(w),
+            };
+            let parted = parts.iter().map(word).collect::<Vec<_>>().join(" AND ");
             match parts.len() {
                 0 => None,
                 1 => Some(parted),
@@ -786,6 +789,41 @@ mod tests {
         // "tenderloin, boneless".
         let first = &search(&c, "t-bone", 1).unwrap()[0].description;
         assert!(first.to_lowercase().contains("t-bone"), "got {first:?}");
+    }
+
+    #[test]
+    fn a_name_typed_without_its_apostrophe_is_found_as_with_it() {
+        let Some(c) = conn() else { return };
+        let found = |q: &str, limit: u32| -> Vec<String> {
+            let hits = search(&c, q, limit).unwrap();
+            hits.into_iter().map(|h| h.description).collect()
+        };
+        for q in [
+            "kellogg's",
+            "wendy's",
+            "denny's",
+            "applebee's",
+            "hershey's",
+            "mcdonald's",
+            "domino's",
+            "m&m's",
+        ] {
+            let bare = q.replace('\'', "");
+            let (with, without) = (found(q, 1000), found(&bare, 1000));
+            assert!(!with.is_empty(), "nothing to compare {bare:?} with");
+            assert!(
+                with.iter().all(|f| without.contains(f)),
+                "{bare:?} must find what {q:?} finds"
+            );
+        }
+        // The seven names spelled without one still come first, so the screen's
+        // forty do not fill up without them.
+        let first = found("mcdonalds", 7);
+        assert!(first.iter().all(|n| n.contains("(McDonalds)")), "{first:?}");
+        // A plain plural finds what it did: "oat s" is in no name.
+        for (q, n) in [("oats", 30), ("beans", 390), ("lentils", 16)] {
+            assert_eq!(found(q, 1000).len(), n, "{q:?}");
+        }
     }
 
     #[test]

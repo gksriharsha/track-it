@@ -768,32 +768,38 @@ pub fn find(
     session: Option<&str>,
     limit: usize,
 ) -> Result<Vec<ExerciseHit>, String> {
-    let key = core::name_key(query);
+    // Closed up, so that "push up" and "pushup" both find "Push-up". Only for
+    // comparing: `name_key` is what is stored, and what makes two lifts one.
+    let key = |s: &str| store::searched(s).replace(' ', "");
+    let q = key(query);
     let mut out: Vec<ExerciseHit> = Vec::new();
     let own: Vec<(String, String, String)> = {
         let mut st = conn
             .prepare(
                 "SELECT e.id, e.name, e.load FROM exercises e
                  LEFT JOIN activity_sets s ON s.exercise_id = e.id AND s.deleted_at IS NULL
-                 WHERE e.deleted_at IS NULL AND instr(e.name_key, ?1) > 0
+                 WHERE e.deleted_at IS NULL
                  GROUP BY e.id
                  ORDER BY MAX(s.created_at) IS NULL, MAX(s.created_at) DESC, MAX(s.rowid) DESC, e.name",
             )
             .map_err(|e| e.to_string())?;
         let rows = st
-            .query_map([&key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
         rows
     };
     for (id, name, load) in own {
+        if !key(&name).contains(&q) {
+            continue;
+        }
         let (last_sets, last_on) = last_sets(conn, &id, session)?;
         out.push(ExerciseHit { id: Some(id), name, load, own: true, last_sets, last_on });
     }
     for (name, load) in COMMON_EXERCISES {
-        let k = core::name_key(name);
-        if !k.contains(&key) || out.iter().any(|h| core::name_key(&h.name) == k) {
+        let k = key(name);
+        if !k.contains(&q) || out.iter().any(|h| key(&h.name) == k) {
             continue;
         }
         out.push(ExerciseHit {
@@ -1272,6 +1278,26 @@ mod tests {
         assert!(hits[0].own);
         assert_eq!(hits[0].last_sets.len(), 1);
         assert!(hits.iter().any(|h| h.name == "Squat" && !h.own));
+    }
+
+    #[test]
+    fn a_lift_is_found_without_its_hyphen_and_yours_stands_for_the_common_one() {
+        let c = db();
+        let names = |q: &str| -> Vec<String> {
+            find(&c, q, None, 40).unwrap().into_iter().map(|h| h.name).collect()
+        };
+        for q in ["push up", "pushup", "Push-up"] {
+            assert_eq!(names(q), vec!["Push-up"], "{q:?}");
+        }
+        // Someone who once added "Pull up" of their own is offered that one alone.
+        let mine = ExerciseRef { id: None, name: "Pull up".into(), load: "body".into() };
+        let t = today(&c);
+        add_set(&c, None, &t, &mine, SetInput { reps: Some(5), load_kg: None, seconds: None }).unwrap();
+        for q in ["pull up", "pull-up", "pullup"] {
+            assert_eq!(names(q), vec!["Pull up"], "{q:?}");
+        }
+        // Nothing typed still lists everything.
+        assert_eq!(names("").len(), COMMON_EXERCISES.len());
     }
 
     #[test]

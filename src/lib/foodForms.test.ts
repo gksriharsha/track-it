@@ -15,6 +15,7 @@
  * name to the new form.
  */
 import {
+  closedUp,
   displayName,
   familyOf,
   familyTitle,
@@ -254,6 +255,12 @@ is("a space typed finds a name with a hyphen", nameHas("Stir-fried okra", "stir 
 is("a word begun, or the middle of one, is still found", nameHas("Moong-dal chilla", "hill"), true);
 is("words not in the name are not", nameHas("Stir-fried okra", "fried rice"), false);
 is("punctuation alone finds nothing", nameHas("Stir-fried okra", "--"), false);
+is("a name is found without its apostrophe, straight or curly",
+  [nameHas("Haldiram's bhujia", "haldirams"), nameHas("Domino’s pizza", "dominos p")], [true, true]);
+is("and with it, or with one it lacks",
+  [nameHas("Haldiram's bhujia", "haldiram's"), nameHas("Moms chutney", "mom's")], [true, true]);
+is("a short name is the same with a hyphen, a space or neither",
+  ["Push-up", "push up", " Pushup"].map(closedUp), ["pushup", "pushup", "pushup"]);
 
 console.log(failed === 0 ? `\nall ${held} claims held` : `\n${failed} of ${held + failed} claims FAILED`);
 if (failed > 0) throw new Error(`${failed} claim(s) failed`);

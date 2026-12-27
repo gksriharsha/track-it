@@ -248,13 +248,19 @@ function salted(label: string): boolean {
   return /\b(salted|salt added|with salt|added salt|sodium added)\b/.test(l);
 }
 
-/** A name's words, in lower case and without their punctuation. */
-const wordsOf = (s: string) => s.toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
+/** A name's words, in lower case and without their punctuation; "Haldiram's" is the one word "haldirams". */
+const wordsOf = (s: string) => s.toLowerCase().replace(/['’]/g, "").match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
+
+/**
+ * A name closed up, for the short lists where one word is often typed as two:
+ * "push up" and "pushup" are "Push-up", "b-12" is in "Vitamin B12".
+ */
+export const closedUp = (s: string) => wordsOf(s).join("");
 
 /**
  * Whether what was typed is in one of your own names. Punctuation counts as a
- * space, as it does to the backend's search: "stir-fried" finds "Stir fried
- * okra", and "stir fried" a "Stir-fried okra".
+ * space and an apostrophe as nothing, as they do to the backend's search:
+ * "stir-fried" finds "Stir fried okra", and "haldirams" finds "Haldiram's".
  */
 export function nameHas(name: string, typed: string): boolean {
   const q = wordsOf(typed).join(" ");
