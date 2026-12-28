@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import {
   convertLabelFigure,
+  discardFoodPhoto,
   getSupplement,
   listNutrients,
   saveSupplement,
@@ -12,7 +13,17 @@ import {
 import CameraCapture from "../components/CameraCapture";
 import Glyph from "../components/Glyph";
 import PhotoSlot from "../components/PhotoSlot";
+import Sheet from "../components/Sheet";
+import { useHashSheet } from "../lib/hashSheet";
 import { useCameraRoute } from "../lib/camera";
+import { isAndroid } from "../lib/desktop";
+import { userFacingError } from "../lib/userFacingError";
+import {
+  firstSupplementIssue, loadSupplementDraft, storeSupplementDraft, supplementDraft,
+  type ActiveLine, type DraftLine, type ServingHint, type SupplementDraft, type SupplementField,
+  type SupplementIssue,
+} from "../lib/supplementDraft";
+import "./SupplementEditor.css";
 import { closedUp } from "../lib/foodForms";
 import { inPrintedOrder } from "../lib/printedOrder";
 import type {
@@ -35,7 +46,7 @@ interface Props {
   /** The supplement being edited, or null to create one. */
   id: string | null;
   onDone: () => void;
-  onCancel: () => void;
+  onCancel: (steps?: number) => void;
 }
 
 const UNITS: LabelUnit[] = ["mg", "ug", "IU", "g", "kcal"];
@@ -57,30 +68,14 @@ const CAN_STREAM =
   typeof navigator !== "undefined" && !!navigator.mediaDevices?.getUserMedia;
 
 /** One line being transcribed, before it is put on the app's basis. */
-interface Line {
-  nutrientId: number;
-  amount: string;
-  unit: LabelUnit;
-  form: LabelForm;
+interface Line extends DraftLine {
   /** What the backend made of it: the converted row, or a refusal. */
   resolved: SupplementNutrient | null;
   error: string | null;
-  /** Read off the photo and not yet confirmed: tinted until "Looks right" or an edit. */
-  read?: boolean;
 }
 
 type ActiveUnit = NonNullable<SupplementActive["label_unit"]>;
 const ACTIVE_UNITS: ActiveUnit[] = ["mg", "ug", "g"];
-
-/** A herb or extract line: what the pack prints, never put on a nutrient basis. */
-interface ActiveLine {
-  name: string;
-  /** Blank where the pack names it without an amount. */
-  amount: string;
-  unit: ActiveUnit;
-  /** Read off the photo and not yet confirmed, as on a nutrient line. */
-  read?: boolean;
-}
 
 /**
  * One row a photograph of the panel yielded, in the panel's own words.
@@ -118,30 +113,64 @@ type PanelReading = SupplementScan["readings"][number];
  * every day this supplement is taken.
  */
 export default function SupplementEditor(p: Props) {
-  const [name, setName] = useState("");
-  const [brand, setBrand] = useState("");
-  const [unitNoun, setUnitNoun] = useState("tablet");
-  /**
-   * Whether the serving boxes say something the user put there. A new bottle
-   * opens on "1 tablet", which nobody typed, so a serving read off the panel may
-   * stand in those boxes, tinted; once any of them is edited, or for a bottle
-   * already saved, the panel's serving is only offered under them.
-   */
-  const [servingEdited, setServingEdited] = useState(p.id !== null);
-  const [servingUnits, setServingUnits] = useState("1");
-  const [servingLabel, setServingLabel] = useState("");
-  const [defaultUnits, setDefaultUnits] = useState("1");
-  const [regime, setRegime] = useState<"us" | "other">("other");
-  const [panelComplete, setPanelComplete] = useState(false);
-  const [otherIngredients, setOtherIngredients] = useState("");
-  const [barcode, setBarcode] = useState("");
-  const [photoPanel, setPhotoPanel] = useState<string | null>(null);
-  const [photoIngredients, setPhotoIngredients] = useState<string | null>(null);
-  const [lines, setLines] = useState<Line[]>([]);
-  const [actives, setActives] = useState<ActiveLine[]>([]);
+  // App keys the editor by bottle. Establish the baseline before mounting the
+  // form so that a slow read can never replace a draft or write an empty one.
+  const [restored] = useState(() => isAndroid() ? loadSupplementDraft(p.id) : null);
+  const [stored, setStored] = useState<Supplement | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  useEffect(() => {
+    if (p.id === null) return;
+    let live = true;
+    getSupplement(p.id).then(
+      s => { if (live) setStored(s); },
+      e => { if (live) setLoadError(userFacingError(e)); },
+    );
+    return () => { live = false; };
+  }, [p.id]);
+
+  if (p.id !== null && !stored) {
+    return (
+      <div className="screen">
+        {loadError ? (
+          <>
+            <p className="alert" role="alert">{loadError}</p>
+            <button className="btn btn--quiet" onClick={() => p.onCancel()}>Back</button>
+          </>
+        ) : (
+          <div className="card">
+            {[0, 1, 2, 3].map((i) => (
+              <div className="skel skel--row" key={i} style={{ width: `${90 - i * 10}%` }} />
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+  return <BottleForm {...p} seed={restored ?? supplementDraft(stored)} restored={!!restored} stored={stored} />;
+}
+
+function BottleForm(p: Props & { seed: SupplementDraft; restored: boolean; stored: Supplement | null }) {
+  const { seed } = p;
+  const [name, setName] = useState(seed.name);
+  const [brand, setBrand] = useState(seed.brand);
+  const [unitNoun, setUnitNoun] = useState(seed.unitNoun);
+  // Once edited, a photo's serving is offered separately from the typed value.
+  const [servingEdited, setServingEdited] = useState(seed.servingEdited);
+  const [servingUnits, setServingUnits] = useState(seed.servingUnits);
+  const [servingLabel, setServingLabel] = useState(seed.servingLabel);
+  const [defaultUnits, setDefaultUnits] = useState(seed.defaultUnits);
+  const [regime, setRegime] = useState(seed.regime);
+  const [panelComplete, setPanelComplete] = useState(seed.panelComplete);
+  const [otherIngredients, setOtherIngredients] = useState(seed.otherIngredients);
+  const [barcode, setBarcode] = useState(seed.barcode);
+  const [photoPanel, setPhotoPanel] = useState(seed.photoPanel);
+  const [photoIngredients, setPhotoIngredients] = useState(seed.photoIngredients);
+  const [lines, setLines] = useState<Line[]>(() => seed.lines.map((l, i) => ({
+    ...l, resolved: p.restored ? null : p.stored?.nutrients[i] ?? null, error: null,
+  })));
+  const [actives, setActives] = useState<ActiveLine[]>(seed.actives);
 
   const [nutrients, setNutrients] = useState<NutrientMeta[]>([]);
-  const [loading, setLoading] = useState(p.id !== null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
@@ -155,10 +184,10 @@ export default function SupplementEditor(p: Props) {
   const [scanning, setScanning] = useState(false);
   const [readings, setReadings] = useState<PanelReading[] | null>(null);
   const [panelNote, setPanelNote] = useState<PanelNote | null>(null);
-  const [servingHint, setServingHint] = useState<ServingHint | null>(null);
+  const [servingHint, setServingHint] = useState<ServingHint | null>(seed.servingHint);
 
   const [ingScanning, setIngScanning] = useState(false);
-  const [ingHint, setIngHint] = useState<IngredientsScan | null>(null);
+  const [ingHint, setIngHint] = useState<IngredientsScan | null>(seed.ingHint);
   const [ingNote, setIngNote] = useState<string | null>(null);
 
   /*
@@ -178,66 +207,32 @@ export default function SupplementEditor(p: Props) {
   const panelSeq = useRef(0);
   const ingSeq = useRef(0);
 
+  const [listError, setListError] = useState<string | null>(null);
   useEffect(() => {
-    listNutrients().then(setNutrients).catch((e) => setError(String(e)));
+    listNutrients().then(setNutrients).catch((e) => setListError(userFacingError(e)));
   }, []);
 
+  // Keep the raw fields only. Conversions belong to the backend, and a photo
+  // contributes its filename and review state, never its bytes.
+  const draft: SupplementDraft = {
+    id: p.id, name, brand, unitNoun, servingUnits, servingLabel, defaultUnits, regime, panelComplete,
+    otherIngredients, barcode, photoPanel, photoIngredients,
+    lines: lines.map(({ nutrientId, amount, unit, form, read }) => ({ nutrientId, amount, unit, form, read })),
+    actives, servingEdited, servingHint, ingHint,
+  };
+  const snapshot = JSON.stringify(draft);
+  const [baseline] = useState(() => JSON.stringify(supplementDraft(p.stored)));
+  const dirty = snapshot !== baseline;
+  const finished = useRef(false);
   useEffect(() => {
-    if (p.id === null) return;
-    setLoading(true);
-    getSupplement(p.id)
-      .then((s) => {
-        setName(s.name);
-        setBrand(s.brand ?? "");
-        setUnitNoun(s.unit_noun);
-        setServingUnits(String(s.serving_units));
-        setServingLabel(s.serving_label ?? "");
-        setDefaultUnits(s.default_units === null ? "" : String(s.default_units));
-        setRegime(s.regime);
-        setPanelComplete(s.panel_complete);
-        setOtherIngredients(s.other_ingredients ?? "");
-        setBarcode(s.barcode ?? "");
-        setPhotoPanel(s.photo_panel);
-        setPhotoIngredients(s.photo_ingredients);
-        setLines(
-          s.nutrients.map((n) => ({
-            nutrientId: n.nutrient_id,
-            amount: String(n.label_amount),
-            unit: n.label_unit,
-            form: n.label_form,
-            resolved: n,
-            error: null,
-          })),
-        );
-        setActives(
-          s.actives.map((a) => ({
-            name: a.name,
-            amount: a.label_amount === null ? "" : String(a.label_amount),
-            unit: a.label_unit ?? "mg",
-          })),
-        );
-      })
-      .catch((e) => setError(String(e)))
-      .finally(() => setLoading(false));
-  }, [p.id]);
+    if (!isAndroid() || finished.current) return;
+    storeSupplementDraft(p.id, dirty ? snapshot : null);
+  }, [p.id, dirty, snapshot]);
 
-  // A reading belongs to the bottle it was taken off. The router pointing this
-  // screen at a different supplement does not remount it, so everything the
-  // camera produced is dropped here — otherwise the next bottle would open
-  // holding the last one's figures.
-  useEffect(() => {
-    panelSeq.current++;
-    ingSeq.current++;
-    setReadings(null);
-    setPanelNote(null);
-    setServingHint(null);
-    setScanning(false);
-    setIngHint(null);
-    setIngNote(null);
-    setIngScanning(false);
-    setBarcodeHint(null);
-    setBarcodeFail(null);
-  }, [p.id]);
+  function clearDraft() {
+    finished.current = true;
+    if (isAndroid()) storeSupplementDraft(p.id, null);
+  }
 
   const metaOf = useCallback(
     (id: number) => nutrients.find((n) => n.id === id),
@@ -263,7 +258,7 @@ export default function SupplementEditor(p: Props) {
       const row = await convertLabelFigure(line.nutrientId, amount, line.unit, line.form);
       return { ...line, resolved: row, error: null };
     } catch (e) {
-      return { ...line, resolved: null, error: String(e) };
+      return { ...line, resolved: null, error: userFacingError(e) };
     }
   }, []);
 
@@ -275,7 +270,7 @@ export default function SupplementEditor(p: Props) {
    * would drop the first. The ref is written synchronously alongside the state
    * so each edit builds on the previous one.
    */
-  const linesRef = useRef<Line[]>([]);
+  const linesRef = useRef(lines);
   useEffect(() => {
     linesRef.current = lines;
   }, [lines]);
@@ -285,36 +280,41 @@ export default function SupplementEditor(p: Props) {
 
   /** Put a line on the app's basis, and land the answer only if it is still the newest. */
   const settle = useCallback(
-    async (i: number, line: Line) => {
-      const token = (pending.current[i] ?? 0) + 1;
-      pending.current[i] = token;
+    async (line: Line) => {
+      const id = line.nutrientId;
+      const token = (pending.current[id] ?? 0) + 1;
+      pending.current[id] = token;
       const resolved = await resolve(line);
       // A newer keystroke has superseded this one. Writing now would show a
       // conversion of a figure that is no longer in the box.
-      if (pending.current[i] !== token) return;
+      if (pending.current[id] !== token) return;
       setLines((ls) =>
-        ls.map((l, j) =>
-          // Only the conversion is merged back, never the whole line: the
-          // amount and unit in `l` may already be newer than the ones this
-          // request was built from.
-          j === i ? { ...l, resolved: resolved.resolved, error: resolved.error } : l,
+        ls.map(l =>
+          l.nutrientId === id && l.amount === line.amount && l.unit === line.unit && l.form === line.form
+            ? { ...l, resolved: resolved.resolved, error: resolved.error } : l,
         ),
       );
     },
     [resolve],
   );
 
+  // Recompute even if Back interrupted the last conversion. Never reuse a
+  // conversion for the previous text or for the line above a removed one.
+  useEffect(() => {
+    if (p.restored) linesRef.current.forEach(line => void settle(line));
+  }, [p.restored, settle]);
+
   const update = useCallback(
     async (i: number, patch: Partial<Line>) => {
       const base = linesRef.current[i];
       if (!base) return;
       // Changing a read line makes it the user's.
-      const merged = { ...base, ...patch, read: false };
+      const merged = { ...base, ...patch, read: false, resolved: null, error: null };
       // Write what was typed immediately — the field must not lag the keyboard
       // while a conversion is in flight.
       linesRef.current = linesRef.current.map((l, j) => (j === i ? merged : l));
       setLines(linesRef.current);
-      await settle(i, merged);
+      await settle(merged);
     },
     [settle],
   );
@@ -508,7 +508,6 @@ export default function SupplementEditor(p: Props) {
       const cur = linesRef.current;
       const at = cur.findIndex((l) => l.nutrientId === r.nutrient_id);
       const next = at >= 0 ? cur.map((l, j) => (j === at ? line : l)) : [...cur, line];
-      const i = at >= 0 ? at : next.length - 1;
       // Written synchronously, exactly as `update` does, so taking several
       // readings in one press each builds on the one before it.
       linesRef.current = next;
@@ -517,7 +516,7 @@ export default function SupplementEditor(p: Props) {
         const left = (rs ?? []).filter((x) => x.nutrient_id !== r.nutrient_id);
         return left.length > 0 ? left : null;
       });
-      await settle(i, line);
+      await settle(line);
     },
     [settle],
   );
@@ -560,9 +559,7 @@ export default function SupplementEditor(p: Props) {
     linesRef.current = ordered;
     setLines(ordered);
     setReadings(left.length > 0 ? left : null);
-    // Every line, not only the read ones: moving a line moves its index, and a
-    // conversion still in flight for the old index must not land on another.
-    ordered.forEach((l, i) => void settle(i, l));
+    ordered.forEach(l => void settle(l));
   }
 
   /**
@@ -645,49 +642,63 @@ export default function SupplementEditor(p: Props) {
     setReadings(null);
   }
 
+  const discard = useHashSheet("sheet", "discard-supplement");
+  function cancel() {
+    if (isAndroid() && dirty) discard.show();
+    else p.onCancel();
+  }
+  function discardChanges() {
+    clearDraft();
+    // Older saved supplements may still reference photos. Only the draft's
+    // own temporary captures should be removed here.
+    for (const filename of new Set([photoPanel, photoIngredients])) {
+      if (filename && filename !== p.stored?.photo_panel && filename !== p.stored?.photo_ingredients) {
+        void discardFoodPhoto(filename).catch(() => {});
+      }
+    }
+    p.onCancel(2);
+  }
+
+  const [submitted, setSubmitted] = useState<SupplementIssue | null>(null);
+  const problem = firstSupplementIssue(draft, tintedCount > 0, lines.findIndex(l => !l.resolved));
+  const invalid = problem?.field === submitted?.field ? submitted : null;
+  const field = (key: SupplementField) => ({
+    id: `sup-${key}`,
+    "aria-invalid": invalid?.field === key || undefined,
+    "aria-describedby": invalid?.field === key ? "sup-feedback" : undefined,
+  });
+  const feedback = (key: SupplementField) => invalid?.field === key && (
+    <span className="sup-feedback" role="alert" id="sup-feedback">{invalid.message}</span>
+  );
+
+  // Each press gets a new request, even if the same input is still empty.
+  // Focus synchronously so Android can open the keyboard from the tap.
+  useLayoutEffect(() => {
+    if (!submitted) return;
+    const el = document.getElementById(`sup-${submitted.field}`);
+    el?.focus({ preventScroll: true });
+    el?.scrollIntoView({ block: "center" });
+  }, [submitted]);
+
+  useEffect(() => {
+    if (submitted && !invalid) setSubmitted(null);
+  }, [submitted, invalid]);
+
   async function save() {
     setError(null);
-    if (tintedCount > 0) {
-      return setError("Check the tinted lines against the bottle, then tap Looks right.");
-    }
-    const su = Number(servingUnits);
-    if (!name.trim()) return setError("Give it a name — whatever is on the bottle.");
-    if (!unitNoun.trim()) return setError("Say what one of these is called: a tablet, a capsule, a gummy.");
-    if (!Number.isFinite(su) || su <= 0) {
-      return setError("The serving must be a positive number of units — what the panel's figures are per.");
-    }
-    // A line whose figure never resolved would be dropped on save. Say so
-    // rather than losing a transcription the user thinks they entered.
-    const unresolved = lines.filter((l) => l.resolved === null);
-    if (unresolved.length > 0) {
-      const names = unresolved
-        .map((l) => metaOf(l.nutrientId)?.short_name ?? String(l.nutrientId))
-        .join(", ");
-      return setError(
-        `These lines have nothing this app can store yet — give each an amount, or remove it: ${names}.`,
-      );
+    if (problem) {
+      setSubmitted(problem);
+      return;
     }
     const rows = lines.map((l, i) => ({ ...l.resolved!, position: i }));
-    if (rows.length === 0 && actives.length === 0) {
-      return setError("Transcribe at least one line from the panel.");
-    }
-    const badAmount = actives.find((a) => a.amount.trim() !== "" && !(Number(a.amount) > 0));
-    if (badAmount) {
-      return setError(`${badAmount.name} needs a positive amount, or leave it blank if the pack gives none.`);
-    }
-    const du = defaultUnits.trim() === "" ? null : Number(defaultUnits);
-    if (du !== null && (!Number.isFinite(du) || du <= 0)) {
-      return setError("The usual dose must be a positive number of units, or blank.");
-    }
-
     const sup: Supplement = {
       id: p.id ?? "",
       name: name.trim(),
       brand: brand.trim() || null,
       unit_noun: unitNoun.trim(),
-      serving_units: su,
+      serving_units: Number(servingUnits),
       serving_label: servingLabel.trim() || null,
-      default_units: du,
+      default_units: defaultUnits.trim() === "" ? null : Number(defaultUnits),
       // Both of these are the user's own answers above and are never touched by
       // a scan. See the note on this component.
       regime,
@@ -709,37 +720,25 @@ export default function SupplementEditor(p: Props) {
     setSaving(true);
     try {
       await saveSupplement(sup, p.id);
+      clearDraft();
       // Still "Saving…" after it has saved: the screen closes by going back a
       // step, which lands a moment later, and a Save live again in that moment
       // could write the same thing twice.
       p.onDone();
     } catch (e) {
-      setError(String(e));
+      setError(userFacingError(e));
       setSaving(false);
     }
   }
 
-  if (loading) {
-    return (
-      <div className="screen">
-        <div className="card">
-          {[0, 1, 2, 3].map((i) => (
-            <div className="skel skel--row" key={i} style={{ width: `${90 - i * 10}%` }} />
-          ))}
-        </div>
-      </div>
-    );
-  }
-
-
   return (
-    <div className="screen" style={waiting > 0 ? { paddingBottom: "var(--s8)" } : undefined}>
+    <div className="screen supplement-editor">
       <ScreenHead
         title={p.id ? "Edit supplement" : "Add a supplement"}
-        action={<button className="btn btn--quiet" onClick={p.onCancel}>Cancel</button>}
+        action={<button className="btn btn--quiet" disabled={saving} onClick={cancel}>Cancel</button>}
       />
-
-      {error && <p className="alert" role="alert">{error}</p>}
+      {p.restored && dirty && <p className="sup-draft" role="status">Restored your unsaved draft.</p>}
+      {listError && <p className="alert" role="alert">{listError}</p>}
 
       <section className="card">
         <div className="card__head">
@@ -747,27 +746,30 @@ export default function SupplementEditor(p: Props) {
         </div>
         <div className="formgrid">
           <label>
-            <span className="group__name">Name</span>
-            <input className="field" value={name} onChange={(e) => setName(e.target.value)}
+            <span className="group__name" id="sup-name-label">Name</span>
+            <input {...field("name")} aria-labelledby="sup-name-label" className="field" value={name} onChange={(e) => setName(e.target.value)}
               placeholder="Multivitamin" />
+            {feedback("name")}
           </label>
           <label>
             <span className="group__name">Brand</span>
             <input className="field" value={brand} onChange={(e) => setBrand(e.target.value)} />
           </label>
           <label>
-            <span className="group__name">One of these is a…</span>
-            <input className={`field${servingTint && servingHint?.noun ? " is-read" : ""}`}
+            <span className="group__name" id="sup-noun-label">One of these is a…</span>
+            <input {...field("noun")} aria-labelledby="sup-noun-label" className={`field${servingTint && servingHint?.noun ? " is-read" : ""}`}
               value={servingTint && servingHint?.noun ? servingHint.noun : unitNoun}
               onChange={(e) => { setServingEdited(true); setUnitNoun(e.target.value); }}
               placeholder="tablet" />
+            {feedback("noun")}
           </label>
           <label>
-            <span className="group__name">Serving is how many</span>
-            <input className={`field tnum${servingTint && servingHint?.units != null ? " is-read" : ""}`}
+            <span className="group__name" id="sup-serving-label">Serving is how many</span>
+            <input {...field("serving")} aria-labelledby="sup-serving-label" className={`field tnum${servingTint && servingHint?.units != null ? " is-read" : ""}`}
               type="number" min="0" step="0.5"
               value={servingTint && servingHint?.units != null ? printed(servingHint.units) : servingUnits}
               onChange={(e) => { setServingEdited(true); setServingUnits(e.target.value); }} />
+            {feedback("serving")}
           </label>
           <label>
             <span className="group__name">Serving, as printed</span>
@@ -777,9 +779,10 @@ export default function SupplementEditor(p: Props) {
               placeholder="2 tablets daily" />
           </label>
           <label>
-            <span className="group__name">What you usually take</span>
-            <input className="field tnum" type="number" min="0" step="0.5" value={defaultUnits}
+            <span className="group__name" id="sup-usual-label">What you usually take</span>
+            <input {...field("usual")} aria-labelledby="sup-usual-label" className="field tnum" type="number" min="0" step="0.5" value={defaultUnits}
               onChange={(e) => setDefaultUnits(e.target.value)} />
+            {feedback("usual")}
           </label>
 
           {/* Not a <label>: the Scan button sits inside the row, and a button
@@ -1026,6 +1029,7 @@ export default function SupplementEditor(p: Props) {
                     {meta?.short_name ?? l.nutrientId}
                   </span>
                   <input
+                    {...field(`line-${i}`)}
                     className={`field tnum supline__amt${l.read ? " is-read" : ""}`}
                     inputMode="decimal"
                     value={l.amount}
@@ -1036,6 +1040,7 @@ export default function SupplementEditor(p: Props) {
                   />
                   <select
                     className="field supline__unit"
+                    aria-label={`${meta?.short_name ?? "Line"} unit`}
                     value={l.unit}
                     onChange={(e) => update(i, { unit: e.target.value as LabelUnit })}
                   >
@@ -1052,6 +1057,7 @@ export default function SupplementEditor(p: Props) {
                   </button>
                 </div>
 
+                {feedback(`line-${i}`)}
                 {/*
                   Only where the answer changes the arithmetic. In IU it asks
                   which compound is in the product; in mg or mcg it asks what
@@ -1103,6 +1109,7 @@ export default function SupplementEditor(p: Props) {
                   {a.name}
                 </span>
                 <input
+                  {...field(`active-${i}`)}
                   className={`field tnum supline__amt${a.read ? " is-read" : ""}`}
                   inputMode="decimal"
                   value={a.amount}
@@ -1128,7 +1135,7 @@ export default function SupplementEditor(p: Props) {
                   ×
                 </button>
               </div>
-              <p className="supline__ok">kept as printed</p>
+              {feedback(`active-${i}`) || <p className="supline__ok">kept as printed</p>}
             </div>
           ))}
         </div>
@@ -1140,11 +1147,14 @@ export default function SupplementEditor(p: Props) {
           </p>
         ))}
 
+        {feedback("panel")}
         {adding ? (
           <div style={{ marginTop: "var(--s4)" }}>
             <input
               className="field"
               autoFocus
+              {...field("panel")}
+              aria-label="Search label lines"
               data-results-below
               placeholder="What the line names — vitamin D, magnesium, ashwagandha…"
               value={search}
@@ -1172,7 +1182,7 @@ export default function SupplementEditor(p: Props) {
             </button>
           </div>
         ) : (
-          <button className="btn btn--quiet" style={{ marginTop: "var(--s4)" }}
+          <button {...field("panel")} className="btn btn--quiet" style={{ marginTop: "var(--s4)" }}
             onClick={() => setAdding(true)}>
             Add a line
           </button>
@@ -1238,20 +1248,34 @@ export default function SupplementEditor(p: Props) {
           <span className="readbar__glyph"><Glyph name="camera" size={20} /></span>
           <span className="readbar__t">
             <strong>Read from the photo</strong>
-            <span>{tintedCount > 0 ? "Check the tinted lines against it" : "Keep what you typed, or use the photo's"}</span>
+            {feedback("review") || <span>{tintedCount > 0 ? "Check the tinted lines against it" : "Keep what you typed, or use the photo's"}</span>}
           </span>
-          <button className="btn readbar__ok" type="button" onClick={confirmReads}>
+          <button {...field("review")} className="btn readbar__ok" type="button" onClick={confirmReads}>
             {tintedCount > 0 ? "Looks right" : "Keep mine"}
           </button>
         </div>
       )}
 
+      {error && <p className="alert" role="alert">{error}</p>}
+      {invalid && invalid.field !== "review" && (
+        <button className="sup-summary" onClick={() => setSubmitted({ ...invalid })}>
+          Check the highlighted field. <strong>Review</strong>
+        </button>
+      )}
       <div className="commit">
-        <button className="btn btn--quiet" onClick={p.onCancel}>Cancel</button>
+        <button className="btn btn--quiet" onClick={cancel} disabled={saving}>Cancel</button>
         <button className="btn" style={{ marginLeft: "auto" }} onClick={save} disabled={saving}>
           {saving ? "Saving…" : p.id ? "Save changes" : "Save supplement"}
         </button>
       </div>
+
+      <Sheet open={discard.open} onClose={discard.hide} title="Discard unsaved changes?">
+        <p className="rangenote">Discarding removes this draft and its photos. Saved supplements stay unchanged.</p>
+        <div className="sup-discard">
+          <button className="btn" onClick={discard.hide}>Keep editing</button>
+          <button className="btn btn--danger" onClick={discardChanges}>Discard draft</button>
+        </div>
+      </Sheet>
 
       {barCam.open && (
         <CameraCapture
@@ -1279,13 +1303,6 @@ const round = (n: number) => Math.round(n * 100) / 100;
 const printed = (n: number) => String(Number(n.toFixed(6)));
 
 /* ── what a scan came to ───────────────────────────────────────────────── */
-
-/** The serving a panel printed, in the three pieces this screen has boxes for. */
-interface ServingHint {
-  units: number | null;
-  noun: string | null;
-  label: string | null;
-}
 
 /**
  * What one scan of the panel came to, in the terms the user needs rather than

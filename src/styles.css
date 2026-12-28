@@ -794,13 +794,6 @@ b, strong, th { font-weight: 600; }
   .toast { left: auto; right: var(--s6); bottom: var(--s6); width: min(420px, 40vw); }
 }
 
-/* Hidden by default; the media query further down turns it on. Declared here,
-   BEFORE that query rather than after: an unconditional rule of equal
-   specificity always beats an earlier conditional one in the cascade, so this
-   rule has to come first or it would always win and the bar would never show —
-   which is exactly the bug this comment exists to stop someone reintroducing. */
-.bar { display: none; }
-
 /* ─────────────────────────────────────────────────────────────
    The bottom bar — mobile only.
 
@@ -830,54 +823,55 @@ b, strong, th { font-weight: 600; }
     height: var(--safe-top); background: var(--bg);
     pointer-events: none;
   }
+}
 
-  /* Floating, since December 2026: a dark pill of places with the one you
-     are in lit, and the add button a round of its own beside it. The pill is
-     drawn behind the links rather than wrapped round them, so the markup
-     stays one row and the + stays a sibling. */
-  .bar {
-    display: flex; align-items: center; gap: var(--s2);
-    position: fixed; left: var(--s3); right: var(--s3); z-index: 30;
-    bottom: calc(var(--safe-bottom) + var(--s2));
-    height: var(--bar-h);
-    /* Still no backdrop-filter: it would make this a containing block for
-       position:fixed descendants, which once pinned the bar to an ancestor. */
-  }
-  .bar::before {
-    content: ""; position: absolute; inset: 0 calc(var(--bar-h) + var(--s2)) 0 0;
-    border-radius: var(--r-pill); background: var(--bar-bg); box-shadow: var(--lift-hi);
-  }
-  .bar__link {
-    position: relative; flex: 1 1 0; min-width: 0;
-    display: flex; align-items: center; justify-content: center; gap: 6px;
-    height: calc(var(--bar-h) - 12px); border-radius: var(--r-pill);
-    color: var(--bar-ic);
-    transition: background-color 160ms ease-out, color 140ms ease-out;
-  }
-  .bar__link:first-of-type { margin-left: 6px; }
-  .bar__link:last-of-type { margin-right: 6px; }
-  .bar__icon { display: grid; place-items: center; }
-  /* Only the place you are in is named; the rest are their drawings, and each
-     button carries its name for a screen reader (`aria-label`). */
-  .bar__label { display: none; font-size: var(--t-sm); line-height: 1; font-weight: 650; white-space: nowrap; }
-  .bar__link[aria-current="page"] { flex: 2.1 1 0; background: var(--lime); color: var(--on-lime); }
-  .bar__link[aria-current="page"] .bar__label { display: inline; }
+/* Keep the phone bar when an Android phone rotates past the sidebar breakpoint. */
+@media (min-width: 721px) {
+  :root:not([data-platform="android"]) .bar { display: none; }
+}
 
-  /* Beside the pill and never in it — so it reads as the thing you DO here
-     rather than a fifth place to go. */
-  .bar__add {
-    order: 9; position: relative; flex: none;
-    display: flex; align-items: center; justify-content: center;
-    width: var(--bar-h); height: var(--bar-h);
-    border-radius: var(--r-pill);
-    background: var(--accent); color: var(--on-accent);
-    box-shadow: var(--lift-hi);
-    transition: transform 120ms ease-out, background-color 140ms ease-out;
-  }
-  .bar__add:active { transform: scale(0.94); }
-  @media (hover: hover) {
-    .bar__add:hover { background: var(--accent-ink); }
-  }
+.bar {
+  display: flex; align-items: center; gap: var(--s2);
+  position: fixed; left: var(--s3); right: var(--s3); z-index: 30;
+  bottom: calc(var(--safe-bottom) + var(--s2));
+  height: var(--bar-h);
+  /* Still no backdrop-filter: it would make this a containing block for
+     position:fixed descendants, which once pinned the bar to an ancestor. */
+}
+.bar::before {
+  content: ""; position: absolute; inset: 0 calc(var(--bar-h) + var(--s2)) 0 0;
+  border-radius: var(--r-pill); background: var(--bar-bg); box-shadow: var(--lift-hi);
+}
+.bar__link {
+  position: relative; flex: 1 1 0; min-width: 0;
+  display: flex; align-items: center; justify-content: center; gap: 6px;
+  height: calc(var(--bar-h) - 12px); border-radius: var(--r-pill);
+  color: var(--bar-ic);
+  transition: background-color 160ms ease-out, color 140ms ease-out;
+}
+.bar__link:first-of-type { margin-left: 6px; }
+.bar__link:nth-last-child(2) { margin-right: 6px; }
+.bar__icon { display: grid; place-items: center; }
+/* Only the place you are in is named; the rest are their drawings, and each
+   button carries its name for a screen reader (`aria-label`). */
+.bar__label { display: none; font-size: var(--t-sm); line-height: 1; font-weight: 650; white-space: nowrap; }
+.bar__link[aria-current="page"] { flex: 2.1 1 0; background: var(--lime); color: var(--on-lime); }
+.bar__link[aria-current="page"] .bar__label { display: inline; }
+
+/* Beside the pill and never in it — so it reads as the thing you DO here
+   rather than a fifth place to go. */
+.bar__add {
+  order: 9; position: relative; flex: none;
+  display: flex; align-items: center; justify-content: center;
+  width: var(--bar-h); height: var(--bar-h);
+  border-radius: var(--r-pill);
+  background: var(--accent); color: var(--on-accent);
+  box-shadow: var(--lift-hi);
+  transition: transform 120ms ease-out, background-color 140ms ease-out;
+}
+.bar__add:active { transform: scale(0.94); }
+@media (hover: hover) {
+  .bar__add:hover { background: var(--accent-ink); }
 }
 
 

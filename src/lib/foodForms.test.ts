@@ -15,6 +15,7 @@
  * name to the new form.
  */
 import {
+  bestReferenceMatch,
   closedUp,
   displayName,
   familyOf,
@@ -87,6 +88,29 @@ const own: FoodHit = {
   kind: "custom", fdc_id: null, custom_food_id: "c1", description: "Roasted chana, salted", brand: "Haldiram's",
   data_type: "custom", note: null, matched_alias: false, name: null, forms: [],
 };
+
+const refList = (...descriptions: string[]) =>
+  descriptions.map((description, i) => ({ ...older, description, fdc_id: i + 1 }));
+const bananas = refList("Bananas, dehydrated, or banana powder", "Bananas, raw", "Banana split");
+is("plain bananas beat the repeated term in powder", bestReferenceMatch("  Banana ", bananas), bananas[1]);
+is("plural bananas also prefer plain", bestReferenceMatch("bananas", bananas), bananas[1]);
+is("a plain fruit beats juice", bestReferenceMatch("apple", refList("Apple juice", "Apple, raw"))?.fdc_id, 2);
+is("a plain grain beats rice milk and prepared dishes", bestReferenceMatch("rice",
+  refList("Rice milk", "Rice, fried, with pork", "Rice, cooked, with milk", "Rice, cooked, NFS"))?.fdc_id, 4);
+is("grain length and variety still describe the food itself", bestReferenceMatch("rice",
+  refList("Rice cake", "Rice, white, long-grain, regular, raw", "Rice, brown, long-grain, raw"))?.fdc_id, 2);
+is("plain tomatoes before juice", bestReferenceMatch("tomato", refList("Tomato juice", "Tomatoes, raw"))?.fdc_id, 2);
+is("a modifier changes the match", bestReferenceMatch("banana split", bananas), bananas[2]);
+is("no plain result promoted for a specific product", bestReferenceMatch("banana powder", bananas), undefined);
+is("a prefix alone does not earn a best match", bestReferenceMatch("bana", bananas), undefined);
+is("no result for empty input", bestReferenceMatch("", bananas), undefined);
+is("no result for an empty list", bestReferenceMatch("rice", []), undefined);
+is("ranking leaves the backend list untouched", bananas.map((h) => h.fdc_id), [1, 2, 3]);
+is("a named family keeps its previously selected form", bestReferenceMatch("mungo beans",
+  [{ ...family, fdc_id: boiled.fdc_id }])?.fdc_id, boiled.fdc_id);
+is("the Indian-name mapping and its note lead", bestReferenceMatch("ghee",
+  [{ ...older, description: "Ghee, clarified butter", matched_alias: true, note: "Ghee" },
+    ...refList("Ghee")])?.note, "Ghee");
 
 is("a family is called by its name", displayName(family), "Mungo beans");
 is("a hit with no name keeps its description", displayName(older), "Spinach, raw");

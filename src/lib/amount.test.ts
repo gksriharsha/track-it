@@ -9,7 +9,7 @@
  * never leaves less than nothing, and a portion's energy is its hundred grams
  * scaled with the coverage left where it was.
  */
-import { DOTS, KEYS, atGrams, digitsOf, netOf, pasted, press, readingOf, ticking, weighing } from "./amount.ts";
+import { DOTS, KEYS, addPortionLabel, atGrams, digitsOf, netOf, pasted, press, readingOf, ticking, weighing } from "./amount.ts";
 import { DAY_TABLE, dayBreakdowns } from "./mockDay.ts";
 import type { Key, Readout } from "./amount.ts";
 import type { DailyTotal, Per100g, Vessel } from "../types.ts";
@@ -31,6 +31,13 @@ const is = (claim: string, got: unknown, want: unknown) =>
 const typing = (r: Readout, keys: string) => [...keys].reduce((x, k) => press(x, (k === "<" ? "del" : k) as Key), r);
 const typed = (digits: string): Readout => ({ digits, from: "typed" });
 const guess: Readout = { digits: "270", from: "guess" };
+
+is("the suggested portion appears on Add", addPortionLabel("breakfast", 81, "g"), "Add 81 g to breakfast");
+is("Add shows the weight without the vessel", addPortionLabel("lunch", netOf(320, 115.5), "g"), "Add 204.5 g to lunch");
+is("no plausible amount before a valid net", addPortionLabel("dinner", netOf(20, 50), "g"), "Add to dinner");
+is("a measured volume", addPortionLabel("snack", 250, "ml"), "Add 250 ml to snack");
+is("a single piece", addPortionLabel("breakfast", 1, "g", "idli"), "Add 1 idli to breakfast");
+is("a fractional count", addPortionLabel("lunch", 1.5, "g", "peach"), "Add 1.5 peaches to lunch");
 
 is("keys add up to the reading", typing(typed(""), "474").digits, "474");
 is("a guess is typed over, not added to", typing(guess, "18").digits, "18");

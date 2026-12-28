@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import type { Dispatch, ReactNode, SetStateAction } from "react";
 import type { FoodForm, Meal, Origin, Per100g, ServingUnit, Vessel } from "../types";
 import { ORIGIN_LABEL } from "../types";
-import { DOTS, KEYS, atGrams, digitsOf, pasted, press, ticking, weighing } from "../lib/amount";
+import { DOTS, KEYS, addPortionLabel, atGrams, digitsOf, pasted, press, ticking, weighing } from "../lib/amount";
 import type { Key, Readout } from "../lib/amount";
+import { isAndroid } from "../lib/desktop";
 import { formLabel } from "../lib/foodForms";
 import { rowFigure } from "../lib/energy";
 import { stateOf } from "../lib/nutrient";
@@ -102,6 +103,7 @@ interface Props {
   onManageVessels: () => void;
   meal: Meal;
   saving: boolean;
+  error?: string | null;
   onCommit: () => void;
   origin: Origin | null;
   cuisine: string | null;
@@ -219,7 +221,10 @@ export default function Amount(p: Props) {
 
   const tared = sel.length > 0;
   const shown = tared ? (net === null ? "" : digitsOf(net)) : r.digits;
-  const faint = shown === "" || (!tared && r.from === "guess");
+  const android = isAndroid();
+  const suggested = !tared && r.from === "guess" && net !== null;
+  const faint = shown === "" || (!android && suggested);
+  const caption = tared ? "Net weight" : suggested ? "Suggested amount" : "Amount";
   const off = listed(sel.map((v) => v.name));
   const tareLine = !tared
     ? "Take off the bowl's weight"
@@ -241,6 +246,27 @@ export default function Amount(p: Props) {
   const said = p.implied ?? p.origin;
   const origin = said ? ORIGIN_LABEL[said] : null;
   const tagLine = [origin, p.cuisine].filter(Boolean).join(", ");
+  const foot = p.foot && <div className="amount__foot">{p.foot}</div>;
+  const remember = !!p.measureNouns?.length && p.onRemember && !measured && !counting && net !== null && r.from !== "guess" && (
+    <div className="chips amount__measure">
+      <button type="button" className="link" aria-expanded={naming} onClick={() => setNaming((n) => !n)}>
+        Remember {g(net)} g as one…
+      </button>
+      {naming && p.measureNouns.map((n) => (
+        <button type="button" key={n} className="chip" onClick={() => { setNaming(false); p.onRemember?.(n, net); }}>
+          {n}
+        </button>
+      ))}
+    </div>
+  );
+  const add = (
+    <button type="button" className="btn amount__log" onClick={p.onCommit}
+      disabled={p.saving || net === null}>
+      {p.saving ? "Adding…" : android
+        ? addPortionLabel(p.meal, net, unit, counting ? p.piece?.noun : undefined)
+        : `Add to ${p.meal}`}
+    </button>
+  );
 
   return (
     <div className="amount">
@@ -268,6 +294,7 @@ export default function Amount(p: Props) {
 
       <div className={`readout${focused ? " is-focused" : ""}`}>
         <div className="readout__win">
+          {android && <span className="readout__caption" aria-hidden>{caption}</span>}
           <Dots text={shown === "" ? "0" : shown} faint={faint} />
           {focused && <span className="readout__caret" aria-hidden />}
           <span className="readout__u" aria-hidden>
@@ -288,6 +315,7 @@ export default function Amount(p: Props) {
             inputMode={p.keypad ? "none" : "decimal"}
             enterKeyHint="done"
             autoComplete="off"
+            aria-description={android && suggested ? "Suggested amount. Type to replace it." : undefined}
             aria-label={tared ? "What the scale reads, bowl and all, in grams"
               : counting && p.piece ? `How many ${pluralNoun(p.piece.noun)}`
               : measured ? "Millilitres" : "Grams of food"}
@@ -360,21 +388,9 @@ export default function Amount(p: Props) {
         )}
       </p>
 
-      {/* A weight the person put there, not the one the panel opened on: it
-          can be remembered as one bowl, or one of their rotis, and counted
-          from then on. */}
-      {!!p.measureNouns?.length && p.onRemember && !measured && !counting && net !== null && r.from !== "guess" && (
-        <div className="chips amount__measure">
-          <button type="button" className="link" aria-expanded={naming} onClick={() => setNaming((n) => !n)}>
-            Remember {g(net)} g as one…
-          </button>
-          {naming && p.measureNouns.map((n) => (
-            <button type="button" key={n} className="chip" onClick={() => { setNaming(false); p.onRemember?.(n, net); }}>
-              {n}
-            </button>
-          ))}
-        </div>
-      )}
+      {/* On Android the first digit reveals Remember below the keypad so
+          the second digit lands on the same key. */}
+      {!android && remember}
       {about && p.piece && (
         <div className="amount__note amount__typical amount__about">
           <span>One {p.piece.noun} taken as about {g(p.piece.each)} g</span>
@@ -442,6 +458,7 @@ export default function Amount(p: Props) {
           ))}
         </div>
       )}
+      {android && remember}
 
       {/* Where it came from and its cuisine: usually recalled from the last
           time, so one line saying so, opened only to change it. Not asked of
@@ -462,12 +479,15 @@ export default function Amount(p: Props) {
         )}
       </div>}
 
-      <button type="button" className="btn amount__log" onClick={p.onCommit}
-        disabled={p.saving || net === null}>
-        {p.saving ? "Adding…" : `Add to ${p.meal}`}
-      </button>
-
-      {p.foot && <div className="amount__foot">{p.foot}</div>}
+      {android ? (
+        <>
+          {foot}
+          <div className="amount__action">
+            {p.error && <p className="alert" role="alert">{p.error}</p>}
+            {add}
+          </div>
+        </>
+      ) : <>{add}{foot}</>}
     </div>
   );
 }
@@ -498,6 +518,7 @@ export function Dose(p: {
   perUnits: number;
   meal: Meal;
   saving: boolean;
+  error?: string | null;
   onCommit: () => void;
   head?: ReactNode;
 }) {
@@ -520,8 +541,9 @@ export function Dose(p: {
       {p.perUnits !== 1 && (
         <p className="amount__note amount__note--c">Its panel is written per {p.perUnits} {p.noun}s.</p>
       )}
+      {p.error && <p className="alert" role="alert">{p.error}</p>}
       <button type="button" className="btn amount__log" onClick={p.onCommit} disabled={p.saving}>
-        {p.saving ? "Adding…" : `Add to ${p.meal}`}
+        {p.saving ? "Adding…" : isAndroid() ? `Add ${count} ${unit} to ${p.meal}` : `Add to ${p.meal}`}
       </button>
     </div>
   );

@@ -13,10 +13,13 @@ import { ORIGIN_LABEL } from "../types";
 import { perDay, read } from "../lib/nutrient";
 import { BoardRow } from "../components/Board";
 import ScreenHead from "../components/ScreenHead";
+import DaysHeader from "../components/DaysHeader";
+import { isAndroid } from "../lib/desktop";
 
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 type Preset = "7" | "30" | "month" | "custom";
+type CalendarMetric = "energy" | "origin";
 
 interface Props {
   onPickDate: (iso: string) => void;
@@ -28,6 +31,7 @@ interface Props {
 }
 
 export default function History({ onPickDate, onImport, onOpenTrends }: Props) {
+  const [metric, setMetric] = useState<CalendarMetric | null>(() => isAndroid() ? "energy" : null);
   const today = todayIso();
   const [month, setMonth] = useState(() => today.slice(0, 7)); // YYYY-MM
   const [preset, setPreset] = useState<Preset>("30");
@@ -121,21 +125,18 @@ export default function History({ onPickDate, onImport, onOpenTrends }: Props) {
 
   return (
     <div className="screen">
-      <ScreenHead
-        /* The name the bottom bar uses. A screen whose heading disagrees with
-           the button that reached it makes a person doubt they arrived. */
-        title="Days"
-        action={<button className="btn btn--quiet" onClick={onImport}>Import data</button>}
-      />
+      {metric !== null
+        ? <DaysHeader view="calendar" onSwitch={onOpenTrends} onImport={onImport} />
+        : <ScreenHead title="Days" action={<button className="btn btn--quiet" onClick={onImport}>Import data</button>} />}
 
       {error && <p className="alert" role="alert">{error}</p>}
 
-      <div className="tiles">
+      {metric === null && <div className="tiles">
         <BoardRow glyph="repeat" tone="ref" title="Trends" sub="How the last few weeks have gone" onClick={onOpenTrends} />
-      </div>
+      </div>}
 
       {/* ── Calendar ─────────────────────────────────────────── */}
-      <section className="card">
+      <section className="card calendar">
         {/* Drawn arrows in bounded buttons, not bare “‹” and “›” glyphs.
 
             A lone chevron reads as Back — that is what it means everywhere
@@ -184,6 +185,13 @@ export default function History({ onPickDate, onImport, onOpenTrends }: Props) {
           </p>
         )}
 
+        {metric !== null && (
+          <div className="calendar-metric" role="group" aria-label="Show on calendar">
+            <button aria-pressed={metric === "energy"} onClick={() => setMetric("energy")}>Energy (kcal)</button>
+            <button aria-pressed={metric === "origin"} onClick={() => setMetric("origin")}>Food source</button>
+          </div>
+        )}
+
         <div className={activeDays.size ? "cal cal--active" : "cal"}>
           {WEEKDAYS.map((w) => (
             <div className="cal__wd" key={w}>{w}</div>
@@ -197,6 +205,7 @@ export default function History({ onPickDate, onImport, onOpenTrends }: Props) {
                 iso={iso}
                 today={today}
                 day={byDate.get(iso) ?? null}
+                metric={metric}
                 active={activeDays.has(iso)}
                 fasts={fastsOn(iso, fasts)}
                 maxKcal={maxKcal}
@@ -207,16 +216,16 @@ export default function History({ onPickDate, onImport, onOpenTrends }: Props) {
         </div>
 
         <div className="callegend">
-          {ORIGIN_KEYS.map((o) => (
+          {metric !== "energy" && ORIGIN_KEYS.map((o) => (
             <span className="callegend__item" key={o}>
               <span className={`callegend__sw is-${o}`} aria-hidden />
               {ORIGIN_LABEL[o]}
             </span>
           ))}
-          <span className="callegend__item">
+          {metric !== "energy" && <span className="callegend__item">
             <span className="callegend__sw is-untagged" aria-hidden />
             not recorded
-          </span>
+          </span>}
           <span className="callegend__item">
             <span className="callegend__sw is-supplement" aria-hidden />
             water or supplements without food
@@ -395,6 +404,7 @@ function CalendarCell({
   iso,
   today,
   day,
+  metric,
   active,
   fasts,
   maxKcal,
@@ -403,6 +413,8 @@ function CalendarCell({
   iso: string;
   today: string;
   day: DaySummary | null;
+  /** A single, explicitly selected metric on Android. */
+  metric: CalendarMetric | null;
   active: boolean;
   /** The fasts the user keeps that fall on this day, by name. */
   fasts: string[];
@@ -416,6 +428,9 @@ function CalendarCell({
   const details: string[] = [];
   if (day) {
     details.push(noFoodOnly ? describeNoFood(day) : `${day.items} ${day.items === 1 ? "item" : "items"}${describeMix(day)}`);
+    if (metric === "energy" && hasFood) {
+      details.push(day.kcal === null ? "energy unmeasured" : `${Math.round(day.kcal)} kcal`);
+    }
   }
   if (active) details.push("activity logged");
   const label = `${humanDate(iso)}, ${details.join(", ") || "nothing logged"}`;
@@ -432,17 +447,18 @@ function CalendarCell({
       {active && <span className="cal__activity"><Glyph name="walk" size={16} /></span>}
       {day && (
         <>
-          <span className="cal__k tnum">
-            {day.kcal !== null ? Math.round(day.kcal) : noFoodOnly ? "+" : "·"}
-          </span>
+          {(metric === null || (metric === "energy" && hasFood)) && (
+            <span className="cal__k tnum">
+              {day.kcal !== null ? Math.round(day.kcal) : noFoodOnly ? "+" : "—"}
+            </span>
+          )}
           {hasFood ? (
             <>
-              {/* Intensity encodes energy, so a month reads at a glance. */}
-              <span
+              {metric === null && <span
                 className="cal__bar"
                 style={{ opacity: 0.25 + 0.75 * ((day.kcal ?? 0) / maxKcal) }}
-              />
-              <span className="cal__mix" aria-hidden>
+              />}
+              {metric !== "energy" && <span className="cal__mix" aria-hidden>
                 {ORIGIN_KEYS.filter((k) => day.origins.some((o) => o.key === k)).map((k) => (
                   <span
                     key={k}
@@ -453,7 +469,7 @@ function CalendarCell({
                 {day.untagged_origin > 0 && (
                   <span className="cal__seg is-untagged" style={{ flexGrow: day.untagged_origin }} />
                 )}
-              </span>
+              </span>}
             </>
           ) : (
             /* No food, so no energy bar and no origin strip — there is nothing

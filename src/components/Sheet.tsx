@@ -1,6 +1,8 @@
 import { useEffect, useId, useRef } from "react";
-import type { ReactNode } from "react";
+import type { PointerEvent, ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { isAndroid } from "../lib/desktop";
+import { dismissSheet } from "../lib/sheetDrag";
 
 /**
  * A sheet: what opens when something on the page is asked about.
@@ -55,6 +57,34 @@ export default function Sheet(p: {
   onCloseRef.current = p.onClose;
   const focusRef = useRef(p.initialFocus);
   focusRef.current = p.initialFocus;
+  const drag = useRef<{ id: number; x: number; y: number; start: number } | null>(null);
+
+  function startDrag(e: PointerEvent<HTMLDivElement>) {
+    if (!e.isPrimary || e.button !== 0 || (e.target as Element).closest("button, input, select, textarea, a, [role=button]")) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    drag.current = { id: e.pointerId, x: e.clientX, y: e.clientY, start: e.timeStamp };
+  }
+
+  function moveDrag(e: PointerEvent<HTMLDivElement>) {
+    const start = drag.current;
+    const box = boxRef.current;
+    if (!start || start.id !== e.pointerId || !box) return;
+    const dy = Math.max(0, e.clientY - start.y);
+    box.dataset.dragging = "true";
+    box.style.transform = `translateY(${dy}px)`;
+  }
+
+  function endDrag(e: PointerEvent<HTMLDivElement>) {
+    const start = drag.current;
+    const box = boxRef.current;
+    if (!start || start.id !== e.pointerId || !box) return;
+    drag.current = null;
+    delete box.dataset.dragging;
+    box.style.removeProperty("transform");
+    if (e.type === "pointerup" && dismissSheet(
+      e.clientY - start.y, e.clientX - start.x, e.timeStamp - start.start, box.offsetHeight,
+    )) onCloseRef.current();
+  }
 
   // In, and back out to where it came from. Focus returns without a scroll:
   // closing is a step back in history, and the browser is already putting the
@@ -65,6 +95,7 @@ export default function Sheet(p: {
     const target = focusRef.current?.() ?? boxRef.current;
     target?.focus({ preventScroll: true });
     return () => {
+      drag.current = null;
       if (before && before.isConnected && before !== document.body) before.focus({ preventScroll: true });
     };
   }, [p.open]);
@@ -139,15 +170,20 @@ export default function Sheet(p: {
       }}
     >
       <div ref={boxRef} className="sheet__box" role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}>
-        <div className={p.head ? "sheet__head sheet__head--ruled" : "sheet__head"}>
+        <div className={p.head ? "sheet__head sheet__head--ruled" : "sheet__head"}
+          {...(isAndroid() && size === "auto" ? {
+            onPointerDown: startDrag, onPointerMove: moveDrag, onPointerUp: endDrag,
+            onPointerCancel: endDrag, onLostPointerCapture: endDrag,
+          } : {})}>
           {/* The one affordance that says "this came up and can go back down",
               the drawer's own. Not on a sheet that covers the screen. */}
           {size === "auto" && <span className="sheet__grip" aria-hidden />}
           <div className="sheet__bar">
             <h2 id={titleId} className="sheet__title">{p.title}</h2>
-            {/* Wherever there is a pointer — a Mac window of any width — since
-                a pointer has no back gesture. Phones have one. */}
-            <button type="button" className="sheet__close" aria-label="Close" onClick={p.onClose}>×</button>
+            <button type="button" className="sheet__close" aria-label="Close" onClick={p.onClose}>
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                strokeWidth="2" strokeLinecap="round" aria-hidden><path d="M6 6l12 12M18 6 6 18" /></svg>
+            </button>
           </div>
           {p.head}
         </div>

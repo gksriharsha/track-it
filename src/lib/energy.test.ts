@@ -12,7 +12,7 @@
  * reads a day with no food on it as "—", not as the pills' few calories, and
  * a sitting's subtotal follows the day's rule rather than a row's.
  */
-import { dayFigure, energyShares, mealFigure, rowFigure } from "./energy.ts";
+import { dayFigure, energyShares, mealFigure, plateProgress, rowFigure } from "./energy.ts";
 import { read } from "./nutrient.ts";
 import type { DailyTotal, NutrientTotal } from "../types.ts";
 
@@ -94,6 +94,18 @@ is("a day with no figure at all is a dash", dayFigure(undefined), "—");
 is("a day of nothing but water is a dash, not 0", dayFigure(total({
   lower: 0, upper: 0, coverage: null, items_total: 0, items_covered: 0,
 })), "—");
+
+console.log("the plate's target rings");
+const banana = total({ lower: 72, upper: 72 });
+check("one banana without a target leaves a neutral track", plateProgress(banana, null) === null);
+check("a zero target has no percentage", plateProgress(banana, 0) === null);
+check("a set target is the denominator", plateProgress(banana, 1800) === 4);
+check("a partial reading fills only the known amount", plateProgress(partial, 2000) === 10.4);
+check("the ring stops at the target while the label keeps the full value",
+  plateProgress(measured, 200) === 100 && dayFigure(measured) === "228");
+check("unmeasured and tablet-only days have no progress",
+  [unknown, softgel, undefined].every((t) => plateProgress(t, 100) === null));
+check("measured zero remains distinct from unmeasured", plateProgress(total({ lower: 0 }), 100) === 0);
 
 console.log("a sitting's subtotal, by the day's rule");
 is("a meal of food reads like the day", String(mealFigure(measured)), "228");

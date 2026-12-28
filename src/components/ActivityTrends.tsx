@@ -5,6 +5,7 @@ import { KIND_LABEL, getActivityRange, minutesText, setText } from "../lib/activ
 import type { ActivityRange } from "../lib/activity";
 import { plural } from "../lib/nutrient";
 import Spread from "./Spread";
+import { isAndroid } from "../lib/desktop";
 
 /** Below this many whole weeks, the profile's level and the log are not compared. */
 const ENOUGH_TO_COMPARE = 4;
@@ -47,8 +48,9 @@ export default function ActivityTrends(p: {
       <section className="stats__block stats__block--act">
         <h2 className="stats__h">Activity</h2>
         <p className="stats__note">
-          Nothing logged yet. A walk, a class or a gym session is added from the Add screen,
-          one tab along from Water, and is counted here by the week.
+          {isAndroid()
+            ? "Tap + and choose Activity to log a walk or workout. Your weekly totals will appear here."
+            : "Nothing logged yet. A walk, a class or a gym session is added from the Add screen, one tab along from Water, and is counted here by the week."}
         </p>
       </section>
     );

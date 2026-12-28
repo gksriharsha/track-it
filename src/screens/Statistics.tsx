@@ -6,8 +6,13 @@ import { fmtAmount, perDay, plural, read } from "../lib/nutrient";
 import ScreenHead from "../components/ScreenHead";
 import Spread from "../components/Spread";
 import ActivityTrends from "../components/ActivityTrends";
+import DaysHeader from "../components/DaysHeader";
+import Glyph from "../components/Glyph";
+import { isAndroid } from "../lib/desktop";
 
 interface Props {
+  onOpenCalendar: () => void;
+  onImport: () => void;
   onBack?: () => void;
   /** About you, from the activity section's comparison with its level. */
   onOpenProfile?: () => void;
@@ -90,14 +95,9 @@ export default function Statistics(p: Props) {
 
   return (
     <div className="screen">
-      <ScreenHead
-        /* "Statistics" named the method; this names the question. Beside a
-           row called "Days" in the same bar, a person could not tell which of
-           the two held the last month — one sounded like a spreadsheet and the
-           other like a list. */
-        title="Trends"
-        onBack={p.onBack}
-      />
+      {isAndroid()
+        ? <DaysHeader view="trends" onSwitch={p.onOpenCalendar} onImport={p.onImport} />
+        : <ScreenHead title="Trends" onBack={p.onBack} />}
 
       {error && <p className="alert" role="alert">{error}</p>}
 
@@ -123,14 +123,16 @@ export default function Statistics(p: Props) {
       {loading ? (
         <p className="stats__basis">Reading the period…</p>
       ) : logged === 0 ? (
-        <div className="empty">
+        <div className="empty trends-empty">
+          {isAndroid() && <span className="trends-empty__icon"><Glyph name="pot" size={32} /></span>}
           <h3>No food logged in this period</h3>
           <p>
-            Log a few days and this fills in: how much you usually eat, how much that varies
-            from day to day, and where your food has been coming from.
+            {isAndroid()
+              ? "Log a few meals to see how your daily intake varies and where your food comes from."
+              : "Log a few days and this fills in: how much you usually eat, how much that varies from day to day, and where your food has been coming from."}
           </p>
           <button className="btn" onClick={p.onAddFood}>
-            Add your first food
+            {isAndroid() ? "Add food" : "Add your first food"}
           </button>
         </div>
       ) : (
@@ -165,7 +167,7 @@ export default function Statistics(p: Props) {
 
       {/* Water is recorded independently of meals, including on days with no food. */}
       {!loading && (logged > 0 || waterDays.length > 0) && (
-        <Spread label="Water drunk" values={waterDays} unit="ml" reference={null} format={describeVolume} />
+        <Spread label="Water drunk" tone="water" values={waterDays} unit="ml" reference={null} format={describeVolume} />
       )}
 
       {logged > 0 && (

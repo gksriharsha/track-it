@@ -27,6 +27,7 @@ import { inTauri } from "./bridge";
  */
 export function markPlatform(): void {
   const root = document.documentElement;
+  if (isAndroid()) root.dataset.platform = "android";
   const mac = /Mac|iPhone|iPad/.test(navigator.userAgent);
   // Only the Tauri macOS build has the overlaid titlebar. Safari on a Mac is
   // still a browser tab with its own chrome above the page, and reserving

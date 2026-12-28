@@ -5,6 +5,7 @@ import { describeVolume } from "../types";
 import { dayLitres, glassMl, shareMl, shareOf } from "../lib/bottleShare";
 import { quantityText, waterNote } from "../lib/entryText";
 import { useHashSheet } from "../lib/hashSheet";
+import { isAndroid } from "../lib/desktop";
 import BottleShare from "./BottleShare";
 import Sheet from "./Sheet";
 import { useAnnounce } from "./UndoBar";
@@ -71,7 +72,9 @@ export default function DayWater(p: {
     return ok;
   }
 
-  return (
+  const failed = error && !sheet.open && <p className="alert water__error" role="alert">{error}</p>;
+  const android = isAndroid();
+  return (<>
     <section className="water btile btile--water" aria-label="Water">
       <div className="water__row">
         <button className="btile__open" onClick={sheet.show} aria-haspopup="dialog"
@@ -98,7 +101,7 @@ export default function DayWater(p: {
           {whole !== null && describeVolume(whole)}
         </button>
       </div>
-      {error && !sheet.open && <p className="alert" role="alert">{error}</p>}
+      {!android && failed}
 
       <Sheet open={sheet.open} onClose={sheet.hide} title={title}
         className="water-area">
@@ -131,19 +134,22 @@ export default function DayWater(p: {
         </div>
       </Sheet>
     </section>
-  );
+    {/* The phone's tile has no space beside the quantity and bottle shortcut. */}
+    {android && failed}
+  </>);
 }
 
 /** A glass always starts at 250 ml and saves only when explicitly submitted. */
 function Glass({ busy, onLog }: { busy: boolean; onLog: (ml: number) => Promise<boolean> }) {
   const [text, setText] = useState("250");
+  const [failed, setFailed] = useState<number | null>(null);
   const ml = glassMl(text);
   const hint = useId();
   const invalid = ml === null && text !== "";
   return (
-    <form className="water-glass" aria-label="Add a glass" onSubmit={(e) => {
+    <form className="water-glass" aria-label="Add a glass" onSubmit={async (e) => {
       e.preventDefault();
-      if (ml !== null && !busy) void onLog(ml);
+      if (ml !== null && !busy && !(await onLog(ml))) setFailed(ml);
     }}>
       <label>
         Glass
@@ -154,7 +160,7 @@ function Glass({ busy, onLog }: { busy: boolean; onLog: (ml: number) => Promise<
         ml
       </label>
       <button className="btn" type="submit" disabled={ml === null || busy}>
-        {ml === null ? "Log water" : `Log ${ml} ml`}
+        {ml === null ? "Log water" : `${failed === ml ? "Retry" : "Log"} ${ml} ml`}
       </button>
       {invalid && <p className="alert" id={hint} role="alert">Enter a whole number of ml above zero.</p>}
     </form>

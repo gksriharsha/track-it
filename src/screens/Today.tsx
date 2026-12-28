@@ -6,6 +6,7 @@ import {
 import type { Cook, DayView, EntryBreakdown, FrequentFood, LogEntry, Meal, Measure } from "../types";
 import { MEALS } from "../types";
 import { mealFigure, rowFigure } from "../lib/energy";
+import { isAndroid } from "../lib/desktop";
 import { foodColour } from "../lib/foodColour";
 import { leadOf, rowSub } from "../lib/entryText";
 import { chosenFasts, fastsOn } from "../lib/fasts";
@@ -26,6 +27,7 @@ import Plate from "../components/Plate";
 import { useQuickLog } from "../components/QuickLog";
 import { useAnnounce } from "../components/UndoBar";
 import WeekStrip, { stripDays } from "../components/WeekStrip";
+import "./Today.android.css";
 
 interface Props {
   day: DayView | null;
@@ -87,6 +89,7 @@ type Drag = { id: string; meal: Meal; before: string | null };
 
 export default function Today(p: Props) {
   const day = p.day;
+  const android = isAndroid();
   const entries = day?.entries ?? [];
 
   // After the day is drawn, so an entry not in it last time is drawn fresh once.
@@ -361,31 +364,53 @@ export default function Today(p: Props) {
         ) : (
           /* The plate, and beside it the two things a day holds that are not
              food. Drawn on an empty day too: water and a walk can be on it. */
-          <div className="bento">
+          <div className={android && day ? "bento bento--metrics" : "bento"}>
             <div className="bento__plate">
               {day && (
                 <Plate day={day} entries={entries.filter((e) => e.meal !== null)} breakdown={breakdown}
-                  empty={entries.length === 0 || onlyWater ? (isToday ? "No food logged yet today" : "No food logged") : null}
+                  empty={entries.length === 0 || onlyWater ? (isToday && !android ? "No food logged yet today" : "No food logged") : null}
                   onOpen={daySheet.show} />
               )}
               <Info title="Reading the plate">
-                <p>
-                  The outer ring is the day's energy, a segment for each food in that food's own
-                  colour. The inner ring is protein. Press a ring to put its figure in the middle;
-                  press the middle for every nutrient.
-                </p>
-                <p>
-                  Each ring fills toward what your day is read against in About you, and is not a
-                  score. Where a day is only partly measured the figure reads “≥”, at least this
-                  much, and where nothing could be measured, “—”. Neither is counted as zero.
-                  Water is not in it, and activity is not taken off it.
-                </p>
+                {android ? (
+                  <>
+                    <p>
+                      Choose Energy for the outer ring or Protein for the inner ring. Each fills
+                      toward its own reference amount. A dashed ring means there’s no target or
+                      no measurement yet. Tap Nutrients for the full breakdown.
+                    </p>
+                    <p>
+                      Each color in the energy ring matches a food in the log. “≥” means the
+                      amount shown is a minimum. A dash means there’s no figure. Water and
+                      activity are counted separately.
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <p>
+                      The outer ring is the day's energy, a segment for each food in that food's own
+                      colour. The inner ring is protein. Press a ring to put its figure in the middle;
+                      press the middle for every nutrient.
+                    </p>
+                    <p>
+                      Each ring fills toward what your day is read against in About you, and is not a
+                      score. Where a day is only partly measured the figure reads “≥”, at least this
+                      much, and where nothing could be measured, “—”. Neither is counted as zero.
+                      Water is not in it, and activity is not taken off it.
+                    </p>
+                  </>
+                )}
               </Info>
             </div>
             <DayWater date={p.date} entries={water} onOpen={entrySheet.show}
               onAdd={p.onAddWater} onChanged={onChanged} />
             {/* On an empty day too: a day with nothing eaten on it can still have had a walk in it. */}
             <ActivityCard date={p.date} canAdd onAdd={p.onAddActivity} onOpen={p.onOpenActivity} />
+            {android && day && (
+              <button className="plate__all" aria-haspopup="dialog" onClick={daySheet.show}>
+                Nutrients <Glyph name="move" size={18} />
+              </button>
+            )}
           </div>
         )}
 
@@ -498,6 +523,7 @@ function MealGroup(p: {
   onChanged: () => void;
 }) {
   const q = useQuickLog(p.date, p.meal, p.onChanged);
+  const android = isAndroid();
   const announce = useAnnounce();
   const [error, setError] = useState<string | null>(null);
   const ids = p.entries.map((e) => e.id);
@@ -531,8 +557,7 @@ function MealGroup(p: {
       setRepeating(false);
     }
   }
-  /* What an empty sitting is drawn with, faintly: the day before's, or failing
-     that what is usually had together. Chosen by the user from rendered options. */
+  /* An empty meal offers the previous day's food first, then the usual group. */
   const priorFood = repeatable(p.before);
   const together = repeatable(p.together);
   const ghost = p.picked !== null || p.entries.length > 0 ? null
@@ -597,24 +622,30 @@ function MealGroup(p: {
         </div>
       ) : ghost === "before" ? (
         <div className="tiles tiles--ghost">
-          {priorFood.map((e) => (
-            <button key={e.id} className="tile entry" disabled={repeating} onClick={() => again([e])}
-              aria-label={`Log ${displayName(e)} to ${p.meal}, as ${p.beforeLabel}`}>
-              <Lead e={e} />
-              <span className="row__main">
-                <span className="row__title">{displayName(e)}</span>
-                <span className="row__sub entry__sub">{rowSub(e, p.beforeBreakdown(e))}</span>
-              </span>
-              <span className="entry__fig tnum">{rowFigure(p.beforeBreakdown(e)?.energy ?? null)}</span>
-            </button>
-          ))}
+          {priorFood.map((e) => {
+            const b = p.beforeBreakdown(e);
+            const amount = rowSub(e, b);
+            const food = displayName(e);
+            const source = p.beforeLabel === "yesterday" ? "Yesterday" : "Previous day";
+            return (
+              <button key={e.id} className="tile entry" disabled={repeating} onClick={() => again([e])}
+                aria-label={`Log ${food}${android ? `, ${amount},` : ""} to ${p.meal}, as ${p.beforeLabel}`}>
+                {android ? <span className="meal__log"><PlusGlyph /></span> : <Lead e={e} />}
+                <span className="row__main">
+                  <span className="row__title">{food}</span>
+                  <span className="row__sub entry__sub">{amount}{android && ` · ${source}`}</span>
+                </span>
+                <span className="entry__fig tnum">{rowFigure(b?.energy ?? null)}</span>
+              </button>
+            );
+          })}
         </div>
       ) : ghost === "usual" ? (
         <div className="tiles tiles--ghost">
           {together.map((f) => (
             <button key={f.key} className="tile entry" onClick={() => q.log(f)} disabled={q.pending !== null}
               aria-label={`Log ${oneTapName(f)}, ${f.last_amount_label}, to ${p.meal}`}>
-              <span className="lead lead--bought" aria-hidden><PlusGlyph /></span>
+              <span className={android ? "meal__log" : "lead lead--bought"} aria-hidden><PlusGlyph /></span>
               <span className="row__main">
                 <span className="row__title">{oneTapName(f)}</span>
                 <span className="row__sub entry__sub">{f.last_amount_label}</span>
