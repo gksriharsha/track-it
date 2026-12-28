@@ -16,6 +16,7 @@
 import type { FoodFamily, FoodForm, FoodHit } from "../types.ts";
 import { digitsOf, readingOf } from "./amount.ts";
 import type { Readout } from "./amount.ts";
+import { pluralNoun } from "./pieces.ts";
 
 /** The two fields that name a hit. `name` is missing on older shapes and the fixture. */
 type Named = Pick<FoodHit, "name" | "description">;
@@ -250,6 +251,39 @@ function salted(label: string): boolean {
 
 /** A name's words, in lower case and without their punctuation; "Haldiram's" is the one word "haldirams". */
 const wordsOf = (s: string) => s.toLowerCase().replace(/['’]/g, "").match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
+
+/**
+ * Resolve a plain-food query within the reference shelf. A repeated query
+ * word can give a derived product a higher full-text score than the food,
+ * e.g. "Bananas, dehydrated, or banana powder" ahead of "Bananas, raw".
+ * Select the original hit so its remembered form and log key travel with it.
+ */
+export function bestReferenceMatch(query: string, hits: readonly FoodHit[]): FoodHit | undefined {
+  const q = wordsOf(query).join(" ");
+  if (!q || !hits.length) return;
+  // The bundled aliases intentionally lead a search and may carry a note.
+  if (hits[0].matched_alias) return hits[0];
+  const plural = pluralNoun(q);
+  const matches = (name: string) => {
+    const n = wordsOf(name).join(" ");
+    return n === q || n === plural || pluralNoun(n) === q || (q.endsWith("o") && n === q + "es");
+  };
+  const exact = hits.find((h) => matches(displayName(h)) || matches(h.description));
+  if (exact) return exact;
+
+  // Only generic forms qualify. Preserve modifiers such as "powder",
+  // "candied" or "with milk" in explicit searches and in the other results.
+  return hits.find((hit) => {
+    const [food, ...forms] = hit.description.toLowerCase().split(",").map((s) => s.trim());
+    return matches(food) && forms.every((form) => PLAIN_FORMS.has(form));
+  });
+}
+
+const PLAIN_FORMS = new Set([
+  "raw", "fresh", "whole", "plain", "cooked", "boiled", "steamed", "without salt",
+  "no added fat", "nfs", "mature seeds", "white", "brown", "regular", "short-grain",
+  "medium-grain", "long-grain",
+]);
 
 /**
  * A name closed up, for the short lists where one word is often typed as two:

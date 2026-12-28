@@ -25,8 +25,8 @@ export default function Spread(props: {
    * happens on some days and not others, and the honest unit is the week (D26).
    */
   per?: "day" | "week";
-  /** Draws the band and the middle mark in the activity colour. */
-  tone?: "act";
+  /** Keep category colors consistent with Today and logging. */
+  tone?: "act" | "water";
   unit: string;
   reference: { value: number; label: string } | null;
   /**
@@ -38,7 +38,7 @@ export default function Spread(props: {
 }) {
   const { label, values, unit, reference } = props;
   const per = props.per ?? "day";
-  const block = props.tone === "act" ? "stats__block stats__block--act" : "stats__block";
+  const block = props.tone ? `stats__block stats__block--${props.tone}` : "stats__block";
   const write = props.format ?? ((v: number) => fmtAmount(v, unit));
   const s = useMemo(() => summarise(values), [values]);
 

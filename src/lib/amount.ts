@@ -11,7 +11,8 @@
  * Bare Node runs this file's test (`amount.test.ts`), so its imports carry
  * their `.ts`.
  */
-import type { DailyTotal, Vessel } from "../types.ts";
+import type { DailyTotal, Meal, ServingUnit, Vessel } from "../types.ts";
+import { nounFor } from "./pieces.ts";
 
 /**
  * The digits in the window, and where they came from.
@@ -21,7 +22,7 @@ import type { DailyTotal, Vessel } from "../types.ts";
  *            and the bowl comes off it, but the next key starts a new one
  *   serving  a serving the person picked, the food on its own
  *   guess    the app's own starting figure — half of what is left in a pot,
- *            a recipe's smallest helping — drawn faint, as one to correct
+ *            a recipe's smallest helping — ready to be corrected
  *
  * Every one but `typed` is replaced by the next key rather than added to, the
  * way a calculator starts a new number after a result.
@@ -93,6 +94,12 @@ export function pasted(text: string): string | null {
 export function digitsOf(grams: number): string {
   const r = Math.round(grams * 10) / 10;
   return Number.isInteger(r) ? String(r) : r.toFixed(1);
+}
+
+/** Confirm exactly what the scale shows, after any bowl has come off. */
+export function addPortionLabel(meal: Meal, net: number | null, unit: ServingUnit, piece?: string): string {
+  if (net === null || net <= 0) return `Add to ${meal}`;
+  return `Add ${digitsOf(net)} ${piece ? nounFor(net, piece) : unit} to ${meal}`;
 }
 
 /** What the digits read, or null when they read nothing a portion could be. */

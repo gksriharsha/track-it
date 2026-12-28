@@ -43,18 +43,7 @@ import type { DayView, Meal } from "./types";
 import { parsePick } from "./types";
 import "./styles.css";
 
-/**
- * Adding is not here: it is an action wanted from every one of these places,
- * not a place of its own, so it is drawn as the bottom bar's raised centre
- * button on mobile (see `.bar__add`) and the sidebar's own primary button on
- * desktop — never a tab that would sit at equal weight beside things you
- * actually navigate *to*. Both open the same sheet, which asks food or
- * activity (LogSheet).
- *
- * Desktop's list. The phone's is `BAR_LEFT`/`BAR_RIGHT` below, and it is
- * deliberately shorter: five equal slots on a 390pt screen leaves no room for
- * the one control that matters most.
- */
+/** Full sidebar destinations. The phone groups Nutrients under Today. */
 const TABS = [
   { id: "today", label: "Today" },
   { id: "nutrients", label: "Nutrients" },
@@ -63,26 +52,10 @@ const TABS = [
   { id: "you", label: "You" },
 ] as const;
 
-/**
- * The phone's bottom bar: three places, one action, and the way to everything
- * else — in the row a thumb already rests in.
- *
- * This replaced a hamburger drawer that WAS the whole of the mobile
- * navigation. Eleven destinations behind one button cost three interactions to
- * reach any of them, gave no standing sense of where you were, and — because
- * the app opens on Trends, which is an aside rather than a tab — left the
- * screen every cold start lands on with no way to log food at all.
- *
- * Split around the add button rather than listed beside it, because the action
- * belongs in the middle: it is the thing the thumb finds without looking, and
- * putting it at one end would make it the fourth or the fifth item in a row
- * the eye reads left to right.
- */
-const BAR_LEFT = [
+/** Match visual and TalkBack traversal order, with the Add action last. */
+const BAR_TABS = [
   { id: "today", label: "Today" },
   { id: "library", label: "Kitchen" },
-] as const;
-const BAR_RIGHT = [
   { id: "history", label: "Days" },
   { id: "you", label: "You" },
 ] as const;
@@ -1444,6 +1417,8 @@ function Shell() {
         {/* No way back: this is where the app opens. */}
         {tab === "statistics" && (
           <Statistics
+            onOpenCalendar={() => toTab("history")}
+            onImport={() => go("import", { from: "statistics" })}
             onOpenProfile={() => go("profile", { from: "statistics" })}
             onAddFood={() => go("foods", { from: "statistics" })}
           />
@@ -1537,7 +1512,7 @@ function Shell() {
             key={route.id ?? "new"}
             id={route.id}
             onDone={() => back(1, route.from ?? "supplements")}
-            onCancel={() => back(1, route.from ?? "supplements")}
+            onCancel={(steps = 1) => back(steps, route.from ?? "supplements")}
           />
         )}
 
@@ -1557,25 +1532,11 @@ function Shell() {
             window's room. */}
         {showBar && (
           <nav className="bar" aria-label="Main">
-            {BAR_LEFT.map((t) => (
+            {BAR_TABS.map((t) => (
               <BarLink key={t.id} id={t.id} label={t.label}
-                /* Nutrients keeps Today lit. It is not a destination of its
-                   own on a phone — it is the same day counted differently, and
-                   the bar should not go blank because you looked at it that
-                   way. On a phone it is a sheet over Today now (DaySheet), so
-                   this only matters for an address left over from before. */
                 current={tab === t.id || BAR_UNDER[t.id].includes(tab)}
                 onClick={() => toTab(t.id)} />
             ))}
-
-            {/*
-              Not a tab, and shaped so that it cannot be read as one: raised
-              off the bar, filled, and the only accent-coloured thing in the
-              row. Adding is the one thing you do here that is not going
-              somewhere, and it is wanted from every screen. It asks food or
-              activity, as the user chose: activity is logged as readily as a
-              meal, so the + cannot mean food alone.
-            */}
             <button className="bar__add" onClick={openLog} aria-label="Add food or activity"
               aria-haspopup="dialog">
               <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -1583,11 +1544,6 @@ function Shell() {
                 <path d="M12 5v14M5 12h14" />
               </svg>
             </button>
-
-            {BAR_RIGHT.map((t) => (
-              <BarLink key={t.id} id={t.id} label={t.label}
-                current={tab === t.id || BAR_UNDER[t.id].includes(tab)} onClick={() => toTab(t.id)} />
-            ))}
           </nav>
         )}
       </div>

@@ -59,7 +59,7 @@ import { digitsOf, weighing } from "../lib/amount";
 import { pieceText } from "../lib/pieces";
 import { HANDFUL, handful, packCup } from "../lib/handful";
 import type { Readout } from "../lib/amount";
-import { dishLabel, displayName, familyOf, familyTitle, formsLine, nameHas, oneTapName, readoutOnSwitch } from "../lib/foodForms";
+import { bestReferenceMatch, dishLabel, displayName, familyOf, familyTitle, formsLine, nameHas, oneTapName, readoutOnSwitch } from "../lib/foodForms";
 import type { NamedServing } from "../lib/foodForms";
 import Amount, { AmountTitle, Dose } from "../components/Amount";
 import ThinPot from "../components/ThinPot";
@@ -80,6 +80,7 @@ import { isAndroid, useMedia } from "../lib/desktop";
 import { useHashSheet } from "../lib/hashSheet";
 import { bare, canStream, readBarcodeFromFile, useCameraRoute } from "../lib/camera";
 import type { Weighed } from "../components/WeightField";
+import "./Foods.android.css";
 
 /*
   What the two ways of adding do, said where the buttons' nouns alone could
@@ -195,8 +196,12 @@ interface Props {
  * mean for a category.
  */
 export default function Foods(p: Props) {
+  const android = isAndroid();
   const [query, setQuery] = useState("");
-  const [hits, setHits] = useState<FoodHit[]>([]);
+  // Never label the previous query's top hit as the new query's best match.
+  const [results, setResults] = useState<{ query: string; hits: FoodHit[] } | null>(null);
+  const awaiting = android && query.trim().length >= 2 && results?.query !== query.trim();
+  const hits = awaiting ? NO_HITS : results?.hits ?? NO_HITS;
   /**
    * The quick-add rows, which stand in the place the search results will take.
    * Empty is an ordinary state and not a failure: a new log has nothing to
@@ -392,8 +397,6 @@ export default function Foods(p: Props) {
   /** A dish someone else made, from an assistant's estimate pasted in. */
   const pasteSheet = useHashSheet("sheet", "paste");
   const wide = useMedia("(min-width: 1080px)");
-  /** On a phone the results rise from the field, so the next one is up (`.food__results`). */
-  const rising = useMedia("(max-width: 720px)");
   const keys = !useMedia("(hover: hover) and (pointer: fine)");
   const [recipes, setRecipes] = useState<Recipe[]>([]);
   const [pickedRecipe, setPickedRecipe] = useState<Recipe | null>(null);
@@ -508,6 +511,7 @@ export default function Foods(p: Props) {
   /** When that was asked for. */
   const takenAt = useRef(0);
   const [activeHit, setActiveHit] = useState(0);
+  const [keyboardNav, setKeyboardNav] = useState(false);
 
   /** The user's own answers for the thing being logged. */
   const [origin, setOrigin] = useState<Origin | null>(null);
@@ -638,8 +642,12 @@ export default function Foods(p: Props) {
     const mine = ++seq.current;
     setBusy(true);
     searchFoods(q, 40, false, false, true)
-      .then((r) => { if (mine === seq.current) setHits(r); })
-      .catch((e) => setError(String(e)))
+      .then((r) => { if (mine === seq.current) setResults({ query: q, hits: r }); })
+      .catch((e) => {
+        if (mine !== seq.current) return;
+        setResults({ query: q, hits: [] });
+        setError(String(e));
+      })
       .finally(() => { if (mine === seq.current) setBusy(false); });
   }, []);
 
@@ -786,7 +794,7 @@ export default function Foods(p: Props) {
    * a different food from row 3 of the new one, and Enter must never log
    * something the user has not looked at.
    */
-  useEffect(() => { setActiveHit(0); }, [hits]);
+  useEffect(() => { setActiveHit(0); setKeyboardNav(false); }, [hits]);
 
   // Re-read on every return to the front. The vessel library and the custom-food
   // screens are separate routes, but this screen stays mounted behind them so the
@@ -814,7 +822,7 @@ export default function Foods(p: Props) {
 
   useEffect(() => {
     const q = query.trim();
-    if (q.length < 2) { setHits([]); setBusy(false); return; }
+    if (q.length < 2) { ++seq.current; setResults(null); setBusy(false); return; }
     const timer = setTimeout(() => runSearch(q), 160);
     return () => clearTimeout(timer);
   }, [query, runSearch]);
@@ -990,7 +998,7 @@ export default function Foods(p: Props) {
 
   /**
    * Open the window on a newly picked food's starting figure: the app's own
-   * guess, drawn faint, to be typed over. That drops any scale reading — it
+   * guess, ready to be typed over. That drops any scale reading — it
    * was taken for one plate of one dish and must not follow the user to the
    * next.
    */
@@ -1148,7 +1156,7 @@ export default function Foods(p: Props) {
           : weighed ? await addWeighedLogEntry(p.date, p.meal, { customFoodId: food.id }, name,
             weighed.grossG, weighed.vesselIds, sent)
             : await addLogEntry(p.date, p.meal, { customFoodId: food.id }, name, g, sent);
-      setPickedCustom(null); setQuery(""); setHits([]); setTicked([]);
+      setPickedCustom(null); setQuery(""); setResults(null); setTicked([]);
       setOrigin(null); setCuisine(null); setRecalled(false);
       // The screen stays mounted after a log, and the list it is about to show
       // again has just changed underneath it — this very entry may be what
@@ -1218,7 +1226,7 @@ export default function Foods(p: Props) {
           weighed.grossG, weighed.vesselIds, sent)
         : await addLogEntry(p.date, p.meal, referenceServing, picked.description, g, sent);
       const name = displayName(picked);
-      setPicked(null); setFamily(null); setQuery(""); setHits([]); setTicked([]);
+      setPicked(null); setFamily(null); setQuery(""); setResults(null); setTicked([]);
       setOrigin(null); setCuisine(null); setRecalled(false);
       loadQuick();
       landed(id, name);
@@ -1232,7 +1240,10 @@ export default function Foods(p: Props) {
   const ownHits = hits.filter((h) => h.kind === "custom");
   // Everyday dishes as typical home batches, apart from the USDA rows.
   const typicalHits = hits.filter((h) => h.kind === "reference" && h.data_type === TYPICAL_RECIPE);
-  const refHits = hits.filter((h) => h.kind === "reference" && h.data_type !== TYPICAL_RECIPE);
+  const refs = hits.filter((h) => h.kind === "reference" && h.data_type !== TYPICAL_RECIPE);
+  const best = android && refs.length > 1 ? bestReferenceMatch(query, refs) : undefined;
+  // Use one order for tapping, selection with a keyboard and assistive technology.
+  const refHits = best ? [best, ...refs.filter((h) => h !== best)] : refs;
   /*
     Your own pots, recipes and supplements answer a search too, matched on
     their names here: they are few, and already read for the list.
@@ -1253,14 +1264,18 @@ export default function Foods(p: Props) {
   ];
 
   function onSearchKey(e: React.KeyboardEvent<HTMLInputElement>) {
-    if (choices.length === 0) return;
-    const [onward, back] = rising ? ["ArrowUp", "ArrowDown"] : ["ArrowDown", "ArrowUp"];
-    if (e.key === onward) {
+    if (choices.length === 0 || e.nativeEvent.isComposing) return;
+    if (e.key === "ArrowUp" || e.key === "ArrowDown") {
       e.preventDefault();
-      setActiveHit((i) => (i + 1) % choices.length);
-    } else if (e.key === back) {
-      e.preventDefault();
-      setActiveHit((i) => (i - 1 + choices.length) % choices.length);
+      // Results rise above a bottom field but run down beside a landscape keyboard.
+      const list = bodyRef.current?.querySelector(".food__results");
+      const onward = list && getComputedStyle(list).flexDirection === "column-reverse" ? "ArrowUp" : "ArrowDown";
+      const next = (activeHit + (e.key === onward ? 1 : -1) + choices.length) % choices.length;
+      setActiveHit(next);
+      if (android) {
+        setKeyboardNav(true);
+        document.getElementById(`food-hit-${next}`)?.scrollIntoView({ block: "nearest" });
+      }
     } else if (e.key === "Enter") {
       e.preventDefault();
       choices[activeHit]?.open();
@@ -1341,6 +1356,12 @@ export default function Foods(p: Props) {
     if (!body || !dock) return;
     const docked = () => getComputedStyle(dock).position === "fixed";
     const settle = () => {
+      // A landscape keyboard can leave less than two rows of space. Use
+      // its actual inset so the split layout lasts through a tap on a hit.
+      if (android) {
+        const ime = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--sys-ime"));
+        dock.parentElement?.toggleAttribute("data-ime", ime > 0);
+      }
       if (!docked()) { body.style.removeProperty("--food-fill"); return; }
       // From the top of the results, as they stand unscrolled, to just above the field.
       const fill = dock.getBoundingClientRect().top - (body.getBoundingClientRect().top + window.scrollY) - 16;
@@ -1360,6 +1381,7 @@ export default function Foods(p: Props) {
         window.scrollTo({ top: 0 });
       }
     };
+    if (android) body.scrollTop = 0;
     settle();
     const resized = new ResizeObserver(settle);
     resized.observe(dock);
@@ -1371,7 +1393,7 @@ export default function Foods(p: Props) {
       resized.disconnect();
       window.removeEventListener("resize", settle);
     };
-  }, [typed, hits, anyPicked, tab]);
+  }, [android, typed, hits, anyPicked, tab, yoursCount]);
 
   /*
     Where the dock's top edge is, for the Undo bar to sit above (styles.css,
@@ -1463,6 +1485,8 @@ export default function Foods(p: Props) {
   /** A row of the list: what leads it, what it is, and what is on its right. */
   const row = (key: string, i: number | null, lead: React.ReactNode, title: string,
     sub: React.ReactNode, right: React.ReactNode, open: () => void, had?: FrequentFood) => {
+    const id = android && i !== null ? `food-hit-${i}` : undefined;
+    const hover = i === null ? undefined : () => { setKeyboardNav(false); setActiveHit(i); };
     const main = (
       <>
         {lead}
@@ -1479,8 +1503,8 @@ export default function Foods(p: Props) {
       const on = tray.some((x) => x.food.key === had.key);
       return (
         <div key={key} className="tile food__row food__row--tick" data-on={on} data-active={i !== null && i === activeHit}
-          onMouseMove={i === null ? undefined : () => setActiveHit(i)}>
-          <button className="food__open" onClick={open}>
+          onMouseMove={hover}>
+          <button className="food__open" id={id} onClick={open}>
             {lead}
             <span className="row__main">
               <span className="row__title">{title}</span>
@@ -1496,7 +1520,7 @@ export default function Foods(p: Props) {
     }
     return (
       <button key={key} className="tile food__row" data-active={i !== null && i === activeHit}
-        onMouseMove={i === null ? undefined : () => setActiveHit(i)} onClick={open}>
+        id={id} onMouseMove={hover} onClick={open}>
         {main}
         {right}
       </button>
@@ -1507,11 +1531,23 @@ export default function Foods(p: Props) {
   const doseLead = <span className="lead lead--dose" aria-hidden><Glyph name="tablet" size={20} /></span>;
   const chev = <span className="food__chev" aria-hidden><Chevron /></span>;
 
+  // A result that represents several forms opens the original family picker.
+  const referenceRow = (h: FoodHit, i: number) => {
+    const fam = familyOf(h);
+    return row(`r-${h.fdc_id}`, yoursCount + typicalHits.length + i,
+      <span className={`lead lead--ref${fam ? " lead--stack" : ""}`} aria-hidden>
+        {initials(displayName(h))}
+      </span>,
+      displayName(h), h.note ?? (fam ? formsLine(fam.forms) : null), chev, () => void pick(h),
+      hadBefore.get(`food:${h.fdc_id}`));
+  };
+
   /* ── how much ─────────────────────────────────────────────────────────
      One panel for whatever is picked: by weight in the scale's window, or,
      for a supplement, by count. What differs between the kinds is only what
      leads it, what it starts on and what is said at its foot. */
   const recalledNote = recalled ? "From the last time you logged this — change it if today was different." : null;
+  const errorInSheet = android && !wide && amountSheet.open && anyPicked;
   /*
     Where it came from, when what is picked already says: a pack with a barcode
     was bought, a recipe or a pot was made here. The backend holds the same
@@ -1554,7 +1590,7 @@ export default function Foods(p: Props) {
         onRemember={(noun, g) => void remember(noun, g)}
         onForget={kept ? () => void forget() : undefined}
         vessels={vessels} onManageVessels={p.onManageVessels}
-        meal={p.meal} saving={saving} onCommit={onCommit}
+        meal={p.meal} saving={saving} onCommit={onCommit} error={errorInSheet ? error : null}
         origin={origin} cuisine={cuisine} implied={implied}
         onTags={(o, c) => { setOrigin(o); setCuisine(c); setRecalled(false); }}
         recalledNote={note} foot={foot} keypad={keys} autoFocus={wide && !keys} />
@@ -1736,7 +1772,7 @@ export default function Foods(p: Props) {
       title,
       body: (
         <Dose units={doseUnits} onUnits={setDoseUnits} noun={s.unit_noun} perUnits={s.serving_units}
-          meal={p.meal} saving={saving} onCommit={commitSupplement}
+          meal={p.meal} saving={saving} onCommit={commitSupplement} error={errorInSheet ? error : null}
           head={wide ? (
             <header className="amount__bar">
               {title}
@@ -1777,7 +1813,7 @@ export default function Foods(p: Props) {
         </header>
       )}
 
-      {error && <p className="alert" role="alert">{error}</p>}
+      {error && !errorInSheet && <p className="alert" role="alert">{error}</p>}
 
       {tab === "activity" ? (
         /* Its own screen in its own file, drawn here so every way into it — the
@@ -1939,7 +1975,7 @@ export default function Foods(p: Props) {
                     </div>
                   )}
                 </>
-              ) : busy && hits.length === 0 && yoursCount === 0 ? (
+              ) : (awaiting || busy) && hits.length === 0 && yoursCount === 0 ? (
                 <div className="card">
                   {[0, 1, 2, 3, 4].map((i) => (
                     <div className="skel skel--row" key={i} style={{ width: `${92 - i * 9}%` }} />
@@ -1995,7 +2031,7 @@ export default function Foods(p: Props) {
                    order in the page. On a phone they stand in reverse above the
                    field, so the best match is the nearest to it
                    (`.food__results`). */
-                <div className="food__results" id="food-hits">
+                <div className="food__results" id="food-hits" data-keyboard={keyboardNav}>
                   {yoursCount > 0 && (
                     <section className="food__sec" aria-label="Yours">
                       <h2 className="food__h">Yours</h2>
@@ -2026,33 +2062,27 @@ export default function Foods(p: Props) {
                       </div>
                     </section>
                   )}
+                  {best && (
+                    <section className="food__sec food__best" aria-label="Best USDA match">
+                      <h2 className="food__h">Best match <span>USDA</span></h2>
+                      <div className="tiles">{referenceRow(best, 0)}</div>
+                    </section>
+                  )}
                   {refHits.length > 0 && (
-                    <section className="food__sec" aria-label="From the USDA">
-                      <h2 className="food__h">From the USDA</h2>
+                    <section className="food__sec" aria-label={best ? "More USDA results" : "From the USDA"}>
+                      <h2 className="food__h">{best ? "More USDA results" : "From the USDA"}</h2>
                       <div className="tiles">
-                        {/* One row a food. A food in several forms leads
-                            with a stacked tile and names its forms under
-                            its name — unless an alias note has more to
-                            say — and its form is chosen at the scale. */}
-                        {refHits.map((h, i) => {
-                          const fam = familyOf(h);
-                          return row(`r-${h.fdc_id}`, yoursCount + typicalHits.length + i,
-                            <span className={`lead lead--ref${fam ? " lead--stack" : ""}`} aria-hidden>
-                              {initials(displayName(h))}
-                            </span>,
-                            displayName(h), h.note ?? (fam ? formsLine(fam.forms) : null), chev, () => void pick(h),
-                            hadBefore.get(`food:${h.fdc_id}`));
-                        })}
+                        {refHits.map((h, i) => best && i === 0 ? null : referenceRow(h, i))}
                       </div>
                     </section>
                   )}
                   {/* The dock's two ways of adding stand aside while results
                       show, so the foot of the list carries them. */}
                   <p className="food__foot">
-                    Not what you had?{" "}
+                    {!android && "Not what you had? "}
                     <button className="link" onClick={() => p.onCreateCustomFood()}
                       title={ADD_PACKAGED}>Packaged food</button>
-                    {" or "}
+                    {!android && " or "}
                     <button className="link" onClick={pasteSheet.show}
                       title={ADD_RESTAURANT}>Restaurant food</button>
                   </p>
@@ -2137,12 +2167,13 @@ export default function Foods(p: Props) {
                   onKeyDown={onSearchKey}
                   /* A keyboard sprung on arrival would cover what is to hand,
                      which is the point of the screen on a phone. */
-                  autoFocus={!isAndroid()}
+                  autoFocus={!android}
                   enterKeyHint="search"
                   aria-label="Search foods"
                   role="combobox"
                   aria-expanded={choices.length > 0}
                   aria-controls="food-hits"
+                  aria-activedescendant={keyboardNav && choices[activeHit] ? `food-hit-${activeHit}` : undefined}
                 />
                 {query !== "" && (
                   <button className="food__icon" aria-label="Clear the search" title="Clear the search"
@@ -2383,6 +2414,7 @@ function startGrams(d: FoodDetail): number {
 
 /** No vessels: what a volume has under it. One array, so a render does not make a new one. */
 const NO_VESSELS: string[] = [];
+const NO_HITS: FoodHit[] = [];
 
 /** The key a food's figure per 100 g is kept under. */
 function valueKey(s: WeighedSource): string {

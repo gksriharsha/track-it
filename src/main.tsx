@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 import App from "./App";
 import { markPlatform } from "./lib/desktop";
 import { followKeyboard } from "./lib/keyboard";
+import "./android.css";
 
 // Before the first render, not inside an effect: this decides whether the
 // sidebar reserves the top-left corner for the macOS traffic lights, and

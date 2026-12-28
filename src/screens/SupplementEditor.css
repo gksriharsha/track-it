@@ -1,0 +1,51 @@
+/* The control and message stay together when Save moves focus up a long form. */
+.supplement-editor .sup-feedback {
+  display: block;
+  color: var(--over);
+  font-size: var(--t-sm);
+  line-height: var(--t-sm-lh);
+  margin-top: var(--s1);
+}
+.supplement-editor :is(.field, .btn--quiet)[aria-invalid="true"] {
+  border-color: var(--over);
+  outline-color: var(--over);
+}
+.supplement-editor .sup-draft {
+  color: var(--accent-ink);
+  margin: 0;
+  font-size: var(--t-sm);
+}
+.supplement-editor .sup-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: var(--tap);
+  gap: var(--s3);
+  text-align: left;
+  color: var(--over);
+  background: var(--over-wash);
+  padding: var(--s3) var(--s4);
+  border-radius: var(--r-md);
+  font-size: var(--t-sm);
+}
+.supplement-editor .sup-summary + .commit { margin-top: 0; }
+.sup-discard {
+  display: grid;
+  gap: var(--s2);
+  margin-top: var(--s4);
+}
+:root[data-platform="android"] .supplement-editor .supline__top > :is(.field, .iconbtn) {
+  min-height: var(--tap);
+}
+:root[data-platform="android"] .supplement-editor .supline__top > .iconbtn {
+  min-width: var(--tap);
+}
+/* Leave space under focused fields for the message and the keyboard. */
+:root[data-platform="android"] .supplement-editor [aria-invalid="true"] {
+  scroll-margin-bottom: 25vh;
+}
+/* A fixed review bar can cover the invalid field when the keyboard opens. */
+:root[data-platform="android"] .supplement-editor .readbar--auto {
+  position: static;
+  margin: 0;
+}

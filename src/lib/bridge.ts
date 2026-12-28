@@ -22,12 +22,17 @@
  * unchanged.
  */
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { storageMessage } from "./userFacingError";
 
 export const inTauri = (): boolean =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 export function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
-  if (inTauri()) return tauriInvoke<T>(cmd, args);
+  if (inTauri()) {
+    const result = tauriInvoke<T>(cmd, args);
+    if (document.documentElement.dataset.platform !== "android") return result;
+    return result.catch((error) => { throw storageMessage(error, cmd) ?? error; });
+  }
   if (import.meta.env.DEV) {
     return import("./mock").then((m) => m.mockInvoke<T>(cmd, args ?? {}));
   }

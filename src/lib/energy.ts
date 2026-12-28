@@ -60,6 +60,16 @@ export function dayFigure(t: DailyTotal | null | undefined): string {
 }
 
 /**
+ * How much of a plate ring can be drawn, in SVG path units out of 100.
+ * Unknown intake and missing targets both leave the track neutral. Cap the
+ * painted arc only, so the figure still reports the full amount logged.
+ */
+export function plateProgress(total: DailyTotal | undefined, target: number | null): number | null {
+  if (!total || dayFigure(total) === "—" || target === null || target <= 0) return null;
+  return Math.min(100, 100 * total.lower / target);
+}
+
+/**
  * A sitting's subtotal, or null for none — by the day's rule, not a row's.
  *
  * A meal is a part of the day, so what holds for the day holds for it: a
