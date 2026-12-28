@@ -5995,16 +5995,21 @@ pub fn ingredient_days(conn: &Connection, from: &str, to: &str) -> Result<Vec<In
     ))? {
         day(&mut days, date).names.push(name);
     }
+    // Printed lists are optional. Keep the names above even when there is
+    // no list, and skip NULLs before pairs reads the second column as text.
     for (date, list) in pairs(&format!(
         "SELECT e.logged_on, f.ingredients FROM log_entries e
-           JOIN custom_foods f ON f.id = e.custom_food_id WHERE {live}
+           JOIN custom_foods f ON f.id = e.custom_food_id
+           WHERE {live} AND f.ingredients IS NOT NULL
          UNION ALL
          SELECT e.logged_on, s.other_ingredients FROM log_entries e
-           JOIN supplements s ON s.id = e.supplement_id WHERE {live}
+           JOIN supplements s ON s.id = e.supplement_id
+           WHERE {live} AND s.other_ingredients IS NOT NULL
          UNION ALL
          SELECT e.logged_on, f.ingredients FROM log_entries e
            JOIN cook_ingredients ci ON ci.cook_id = e.cook_id
-           JOIN custom_foods f ON f.id = ci.custom_food_id WHERE {live}"
+           JOIN custom_foods f ON f.id = ci.custom_food_id
+           WHERE {live} AND f.ingredients IS NOT NULL"
     ))?
     .into_iter()
     .filter(|(_, l)| !l.trim().is_empty())
@@ -11788,6 +11793,41 @@ mod tests {
         set_reaction(&c, "2026-10-04", false).unwrap();
         assert!(!had_reaction(&c, "2026-10-04").unwrap());
         assert!(ingredient_days(&c, "2026-10-04", "2026-10-31").unwrap().is_empty());
+    }
+
+    #[test]
+    fn ingredient_days_keep_names_and_reactions_when_labels_are_missing() {
+        let mut c = db();
+        let food = save_custom_food(&mut c, None, &pack("Toor dal", 100.0, vec![])).unwrap();
+        let caps = save_supplement(&mut c, None, &multivit()).unwrap();
+        let cook = pot(&mut c, "Dal", 500.0);
+        c.execute(
+            "UPDATE cook_ingredients SET custom_food_id = ?1 WHERE cook_id = ?2",
+            [&food, &cook],
+        ).unwrap();
+        let mut bar = pack("Fruit bar", 40.0, vec![]);
+        bar.ingredients = Some("Oats, almonds".into());
+        let bar = save_custom_food(&mut c, None, &bar).unwrap();
+
+        let date = "2026-09-04";
+        let next = "2026-09-05";
+        add(&c, date, Some("lunch"), Source::Custom(&food), "Toor dal",
+            Quantity::Grams(50.0), None, &Tags::default()).unwrap();
+        add(&c, date, Some("lunch"), Source::Supplement(&caps), "Multivitamin",
+            Quantity::Units(1.0), None, &Tags::default()).unwrap();
+        set_reaction(&c, date, true).unwrap();
+        add(&c, next, Some("lunch"), Source::Cook(&cook), "Dal",
+            Quantity::Grams(100.0), None, &Tags::default()).unwrap();
+        add(&c, next, Some("snack"), Source::Custom(&bar), "Fruit bar",
+            Quantity::Grams(40.0), None, &Tags::default()).unwrap();
+
+        let days = ingredient_days(&c, date, next).unwrap();
+        assert_eq!(days.len(), 2);
+        assert_eq!(days[0].names, ["Toor dal", "Multivitamin"]);
+        assert!(days[0].reaction);
+        assert!(days[0].lists.is_empty());
+        assert_eq!(days[1].names, ["Dal", "Fruit bar"]);
+        assert_eq!(days[1].lists, ["Oats, almonds"]);
     }
 
     #[test]
