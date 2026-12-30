@@ -128,7 +128,7 @@ export default function LogSheet(p: {
           <button className="logbig logbig--food" onClick={p.onFood}>
             <Glyph name="bowl" size={26} />
             <span className="logbig__name">Food</span>
-            <span className="logbig__what">Search or weigh</span>
+            <span className="logbig__what">Search, weigh, or JSON</span>
           </button>
           <button className="logbig logbig--act" onClick={p.onActivity}>
             <Glyph name="walk" size={26} />

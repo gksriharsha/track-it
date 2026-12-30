@@ -30,12 +30,18 @@ const NONE: Pantry = { foods: [], finished: [] };
 export default function Shelves(p: Props) {
   const k = useKitchen();
   const [pantry, setPantry] = useState<Pantry | null>(null);
+  const [pantryError, setPantryError] = useState<string | null>(null);
   const put = useHashSheet("put", "away");
   const kept = useHashSheetValue("kept");
 
   useEffect(() => {
+    let live = true;
     const { from, to } = pantryPeriod();
-    getPantry(from, to).then(setPantry, () => setPantry(NONE));
+    getPantry(from, to).then(
+      (res) => { if (live) { setPantry(res); setPantryError(null); } },
+      (e) => { if (live) { setPantry(NONE); setPantryError(String(e)); } },
+    );
+    return () => { live = false; };
   }, []);
 
   if (!k.foods || !pantry) {
@@ -43,6 +49,7 @@ export default function Shelves(p: Props) {
       <div className="screen">
         <ScreenHead title="Pantry" onBack={p.onBack} />
         {k.error && <p className="alert" role="alert">{k.error}</p>}
+        {pantryError && <p className="alert" role="alert">{pantryError}</p>}
         <div aria-busy="true" aria-label="Loading the pantry">
           {[0, 1, 2].map((i) => <div className="skel skel--row" key={i} style={{ width: `${80 - i * 12}%` }} />)}
         </div>
@@ -70,6 +77,7 @@ export default function Shelves(p: Props) {
     <div className="screen">
       <ScreenHead title="Pantry" onBack={p.onBack} action={<button className="btn btn--quiet" onClick={put.show}>Put away</button>} />
       {k.error && <p className="alert" role="alert">{k.error}</p>}
+      {pantryError && <p className="alert" role="alert">{pantryError}</p>}
 
       {all.length === 0 ? (
         <div className="empty">

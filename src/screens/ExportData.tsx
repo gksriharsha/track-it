@@ -44,9 +44,8 @@ export default function ExportData({ onBack }: Props) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  /** Null before a save, a name after one that wrote something, and the empty
-   * string after one that wrote nothing. Three states, because "nothing was
-   * written" has to be sayable without claiming which of its causes it was. */
+  /** Null before a save, a name after one that wrote a file, and the empty
+   * string when the save dialog was cancelled. */
   const [saved, setSaved] = useState<string | null>(null);
 
   // The same four presets and the same `range` shape History uses, rather than
@@ -58,9 +57,17 @@ export default function ExportData({ onBack }: Props) {
     return { from: customFrom, to: customTo };
   }, [preset, month, customFrom, customTo, today]);
 
+  const invalidRange = !range.from || !range.to || range.from > range.to;
+
   const load = useCallback(async () => {
-    setLoading(true);
     setSaved(null);
+    if (invalidRange) {
+      setLog(null);
+      setLoading(false);
+      setError("Start date must be on or before end date.");
+      return;
+    }
+    setLoading(true);
     try {
       setLog(await exportLog(range.from, range.to));
       setError(null);
@@ -70,13 +77,17 @@ export default function ExportData({ onBack }: Props) {
     } finally {
       setLoading(false);
     }
-  }, [range.from, range.to]);
+  }, [range.from, range.to, invalidRange]);
 
   useEffect(() => {
     load();
   }, [load]);
 
   async function save() {
+    if (invalidRange) {
+      setError("Start date must be on or before end date.");
+      return;
+    }
     if (!log) return;
     setSaving(true);
     setError(null);
@@ -87,7 +98,7 @@ export default function ExportData({ onBack }: Props) {
       // header of `exportSheet.ts`.
       const file = buildExportFile(log, kind);
       const where = await saveExportedFile(file.name, file.kind, file.dataBase64);
-      setSaved(where ?? "");
+      setSaved(where ? where : "");
     } catch (e) {
       setError(String(e));
     } finally {
@@ -133,7 +144,7 @@ export default function ExportData({ onBack }: Props) {
                 className="field"
                 type="date"
                 value={customFrom}
-                max={today}
+                max={customTo || today}
                 onChange={(e) => setCustomFrom(e.target.value)}
               />
             </label>
@@ -143,6 +154,7 @@ export default function ExportData({ onBack }: Props) {
                 className="field"
                 type="date"
                 value={customTo}
+                min={customFrom}
                 max={today}
                 onChange={(e) => setCustomTo(e.target.value)}
               />
@@ -249,12 +261,12 @@ export default function ExportData({ onBack }: Props) {
       </section>
 
       <div className="commit">
-        <button className="btn" onClick={save} disabled={loading || saving || nothingToWrite}>
+        <button className="btn" onClick={save} disabled={loading || saving || nothingToWrite || invalidRange}>
           {saving ? "Saving…" : "Save the file"}
         </button>
         {saved !== null && (
           <span className="exp-done">
-            {saved === "" ? "Nothing was written." : `Saved as ${saved}`}
+            {saved === "" ? "Save cancelled." : `Saved as ${saved}`}
           </span>
         )}
       </div>

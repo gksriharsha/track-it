@@ -30,6 +30,7 @@ import type {
   FoodShare,
   Measure,
   FrequentFood,
+  HomeDishInput,
   ImportRowInput,
   ImportSummary,
   IngredientsScan,
@@ -191,6 +192,13 @@ export const searchPortions = (meal: Meal) =>
  */
 export const recentRestaurantDishes = (limit = 4) =>
   invoke<FrequentFood[]>("recent_restaurant_dishes", { limit });
+
+/**
+ * The per-100 g AI/JSON-estimated dishes logged lately, most recent first and
+ * one per dish, ready to be weighed again with bowls, plates, or ladles.
+ */
+export const recentHomeDishes = (limit = 8) =>
+  invoke<FrequentFood[]>("recent_home_dishes", { limit });
 
 export const getDay = (loggedOn: string) =>
   invoke<DayView>("get_day", { loggedOn });
@@ -857,6 +865,9 @@ export const logContainerUse = (
     origin,
     cuisine,
   });
+
+/** Log an estimated dish by weight, checking any selected bowls against the library. */
+export const logHomeDish = (dish: HomeDishInput) => invoke<string>("log_home_dish", { dish });
 
 /* ── spreadsheet import ───────────────────────────────────────────────── */
 

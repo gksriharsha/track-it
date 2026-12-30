@@ -1,0 +1,138 @@
+/* The estimate stays separate from the serving being weighed. */
+.home-title { display: inline-flex; align-items: center; gap: var(--s2); }
+.home-title svg { color: var(--accent-ink); }
+.home-sheet .sheet__body {
+  padding-bottom: var(--safe-bottom);
+  scroll-padding-block: var(--s3);
+}
+.home-dish {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+  max-width: 580px;
+  margin: 0 auto;
+  min-height: 100%;
+  padding-block: 2px var(--s4);
+}
+.home-form {
+  border: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.home-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s3);
+  padding: var(--s4);
+  background: var(--surface);
+  border-radius: var(--r-lg);
+  overflow-wrap: anywhere;
+}
+.home-card h3 {
+  font: 500 21px/1.25 var(--serif);
+  color: var(--ink);
+  margin: 0;
+}
+.home-card p, .home-action p {
+  color: var(--ink-2);
+  font-size: var(--t-sm);
+  line-height: var(--t-sm-lh);
+  margin: 0;
+}
+.home-card p.alert, .home-action p.alert { color: var(--over); }
+.home-card label:not(h3 label), .home-card strong {
+  display: block;
+  color: var(--ink-2);
+  font-size: var(--t-sm);
+  font-weight: 600;
+}
+.home-card label .field { display: block; margin-top: 5px; }
+.home-card .field {
+  min-width: 0;
+  min-height: 48px;
+  padding: var(--s3);
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 1.35;
+}
+.home-card .field[aria-invalid="true"] { border-color: var(--over); }
+.home-card details:has([aria-invalid="true"]) summary { color: var(--over); }
+.home-card .home-json {
+  font-family: ui-monospace, monospace;
+  font-size: 14px;
+  line-height: 1.45;
+  resize: vertical;
+}
+.home-prompt { background: var(--accent-wash); }
+.home-prompt .btn { color: var(--accent-ink); border-color: var(--accent); }
+.home-note { border-left: 3px solid var(--accent); padding-left: var(--s3); }
+.home-card .link, .home-card .chip {
+  min-height: 48px;
+  margin: 0;
+  max-width: 100%;
+  white-space: normal;
+  text-align: center;
+}
+.home-line, .home-direct { display: flex; justify-content: space-between; align-items: center; gap: var(--s2); }
+.home-line { margin-block: -8px; }
+.home-direct { align-items: flex-end; }
+.home-direct label { flex: 1; min-width: 0; }
+.home-direct .chip { max-width: 48%; }
+.home-modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); background: var(--sunken); border-radius: var(--r-pill); padding: 4px; gap: 2px; }
+.home-modes button {
+  display: flex; align-items: center; justify-content: center; gap: 5px;
+  font-weight: 550; font-size: var(--t-sm); min-height: 48px; padding-inline: 6px;
+  border-radius: var(--r-pill); color: var(--ink-2);
+}
+.home-modes [aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--accent-ink);
+  font-weight: 650;
+  box-shadow: 0 1px 4px rgba(23, 35, 29, 0.12), 0 1px 2px rgba(23, 35, 29, 0.06);
+}
+.home-nutrient {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1.2fr) minmax(68px, .95fr) minmax(56px, .8fr) minmax(58px, .85fr);
+  gap: var(--s2);
+  text-align: right;
+  font-size: var(--t-sm);
+}
+.home-nutrient > :first-child { text-align: left; }
+.home-nutrient .home-per100 { color: var(--ink-2); }
+.home-nutrient > :last-child { color: var(--accent-ink); font-weight: 600; }
+.home-nutrient .field { text-align: right; padding: var(--s2); }
+.home-nutrient label span { color: var(--ink-3); font-weight: 400; }
+.home-nutrient--head { color: var(--ink-2); font-weight: 600; }
+.home-nutrient--head > :nth-child(2) { padding-right: 8px; }
+.home-nutrient--head small { display: block; font-size: inherit; font-weight: 400; }
+.home-card details { border-block: 1px solid var(--line); }
+.home-card summary { min-height: 48px; padding-block: var(--s3); font-weight: 600; color: var(--accent-ink); }
+.home-card details .home-nutrient { margin-bottom: var(--s3); }
+.home-action {
+  display: grid;
+  text-align: center;
+  gap: var(--s2);
+  margin-inline: calc(-1 * var(--s4));
+  padding: var(--s3) var(--s4);
+  background: var(--bg);
+  border-top: 1px solid var(--line);
+}
+@media (min-height: 525px) {
+  .home-dish:has(.home-action) { height: 100%; padding-bottom: 0; gap: 0; }
+  .home-dish .home-form {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-bottom: var(--s4);
+    scroll-padding-block: var(--s3);
+  }
+}
+@media (max-width: 359px) {
+  .home-card { padding: var(--s3); }
+}

@@ -158,6 +158,8 @@ export default function RecipeBuilder({ recipe, copy, onDone, onCancel }: Props)
   const [defaultOrigin, setDefaultOrigin] = useState<Origin | null>(seed?.defaultOrigin ?? null);
   const [defaultCuisine, setDefaultCuisine] = useState<string | null>(seed?.defaultCuisine ?? null);
   const seq = useRef(0);
+  const keyPrefix = useRef(Date.now());
+  const nextKey = useRef(0);
 
   // Merely opening an existing recipe must not leave a draft that hides
   // edits received from the household on the next visit.
@@ -225,7 +227,7 @@ export default function RecipeBuilder({ recipe, copy, onDone, onCancel }: Props)
     setRows((rs) => [
       ...rs,
       {
-        key: `${fdcId ?? ownId}-${rs.length}-${description.length}`,
+        key: `${fdcId ?? ownId}-${keyPrefix.current}-${++nextKey.current}`,
         fdcId,
         ownId,
         description,
@@ -251,7 +253,7 @@ export default function RecipeBuilder({ recipe, copy, onDone, onCancel }: Props)
     setRows((rs) => [
       ...rs,
       {
-        key: `x-${rs.length}-${label}`, fdcId: null, ownId: null, description: label,
+        key: `x-${keyPrefix.current}-${++nextKey.current}`, fdcId: null, ownId: null, description: label,
         raw: "10", source: "no nutrition data", optional: false,
       },
     ]);
@@ -281,10 +283,13 @@ export default function RecipeBuilder({ recipe, copy, onDone, onCancel }: Props)
       : r)));
   }
 
+  const soGramsNum = Number(soGrams);
+  const canAddServingOption =
+    soLabel.trim() !== "" && soGrams.trim() !== "" && Number.isFinite(soGramsNum) && soGramsNum > 0;
+
   function addServingOption() {
-    const g = Number(soGrams);
-    if (!soLabel.trim() || !Number.isFinite(g) || g <= 0) return;
-    setServingOpts((s) => [...s, { id: "", label: soLabel.trim(), grams: g }]);
+    if (!canAddServingOption) return;
+    setServingOpts((s) => [...s, { id: "", label: soLabel.trim(), grams: soGramsNum }]);
     setSoLabel(""); setSoGrams("");
   }
 
@@ -555,7 +560,7 @@ export default function RecipeBuilder({ recipe, copy, onDone, onCancel }: Props)
           <input className="field grams tnum" type="number" min="1" inputMode="decimal" placeholder="150"
             value={soGrams} onChange={(e) => setSoGrams(e.target.value)} aria-label="Portion grams" />
           <span className="rb__u">g</span>
-          <button className="btn btn--quiet" onClick={addServingOption}>Add</button>
+          <button className="btn btn--quiet" onClick={addServingOption} disabled={!canAddServingOption}>Add</button>
         </div>
       </section>
 

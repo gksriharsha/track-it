@@ -98,8 +98,10 @@ export default function Backup(p: Props) {
   const [pass, setPass] = useState("");
   const [confirm, setConfirm] = useState("");
   const [current, setCurrent] = useState("");
+  const [disablePass, setDisablePass] = useState("");
   const [restorePass, setRestorePass] = useState("");
   const [restored, setRestored] = useState<RestoreOutcome | null>(null);
+  const [confirmAction, setConfirmAction] = useState<"disable" | "remove" | "restore" | null>(null);
 
   const back = p.onBack;
 
@@ -136,12 +138,63 @@ export default function Backup(p: Props) {
     }
   }
 
+  function doEnable() {
+    if (!pass) {
+      setError("Enter a recovery passphrase.");
+      return;
+    }
+    if (pass !== confirm) {
+      setError("The two passphrases don’t match.");
+      return;
+    }
+    void run("enable", () => enableLogEncryption(pass, confirm), () => {
+      setPass("");
+      setConfirm("");
+    });
+  }
+
+  function doChange() {
+    if (!current) {
+      setError("Enter the current passphrase.");
+      return;
+    }
+    if (!pass) {
+      setError("Enter a new passphrase.");
+      return;
+    }
+    if (pass !== confirm) {
+      setError("The new passphrases don’t match.");
+      return;
+    }
+    void run("change", () => changeBackupPassphrase(current, pass, confirm), () => {
+      setCurrent("");
+      setPass("");
+      setConfirm("");
+    });
+  }
+
+  function doDisable() {
+    if (!disablePass) {
+      setError("Enter the current passphrase to stop encrypting.");
+      return;
+    }
+    void run("disable", () => disableLogEncryption(disablePass), () => {
+      setDisablePass("");
+      setConfirmAction(null);
+    });
+  }
+
   async function doRestore() {
+    if (!restorePass) {
+      setError("Enter the recovery passphrase.");
+      return;
+    }
     setBusy("restore");
     setError(null);
     try {
       setRestored(await restoreBackup(restorePass));
       setRestorePass("");
+      setConfirmAction(null);
       await load();
     } catch (e) {
       setError(String(e));
@@ -260,11 +313,7 @@ export default function Backup(p: Props) {
               {/* Says what it does, not "Save". This button rewrites the
                   database, and a button that rewrites the database should not
                   be indistinguishable from one that stores a preference. */}
-              <button className="btn" disabled={busy !== null}
-                onClick={() => run("enable", () => enableLogEncryption(pass, confirm), () => {
-                  setPass("");
-                  setConfirm("");
-                })}>
+              <button className="btn" disabled={busy !== null} onClick={doEnable}>
                 {busy === "enable" ? "Encrypting the log…" : "Set the passphrase and encrypt the log"}
               </button>
             </div>
@@ -296,22 +345,43 @@ export default function Backup(p: Props) {
               </label>
             </div>
             <div className="commit">
-              <button className="btn" disabled={busy !== null}
-                onClick={() => run("change",
-                  () => changeBackupPassphrase(current, pass, confirm),
-                  () => { setCurrent(""); setPass(""); setConfirm(""); })}>
+              <button className="btn" disabled={busy !== null} onClick={doChange}>
                 {busy === "change" ? "Changing…" : "Change the passphrase"}
               </button>
             </div>
             <p className="note">Copies sealed before still open with the old passphrase.</p>
 
-            <div className="commit">
-              <button className="btn btn--danger" disabled={busy !== null}
-                onClick={() => run("disable", () => disableLogEncryption(current),
-                  () => setCurrent(""))}>
-                {busy === "disable" ? "Decrypting…" : "Stop encrypting the log"}
-              </button>
-            </div>
+            {confirmAction === "disable" ? (
+              <div style={{ marginTop: "var(--s4)" }}>
+                <p className="note">
+                  Enter the current passphrase to rewrite the log without encryption. The encrypted
+                  file is kept, not deleted.
+                </p>
+                <div className="formgrid">
+                  <label>
+                    <span className="group__name">Current passphrase</span>
+                    <input className="field" type="password" autoComplete="current-password"
+                      value={disablePass} onChange={(e) => setDisablePass(e.target.value)} />
+                  </label>
+                </div>
+                <div className="commit">
+                  <button className="btn btn--danger" disabled={busy !== null} onClick={doDisable}>
+                    {busy === "disable" ? "Decrypting…" : "Confirm stop encrypting"}
+                  </button>
+                  <button className="btn btn--quiet" disabled={busy !== null}
+                    onClick={() => { setConfirmAction(null); setDisablePass(""); setError(null); }}>
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="commit">
+                <button className="btn btn--danger" disabled={busy !== null}
+                  onClick={() => { setError(null); setConfirmAction("disable"); }}>
+                  Stop encrypting the log
+                </button>
+              </div>
+            )}
           </>
         )}
       </section>
@@ -376,11 +446,31 @@ export default function Backup(p: Props) {
                   onClick={() => run("auto", () => setAutoReseal(!s.auto_reseal))}>
                   {s.auto_reseal ? "Stop re-sealing on its own" : "Re-seal on its own"}
                 </button>
-                <button className="btn btn--danger" disabled={busy !== null}
-                  onClick={() => run("remove", removeSealedBackup)}>
-                  Delete the sealed copy
-                </button>
+                {confirmAction !== "remove" && (
+                  <button className="btn btn--danger" disabled={busy !== null}
+                    onClick={() => { setError(null); setConfirmAction("remove"); }}>
+                    Delete the sealed copy
+                  </button>
+                )}
               </div>
+              {confirmAction === "remove" && (
+                <div style={{ marginTop: "var(--s3)" }}>
+                  <p className="note">
+                    Delete the sealed copy from this phone? Anything Google already uploaded is not
+                    affected.
+                  </p>
+                  <div className="commit">
+                    <button className="btn btn--danger" disabled={busy !== null}
+                      onClick={() => run("remove", removeSealedBackup, () => setConfirmAction(null))}>
+                      {busy === "remove" ? "Deleting…" : "Confirm delete"}
+                    </button>
+                    <button className="btn btn--quiet" disabled={busy !== null}
+                      onClick={() => setConfirmAction(null)}>
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
             </>
           )}
         </section>
@@ -456,11 +546,36 @@ export default function Backup(p: Props) {
                     value={restorePass} onChange={(e) => setRestorePass(e.target.value)} />
                 </label>
               </div>
-              <div className="commit">
-                <button className="btn" disabled={busy !== null} onClick={doRestore}>
-                  {busy === "restore" ? "Restoring…" : "Replace this log with the sealed copy"}
-                </button>
-              </div>
+              {confirmAction === "restore" ? (
+                <div style={{ marginTop: "var(--s3)" }}>
+                  <p className="note">
+                    Replace the current log with the sealed copy? The current log will be kept aside.
+                  </p>
+                  <div className="commit">
+                    <button className="btn btn--danger" disabled={busy !== null} onClick={doRestore}>
+                      {busy === "restore" ? "Restoring…" : "Confirm replace"}
+                    </button>
+                    <button className="btn btn--quiet" disabled={busy !== null}
+                      onClick={() => setConfirmAction(null)}>
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="commit">
+                  <button className="btn" disabled={busy !== null}
+                    onClick={() => {
+                      if (!restorePass) {
+                        setError("Enter the recovery passphrase.");
+                        return;
+                      }
+                      setError(null);
+                      setConfirmAction("restore");
+                    }}>
+                    Replace this log with the sealed copy
+                  </button>
+                </div>
+              )}
             </>
           )}
         </section>

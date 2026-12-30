@@ -386,7 +386,13 @@ export default function Household(p: Props) {
                   )}
                 </div>
 
-                {peers.length === 0 ? (
+                {view === null ? (
+                  !error && (
+                    <div aria-busy="true" aria-label="Loading household">
+                      <div className="skel skel--row" style={{ width: "70%" }} />
+                    </div>
+                  )
+                ) : peers.length === 0 ? (
                   <div className="empty">
                     <h3>Nothing else in the house yet</h3>
                     <p>Pair a phone to share pots and recipes.</p>
@@ -431,38 +437,30 @@ export default function Household(p: Props) {
                   </button>
                 </div>
 
-                {/*
-                  Development only, and it exists so the transport can be
-                  exercised end to end without a second device: two desktop
-                  instances against two TRACKIT_DATA_DIRs cannot photograph each
-                  other's screens, so one pastes the other's payload here.
-                  `import.meta.env.DEV` is replaced with `false` at build time
-                  and the whole block is dropped, which is TypeScript's nearest
-                  thing to the `cfg(debug_assertions)` the Rust side uses.
-                */}
-                {import.meta.env.DEV && (
-                  <label className="vform__cell" style={{ marginTop: "var(--s3)" }}>
-                    <span className="group__name">Paste a code (development)</span>
-                    <input
-                      className="field"
-                      placeholder="trackit-household-1|…"
-                      onKeyDown={(e) => {
-                        if (e.key !== "Enter") return;
-                        const typed = e.currentTarget.value.trim();
-                        if (typed === "") return;
-                        e.currentTarget.value = "";
-                        void join(typed);
-                      }}
-                    />
-                  </label>
-                )}
+                {/* Fallback for desktops or devices without a camera to scan a QR code. */}
+                <label className="vform__cell" style={{ marginTop: "var(--s3)" }}>
+                  <span className="group__name">Paste a code</span>
+                  <input
+                    className="field"
+                    placeholder="trackit-household-1|…"
+                    onKeyDown={(e) => {
+                      if (e.key !== "Enter") return;
+                      const typed = e.currentTarget.value.trim();
+                      if (typed === "") return;
+                      e.currentTarget.value = "";
+                      void join(typed);
+                    }}
+                  />
+                </label>
               </div>
 
-              {view && view.last.length > 0 && (
+              {view && (view.last.length > 0 || view.queued > 0) && (
                 <section className="card">
                   <div className="card__head">
-                    <h2>Last sync</h2>
-                    <span className="card__note">{when(view.last[0].at)}</span>
+                    <h2>{view.last.length > 0 ? "Last sync" : "Sync"}</h2>
+                    {view.last.length > 0 && (
+                      <span className="card__note">{when(view.last[0].at)}</span>
+                    )}
                   </div>
                   {/* One line per device tried, so a success with the tablet cannot
                       stand in for a failure with the phone. A device that could not

@@ -110,6 +110,7 @@ export default function CookSheet(p: Props) {
   /** Which row's "swap" search is open, by ingredient id or position key. */
   const [swapping, setSwapping] = useState<number | null>(null);
   const [restored, setRestored] = useState(false);
+  const [rawDrafts, setRawDrafts] = useState<Record<number, string>>({});
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<FoodHit[]>([]);
   const seq = useRef(0);
@@ -136,6 +137,7 @@ export default function CookSheet(p: Props) {
       setCook(d?.base && !p.cookId ? { ...c, ...d.base } : c);
       setRestored(!!d);
       setWeighed(null);
+      setRawDrafts({});
       if (d) {
         setRows(d.rows);
         setScale(d.scale);
@@ -225,6 +227,7 @@ export default function CookSheet(p: Props) {
   function rescale(next: number) {
     if (!cook || !(next > 0)) return;
     const factor = next / scale;
+    setRawDrafts({});
     setRows((rs) =>
       rs.map((r) => {
         const planned = r.planned_g * factor;
@@ -255,7 +258,38 @@ export default function CookSheet(p: Props) {
     setRows((rs) => rs.map((r, j) => (j === i ? { ...r, raw_g: rawG } : r)));
   }
 
+  function clearRawDraft(i: number) {
+    setRawDrafts((d) => {
+      if (!(i in d)) return d;
+      const next = { ...d };
+      delete next[i];
+      return next;
+    });
+  }
+
+  function onRawInput(i: number, text: string) {
+    setRawDrafts((d) => ({ ...d, [i]: text }));
+    const trimmed = text.trim();
+    if (trimmed === "") return;
+    const n = Number(trimmed);
+    if (Number.isFinite(n) && n > 0) setRaw(i, n);
+  }
+
+  function commitRawDraft(i: number) {
+    const text = rawDrafts[i];
+    if (text === undefined) return;
+    clearRawDraft(i);
+    const trimmed = text.trim();
+    if (trimmed === "") {
+      setRaw(i, 0);
+      return;
+    }
+    const n = Number(trimmed);
+    if (Number.isFinite(n) && n >= 0) setRaw(i, n);
+  }
+
   function toggleOut(i: number) {
+    clearRawDraft(i);
     setRows((rs) =>
       rs.map((r, j) => {
         if (j !== i) return r;
@@ -356,6 +390,17 @@ export default function CookSheet(p: Props) {
       : expectedG;
   const left = rows.filter((r) => r.raw_g === 0).length;
   const swapped = rows.filter((r) => r.substituted_for !== null).length;
+  const dirty = cook !== null && (
+    restored
+    || rows !== cook.ingredients
+    || scale !== cook.scale
+    || notes !== (cook.notes ?? "")
+    || origin !== cook.default_origin
+    || cuisine !== cook.default_cuisine
+    || yieldG !== initialWeight(cook)
+    || weighed !== null
+    || Object.keys(rawDrafts).length > 0
+  );
 
   async function save() {
     if (!cook) return;
@@ -430,7 +475,7 @@ export default function CookSheet(p: Props) {
             <button
               className="btn btn--quiet"
               onClick={() => {
-                if (!window.confirm("Leave this pot? The amounts you adjusted will be lost.")) return;
+                if (dirty && !window.confirm("Leave this pot? The amounts you adjusted will be lost.")) return;
                 clearDraft(draftKey);
                 p.onBack();
               }}
@@ -522,14 +567,13 @@ export default function CookSheet(p: Props) {
 
                 <input
                   className="field tnum cook-row__amt"
-                  type="number"
-                  min="0"
                   inputMode="decimal"
-                  value={fmtG(r.raw_g)}
+                  value={i in rawDrafts ? rawDrafts[i] : fmtG(r.raw_g)}
                   // By feel: the amount is the written one times what the
                   // pantry has shown, so there is nothing here to weigh.
                   disabled={out || r.to_taste === true}
-                  onChange={(e) => setRaw(i, Math.max(0, Number(e.target.value) || 0))}
+                  onChange={(e) => onRawInput(i, e.target.value)}
+                  onBlur={() => commitRawDraft(i)}
                   aria-label={`Raw grams of ${r.description}`}
                 />
 
@@ -553,7 +597,7 @@ export default function CookSheet(p: Props) {
                     plannedG={r.planned_g > 0 ? r.planned_g : r.raw_g}
                     valueG={r.raw_g}
                     label={r.description}
-                    onChange={(g) => setRaw(i, g)}
+                    onChange={(g) => { clearRawDraft(i); setRaw(i, g); }}
                   />
                 </div>
               )}

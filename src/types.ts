@@ -1706,6 +1706,21 @@ export interface ImportNutrientInput {
   amount: number;
 }
 
+/** The nutrient amounts describe basis_g of cooked food. Only grams is eaten. */
+export interface HomeDishInput {
+  logged_on: string;
+  meal: Meal;
+  name: string;
+  basis_g: number;
+  nutrients: ImportNutrientInput[];
+  grams: number;
+  gross_g: number | null;
+  vessel_ids: string[];
+  cuisine: string | null;
+  origin?: Origin | null;
+  place?: string | null;
+}
+
 /** One already-parsed, already-clean row, ready for the backend to validate
  * and write. Everything spreadsheet-shaped — headers, units, dates — has been
  * resolved by `src/lib/spreadsheet.ts` before this shape exists; the backend

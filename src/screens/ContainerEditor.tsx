@@ -51,6 +51,9 @@ export default function ContainerEditor(p: Props) {
   const [pourUnit, setPourUnit] = useState<ContainerUnit>("g");
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<FoodHit[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadTick, setLoadTick] = useState(0);
+  const [foodChanged, setFoodChanged] = useState(p.id === null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -58,8 +61,16 @@ export default function ContainerEditor(p: Props) {
 
   // An existing container opens as it is.
   useEffect(() => {
-    if (p.id === null) return;
+    if (p.id === null) {
+      setLoading(false);
+      setLoadError(null);
+      setFoodChanged(true);
+      return;
+    }
     let live = true;
+    setLoading(true);
+    setLoadError(null);
+    setFoodChanged(false);
     getContainer(p.id)
       .then((c) => {
         if (!live) return;
@@ -74,12 +85,15 @@ export default function ContainerEditor(p: Props) {
         if (c.density?.source === "weighed") {
           setWeighing(true);
           setCupG(String(Math.round(c.density.g_per_ml * c.cup_ml)));
+        } else {
+          setWeighing(false);
+          setCupG("");
         }
         setLoading(false);
       })
-      .catch((e) => { if (live) { setError(String(e)); setLoading(false); } });
+      .catch((e) => { if (live) { setLoadError(String(e)); setLoading(false); } });
     return () => { live = false; };
-  }, [p.id]);
+  }, [p.id, loadTick]);
 
   // Your own foods come first, as in every other place a food is picked.
   useEffect(() => {
@@ -97,13 +111,13 @@ export default function ContainerEditor(p: Props) {
 
   // A new food brings its own weight per ml, unless one was weighed.
   useEffect(() => {
-    if (!food || p.id !== null) return;
+    if (!food || !foodChanged) return;
     let live = true;
     suggestDensity(food)
       .then((d) => { if (live) setDensity(d); })
       .catch(() => { if (live) setDensity(null); });
     return () => { live = false; };
-  }, [food, p.id]);
+  }, [food, foodChanged]);
 
   // A pack poured into a container read by its marks is usually labelled by
   // volume, and one on the scale by weight; nothing typed is overruled.
@@ -121,6 +135,7 @@ export default function ContainerEditor(p: Props) {
     setFood({ fdc_id: fdcId, custom_food_id: ownId });
     setFoodName(description);
     setPickedFamily(familyOf(h));
+    setFoodChanged(true);
     setQuery("");
     setHits([]);
   }
@@ -186,6 +201,19 @@ export default function ContainerEditor(p: Props) {
     );
   }
 
+  if (loadError) {
+    return (
+      <div className="screen screen--form">
+        <ScreenHead title="Container" onBack={p.onCancel} />
+        <p className="alert" role="alert">{loadError}</p>
+        <div className="chips">
+          <button className="btn" onClick={() => setLoadTick((t) => t + 1)}>Retry</button>
+          <button className="btn btn--quiet" onClick={p.onCancel}>Back</button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="screen screen--form">
       <ScreenHead title={p.id ? "Edit container" : "New container"} onBack={p.onCancel} />
@@ -202,11 +230,28 @@ export default function ContainerEditor(p: Props) {
             <>
               <div className="cform__food">
                 <span className="cform__tag">{foodName}</span>
-                <button className="link" onClick={() => { setFood(null); setFoodName(""); setDensity(null); }}>change</button>
+                <button
+                  className="link"
+                  onClick={() => {
+                    setFood(null);
+                    setFoodName("");
+                    setPickedFamily(null);
+                    setDensity(null);
+                    setWeighing(false);
+                    setCupG("");
+                    setFoodChanged(true);
+                  }}
+                >
+                  change
+                </button>
               </div>
               {pickedFamily !== null && food.fdc_id !== null && (
                 <FormChips fdcId={food.fdc_id} known={pickedFamily} small className="cform__forms"
-                  onForm={(f) => { setFood({ fdc_id: f.fdc_id, custom_food_id: null }); setFoodName(f.description); }} />
+                  onForm={(f) => {
+                    setFood({ fdc_id: f.fdc_id, custom_food_id: null });
+                    setFoodName(f.description);
+                    setFoodChanged(true);
+                  }} />
               )}
             </>
           ) : (

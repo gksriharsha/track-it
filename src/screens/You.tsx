@@ -83,7 +83,7 @@ export default function You(p: Props) {
         <BoardRow glyph="tag" tone="ref" title="Energy target"
           sub={inForce === null ? "None set, so no progress bar" : inForce.basis === "user_set" ? "The figure you set" : "Estimated from your body"}
           figure={inForce === null ? "none" : Math.round(inForce.kcal).toLocaleString()}
-          unit={inForce === null ? undefined : "kcal"} onClick={p.onOpenSettings} />
+          unit={inForce === null ? undefined : "kcal"} onClick={p.onOpenProfile} />
       </div>
 
       <div className="tiles">

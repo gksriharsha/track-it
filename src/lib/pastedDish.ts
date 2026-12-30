@@ -81,13 +81,13 @@ const WEIGHT_KEYS = new Set(["grams", "weight", "mass", "total weight"]);
 /** A serving's size only when it says grams: "portion": 1 is a count, not 1 g. */
 const SERVING_KEYS = new Set(["serving", "serving size", "portion", "portion size"]);
 /** Containers a reply may wrap its figures or its dishes in. */
-const NEST_KEYS = new Set(["nutrition", "nutrients", "macros", "nutrition facts", "per portion", "totals", "total"]);
+export const NEST_KEYS = new Set(["nutrition", "nutrients", "macros", "nutrition facts", "per portion", "totals", "total"]);
 const LIST_KEYS = new Set(["dishes", "items", "foods", "meal items", "order"]);
 /** A row of a list that sums the others, and would count them twice. */
 const TOTAL_NAME = /^(grand |meal |order )?totals?$|^(overall|combined|whole order|whole meal)$/i;
 
 /** `saturatedFat_g`, `sodium_mg`, `"Sodium (mg)"` → `{ name, unit }`. */
-function splitKey(raw: string): { name: string; unit: string | null } {
+export function splitKey(raw: string): { name: string; unit: string | null } {
   let k = raw.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_\-]+/g, " ").trim().toLowerCase();
   const paren = k.match(/^(.*?)\s*\(([^()]*)\)$/);
   if (paren) return { name: paren[1].trim(), unit: paren[2].trim() };
@@ -111,21 +111,27 @@ function readValue(v: unknown): { amount: number; unit: string | null } | null {
   if (typeof v !== "string") return null;
   const m = v.trim().match(/^~?\s*(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s*([a-zµ]+)?$/i);
   if (!m) return null;
-  return { amount: Number(m[1].replace(/,/g, "")), unit: m[2]?.toLowerCase() ?? null };
+  const amount = Number(m[1].replace(/,/g, ""));
+  return Number.isFinite(amount) ? { amount, unit: m[2]?.toLowerCase() ?? null } : null;
 }
 
 function text(v: unknown): string | null {
   return typeof v === "string" && v.trim() !== "" ? v.trim() : null;
 }
 
-function isPlainObject(v: unknown): v is Record<string, unknown> {
+export function isPlainObject(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === "object" && !Array.isArray(v);
 }
 
-/** One object → one dish, or null when it carries no nutrient at all. */
-function readDish(obj: Record<string, unknown>, fallbackName: string): PastedDish | null {
+/** One object → one dish. Weight-based estimates must resolve conflicting
+ * values before applying a single multiplier to the whole panel. */
+export function readDish(
+  obj: Record<string, unknown>,
+  fallbackName: string,
+  basis?: { isWeight: (name: string, unit: string | null) => boolean; conflicts: string[] },
+): PastedDish | null {
   const dish: PastedDish = { name: "", place: null, grams: null, nutrients: [], ignored: [] };
-  const seen = new Set<number>();
+  const seen = new Map<number, number>();
   let nameRank = Infinity;
 
   const visit = (o: Record<string, unknown>) => {
@@ -152,19 +158,27 @@ function readDish(obj: Record<string, unknown>, fallbackName: string): PastedDis
       const keyUnit = canonUnit(unit), valueUnit = canonUnit(val?.unit ?? null);
       if (keyUnit !== null && valueUnit !== null && keyUnit !== valueUnit) { dish.ignored.push(rawKey); continue; }
       const u = keyUnit ?? valueUnit;
-      if (WEIGHT_KEYS.has(name) || SERVING_KEYS.has(name)) {
-        const grams = WEIGHT_KEYS.has(name) ? u === null || u === "g" : u === "g";
-        if (val && val.amount > 0 && grams) dish.grams ??= val.amount;
-        else dish.ignored.push(rawKey);
+      const weight = WEIGHT_KEYS.has(name) || basis?.isWeight(name, u);
+      if (weight || SERVING_KEYS.has(name)) {
+        const grams = weight ? u === null || u === "g" : u === "g";
+        if (val && val.amount > 0 && grams) {
+          if (dish.grams !== null && dish.grams !== val.amount) basis?.conflicts.push("weight");
+          dish.grams ??= val.amount;
+        } else dish.ignored.push(rawKey);
         continue;
       }
       const match = matchHeader(u ? `${name} (${u})` : name);
       if (!match || match.kind !== "nutrient" || !val) { dish.ignored.push(rawKey); continue; }
-      if (seen.has(match.nutrientId)) continue; // "calories" and "energy_kcal" both: the first stands
-      seen.add(match.nutrientId);
       const amount = match.convertFrom
         ? convertMass(val.amount, match.convertFrom, ownUnit(match.nutrientId))
         : val.amount;
+      if (!Number.isFinite(amount)) { dish.ignored.push(rawKey); continue; }
+      const previous = seen.get(match.nutrientId);
+      if (previous !== undefined) {
+        if (previous !== amount) basis?.conflicts.push(match.label);
+        continue;
+      }
+      seen.set(match.nutrientId, amount);
       dish.nutrients.push({ nutrient_id: match.nutrientId, amount, label: match.label });
     }
   };
@@ -180,10 +194,48 @@ function ownUnit(id: number): "g" | "mg" | "ug" {
   return u === "mg" ? "mg" : u === "µg" ? "ug" : "g";
 }
 
+const HTML_ENTITIES: Record<string, string> = {
+  nbsp: " ",
+  quot: "\"",
+  apos: "'",
+  lt: "<",
+  gt: ">",
+  amp: "&",
+};
+
+/**
+ * Strip clipboard and Markdown noise (HTML entities like `&#x20;`, hard
+ * line-break backslashes like `{\`, Markdown-escaped punctuation like `\{` or
+ * `protein\_g`, zero-width spaces, non-breaking spaces, and smart quotes)
+ * before extracting JSON. Valid JSON escapes (`\"`, `\\`, `\n`, `\uXXXX`, etc.)
+ * are preserved untouched.
+ */
+export function cleanPastedJson(raw: string): string {
+  return raw
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const cp = parseInt(hex, 16);
+      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
+    })
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const cp = parseInt(dec, 10);
+      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
+    })
+    .replace(/&(nbsp|quot|apos|lt|gt|amp);/gi, (_, name: string) => HTML_ENTITIES[name.toLowerCase()] ?? "")
+    .replace(/[\u200B-\u200D\u2060\uFEFF]/g, "")
+    .replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ")
+    .replace(/[\u201C\u201D]/g, "\"")
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/\\[ \t]*(?=\r?\n)/g, "")
+    .replace(/\\([{}[\]_,:\-.*()#])/g, "$1")
+    .replace(/([{\[,])\s*\\(?=\s*["{\[])/g, "$1 ")
+    .replace(/\\(?=\s*[}\]])/g, "");
+}
+
 /** The JSON in a reply, block by block: code fences and prose around them are dropped. */
 function extractJson(raw: string): string[] {
-  const fenced = [...raw.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)].map((m) => m[1]);
-  const blocks = fenced.length > 0 ? fenced : [raw];
+  const cleaned = cleanPastedJson(raw);
+  const fenced = [...cleaned.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)].map((m) => m[1]);
+  const blocks = fenced.length > 0 ? fenced : [cleaned];
   const out: string[] = [];
   for (const b of blocks) {
     const s = b.trim();
@@ -194,6 +246,18 @@ function extractJson(raw: string): string[] {
     if (end > start) out.push(s.slice(start, end + 1));
   }
   return out;
+}
+
+function parseJsonBlock(block: string): unknown {
+  try {
+    return JSON.parse(block);
+  } catch {
+    let repaired = block.replace(/,\s*([}\]])/g, "$1");
+    if (/^\s*[{\[]\s*\\"/.test(repaired)) {
+      repaired = repaired.replace(/\\"/g, "\"").replace(/\\\\/g, "\\");
+    }
+    return JSON.parse(repaired);
+  }
 }
 
 /** The dishes one parsed value holds: a dish, a list of them, or a list under a key. */
@@ -209,19 +273,28 @@ function entriesOf(data: unknown): unknown[] {
   return [data];
 }
 
-export function parsePastedDishes(raw: string): PasteResult {
+/** Read the reply once, retaining the original keys for dish-specific fields. */
+export function dishObjects(raw: string):
+  | { ok: true; objects: Record<string, unknown>[] }
+  | { ok: false; error: string } {
   if (raw.trim() === "") return { ok: false, error: "" };
   const blocks = extractJson(raw);
   if (blocks.length === 0) return { ok: false, error: "No JSON found in what was pasted." };
   const entries: unknown[] = [];
   for (const b of blocks) {
     try {
-      entries.push(...entriesOf(JSON.parse(b)));
+      entries.push(...entriesOf(parseJsonBlock(b)));
     } catch {
       return { ok: false, error: "That JSON doesn’t read — it may have been cut off." };
     }
   }
-  const objects = entries.filter(isPlainObject);
+  return { ok: true, objects: entries.filter(isPlainObject) };
+}
+
+export function parsePastedDishes(raw: string): PasteResult {
+  const result = dishObjects(raw);
+  if (!result.ok) return result;
+  const { objects } = result;
   const read = objects.map((d, i) => readDish(d, objects.length > 1 ? `Dish ${i + 1}` : "Dish"));
   const dishes: PastedDish[] = [];
   const skipped: string[] = [];

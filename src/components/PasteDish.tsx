@@ -4,6 +4,7 @@ import type { Meal, Origin } from "../types";
 import { LABEL_NUTRIENTS } from "../types";
 import type { PastedNutrient } from "../lib/pastedDish";
 import { DISH_PROMPT, parsePastedDishes } from "../lib/pastedDish";
+import { copyText } from "../lib/copyText";
 import TagPicker from "./TagPicker";
 import Info from "./Info";
 
@@ -27,6 +28,7 @@ export default function PasteDish(p: {
   date: string;
   meal: Meal;
   onLogged: () => void;
+  onChanged?: () => void;
 }) {
   const [raw, setRaw] = useState("");
   const parsed = useMemo(() => parsePastedDishes(raw), [raw]);
@@ -55,6 +57,7 @@ export default function PasteDish(p: {
   const [copied, setCopied] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [partial, setPartial] = useState(0);
 
   async function copyPrompt() {
     setError(null);
@@ -65,6 +68,7 @@ export default function PasteDish(p: {
   async function add() {
     setSaving(true);
     setError(null);
+    setPartial(0);
     try {
       const summary = await importLogRows(
         dishes.map((d, i) => ({
@@ -81,9 +85,17 @@ export default function PasteDish(p: {
         })),
       );
       if (summary.failed.length > 0) {
-        setError(summary.failed.map((f) => f.reason).join(" "));
-        // Some may have landed; the day has to show those either way.
-        if (summary.imported > 0) p.onLogged();
+        const details = summary.failed.map((f) => f.reason).join(" ");
+        if (summary.imported > 0) {
+          setPartial(summary.imported);
+          setError(
+            `${summary.imported} ${summary.imported === 1 ? "dish" : "dishes"} added, ` +
+              `but ${summary.failed.length} could not be added: ${details}`,
+          );
+          p.onChanged?.();
+        } else {
+          setError(details);
+        }
         return;
       }
       setRaw("");
@@ -120,7 +132,7 @@ export default function PasteDish(p: {
       <textarea
         className={`field paste__text${dishes.length > 0 ? " is-read" : ""}`}
         value={raw}
-        onChange={(e) => { setRaw(e.target.value); setNames({}); setPlaceTyped(null); setPlacesTyped({}); setError(null); }}
+        onChange={(e) => { setRaw(e.target.value); setNames({}); setPlaceTyped(null); setPlacesTyped({}); setError(null); setPartial(0); }}
         placeholder={'{"name": "Paneer tikka", "calories": 540, …}'}
         aria-label="The dish's nutrition, as JSON"
         spellCheck={false}
@@ -176,6 +188,11 @@ export default function PasteDish(p: {
       {error && <p className="alert" role="alert">{error}</p>}
 
       <div className="commit">
+        {partial > 0 && (
+          <button type="button" className="btn btn--quiet" onClick={p.onLogged}>
+            Done
+          </button>
+        )}
         <button className="btn" style={{ marginLeft: "auto" }} onClick={add}
           disabled={saving || dishes.length === 0}>
           {saving ? "Adding…" : `Add to ${p.meal}`}
@@ -203,39 +220,4 @@ function figure(n: PastedNutrient): string {
   if (n.nutrient_id === 1008) return `${amount}\u00a0kcal`;
   const unit = LABEL_NUTRIENTS.find((l) => l.id === n.nutrient_id)?.unit ?? "";
   return `${amount}\u00a0${unit}\u00a0${(SHORT[n.nutrient_id] ?? n.label.toLowerCase()).replace(/ /g, "\u00a0")}`;
-}
-
-/**
- * Put text on the clipboard, from the tap that asked for it.
- *
- * Android's WebView refuses the Clipboard API outright ("Write permission
- * denied"), even inside a tap, while the old copy command still reaches the
- * system clipboard from a selected, off-screen field. So the API first, where
- * a browser or the Mac grants it, and the copy command after. Focus goes back
- * where it was, so the keyboard does not spring up or move.
- */
-async function copyText(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    const was = document.activeElement as HTMLElement | null;
-    const box = document.createElement("textarea");
-    box.value = text;
-    box.readOnly = true;
-    box.setAttribute("aria-hidden", "true");
-    box.style.cssText = "position:fixed;top:0;left:-9999px;opacity:0;";
-    document.body.appendChild(box);
-    box.select();
-    box.setSelectionRange(0, text.length);
-    let ok = false;
-    try {
-      ok = document.execCommand("copy");
-    } catch {
-      ok = false;
-    }
-    box.remove();
-    was?.focus?.();
-    return ok;
-  }
 }
