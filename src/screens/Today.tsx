@@ -216,11 +216,13 @@ export default function Today(p: Props) {
     const at = d.before === null ? there.length : there.indexOf(d.before);
     const next = [...there.slice(0, at), id, ...there.slice(at)];
     if (from === d.meal && next.join() === food.filter((x) => x.meal === from).map((x) => x.id).join()) return;
+    setSelError(null);
     try {
       if (from !== d.meal) await moveEntries([id], p.date, d.meal);
       await reorderEntries(next);
     } catch (err) {
       setSelError(String(err));
+      return;
     }
     onChanged();
     if (from !== d.meal) {
@@ -287,11 +289,24 @@ export default function Today(p: Props) {
 
   async function removePicked() {
     const from = acting;
+    const removed: LogEntry[] = [];
     setBusy(true);
     setSelError(null);
     try {
-      for (const e of from) await deleteLogEntry(e.id);
+      for (const e of from) {
+        await deleteLogEntry(e.id);
+        removed.push(e);
+      }
     } catch (err) {
+      if (removed.length > 0) {
+        announce({
+          message: `Removed ${many(removed.length)}`,
+          undo: async () => {
+            for (const e of removed) await restoreLogEntry(e.id);
+            onChanged();
+          },
+        });
+      }
       setSelError(String(err));
       onChanged();
       return;

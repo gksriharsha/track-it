@@ -34,6 +34,8 @@ export default function ActivityTrends(p: {
 
   useEffect(() => {
     let live = true;
+    setData(null);
+    setError(null);
     getActivityRange(p.from, p.to)
       .then((d) => { if (live) { setData(d); setError(null); } })
       .catch((e) => { if (live) setError(String(e)); });

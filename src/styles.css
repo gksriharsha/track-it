@@ -3881,7 +3881,7 @@ b, strong, th { font-weight: 600; }
 @media (hover: hover) { .food__icon:hover:not(:disabled) { background: var(--sunken); color: var(--ink); } }
 /* What adds a food that is not here yet: two named buttons over the field,
    never icons inside it (the field's own controls only find). */
-.food__adds { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s2); margin-bottom: var(--s2); }
+.food__adds { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s2); margin-bottom: var(--s2); }
 .food__add {
   display: flex; align-items: center; justify-content: center; gap: 6px;
   min-height: var(--btn-h); padding: 0 var(--s2); border-radius: var(--r-md);

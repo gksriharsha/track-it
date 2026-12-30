@@ -141,7 +141,7 @@ export default function Bottles(p: Props) {
         </div>
       ) : (
         <>
-          {bottles.length === 0 && (
+          {!error && bottles.length === 0 && (
             <div className="empty">
               <h3>Nothing weighed yet</h3>
           <p>Weigh it once full, then log water by weighing it again.</p>
@@ -161,7 +161,7 @@ export default function Bottles(p: Props) {
         </>
       )}
 
-      <Sheet open={form.value !== null} onClose={form.hide}
+      <Sheet open={form.value !== null} onClose={() => { cancelEdit(); form.hide(); }}
         title={editing ? `Re-weigh ${editing.name}` : "Weigh a new bottle"}>
         {error && <p className="alert" role="alert">{error}</p>}
         <div className="bform">

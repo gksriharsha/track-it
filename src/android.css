@@ -48,7 +48,11 @@
 :root[data-platform="android"] .sheet__close svg { position: relative; }
 :root[data-platform="android"] .sheet__close:active::before { background: var(--accent-wash); }
 :root[data-platform="android"] .toast {
-  bottom: max(calc(var(--bar-h) + 16px + var(--safe-bottom)), calc(var(--dock-top, 0px) + 8px));
+  bottom: max(
+    calc(var(--bar-h) + 16px + var(--safe-bottom)),
+    calc(var(--dock-top, 0px) + 8px),
+    calc(var(--sys-ime, 0px) + 16px)
+  );
   left: calc(var(--safe-left) + var(--s4)); right: calc(var(--safe-right) + var(--s4));
   width: auto; max-width: 520px; margin-inline: auto;
 }

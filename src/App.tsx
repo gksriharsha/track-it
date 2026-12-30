@@ -905,6 +905,12 @@ function Shell() {
     go("foods", { ...(tab === "foods" && route.q !== null ? { q: route.q, asked: route.asked } : {}), sheet: "paste" });
   };
 
+  const openJson = () => {
+    if (new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("sheet") === "home-dish") return;
+    if (tab !== "foods" || route.pick !== null) go("foods");
+    go("foods", { ...(tab === "foods" && route.q !== null ? { q: route.q, asked: route.asked } : {}), sheet: "home-dish" });
+  };
+
   const commands: Command[] = [
     { id: "go-statistics", label: "Trends", hint: TAB_HINT.statistics, group: "Go to", run: () => toTab("statistics") },
     ...TABS.map((t) => ({
@@ -917,6 +923,7 @@ function Shell() {
     { id: "add", label: "Add food", hint: "search, weigh and log", group: "Do", run: () => open("foods") },
     { id: "add-activity", label: "Add activity", hint: "a walk, a class, a gym session", group: "Do", run: () => open("foods", { pick: "activity" }) },
     // The Food screen's two ways of adding, by the names its buttons give them.
+    { id: "json-food", label: "Paste AI JSON", hint: "ChatGPT/LLM nutrition estimate, saved per 100 g", group: "Do", run: openJson },
     { id: "new-own", label: "Packaged food", hint: "from the pack in front of you", group: "Do", run: () => open("custom-food", { from: "custom-foods" }) },
     { id: "restaurant", label: "Restaurant food", hint: "a chain's menu, or a pasted estimate", group: "Do", run: openRestaurant },
     { id: "prev", label: "Previous day", hint: humanDate(shiftIso(date, -1)), group: "Do", run: () => { setDate(shiftIso(date, -1)); toTab("today"); } },

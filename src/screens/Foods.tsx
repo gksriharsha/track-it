@@ -20,6 +20,7 @@ import {
   deleteLogEntry,
   frequentFoods,
   searchPortions,
+  recentHomeDishes,
   recentRestaurantDishes,
   scanBarcode,
   humanDate,
@@ -69,6 +70,7 @@ import { editedPortion, pickFood, trayUnit, type TrayItem } from "../lib/foodTra
 import { useAnnounce } from "../components/UndoBar";
 import CameraCapture from "../components/CameraCapture";
 import MenuPicker from "../components/MenuPicker";
+import HomeDish from "../components/HomeDish";
 import ActivityPane from "./Activity";
 import ScreenHead from "../components/ScreenHead";
 import Glyph from "../components/Glyph";
@@ -83,13 +85,14 @@ import type { Weighed } from "../components/WeightField";
 import "./Foods.android.css";
 
 /*
-  What the two ways of adding do, said where the buttons' nouns alone could
+  What the ways of adding do, said where the buttons' nouns alone could
   read as filters on the search beside them. A title, so the accessible name
   stays the visible words (voice control says "Packaged food") and the purpose
   is still read out and shown on hover.
 */
 const ADD_PACKAGED = "Add a food from its pack";
 const ADD_RESTAURANT = "Log a dish from a chain's menu or a pasted estimate";
+const ADD_HOME = "Paste JSON for a home-cooked dish and weigh your serving";
 
 /** Where a restaurant dish came from, when the user named the place. */
 function placeOf(f: FrequentFood): string | null {
@@ -107,17 +110,6 @@ function CameraGlyph() {
   );
 }
 
-/** A clipboard: a restaurant dish, from an estimate pasted in. */
-function ClipGlyph() {
-  return (
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-      strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <rect x="5.5" y="4.5" width="13" height="16" rx="1.6" />
-      <path d="M9.5 4.5V3.6c0-.3.3-.6.6-.6h3.8c.3 0 .6.3.6.6v.9" />
-      <path d="M9 10h6M9 13.5h6M9 17h3.5" />
-    </svg>
-  );
-}
 
 interface Props {
   date: string;
@@ -210,6 +202,7 @@ export default function Foods(p: Props) {
   const [quick, setQuick] = useState<FrequentFood[]>([]);
   /** Restaurant dishes had lately, for "From restaurants" (see loadQuick). */
   const [dishes, setDishes] = useState<FrequentFood[]>([]);
+  const [savedEstimates, setSavedEstimates] = useState<FrequentFood[]>([]);
   /* One tap writes the food at the weight printed on its button, and the way
      back out sits over the screen for eight seconds. `p.onLogged` is
      deliberately NOT called: that navigates to Today, and a person logging
@@ -396,6 +389,7 @@ export default function Foods(p: Props) {
   const amountSheet = useHashSheet("sheet", "amount");
   /** A dish someone else made, from an assistant's estimate pasted in. */
   const pasteSheet = useHashSheet("sheet", "paste");
+  const homeSheet = useHashSheet("sheet", "home-dish");
   const wide = useMedia("(min-width: 1080px)");
   const keys = !useMedia("(hover: hover) and (pointer: fine)");
   const [recipes, setRecipes] = useState<Recipe[]>([]);
@@ -453,8 +447,9 @@ export default function Foods(p: Props) {
     serving says and the food it stands in for — until one handful of it is
     weighed, which is then kept as any measure of the user's own is.
   */
+  const homeEstimate = pickedCustom && isHomeEstimate(pickedCustom.food);
   const handKey = pickedCustom
-    ? (pickedCustom.food.serving_ml != null || isRestaurantDish(pickedCustom.food)
+    ? (pickedCustom.food.serving_ml != null || isRestaurantDish(pickedCustom.food) || homeEstimate
       || pickedCustom.food.piece_noun?.trim().toLowerCase() === HANDFUL ? null : `custom:${pickedCustom.food.id}`)
     : picked && !typical ? `food:${picked.fdc_id}` : null;
   const ownKey = measureKey ?? handKey;
@@ -468,8 +463,8 @@ export default function Foods(p: Props) {
       : handful([picked?.description ?? ""], picked?.portions ?? []);
   const guess: Measure | null = handKey !== null && guessed !== null
     ? { food: handKey, noun: HANDFUL, grams: guessed.grams, ladle: null, ladles: null } : null;
-  /* A ladle measures any dish out of a pot. A piece of fruit is not ladled. */
-  const ladles = pickedCook || pickedRecipe
+  /* A ladle measures any dish out of a pot, a recipe, or a saved AI/home estimate. */
+  const ladles = pickedCook || pickedRecipe || homeEstimate
     ? measures.filter((m) => m.food === ANY_FOOD && !own.some((o) => o.noun === m.noun)) : [];
   const countable = ownKey ? [...own, ...ladles, ...(guess ? [guess] : [])] : [];
   const measure = countable.find((m) => m.noun === by) ?? countable[0] ?? null;
@@ -527,7 +522,7 @@ export default function Foods(p: Props) {
   const [pickedBottle, setPickedBottle] = useState<Bottle | null>(null);
   /** What the bottle reads right now — the number the backend subtracts from
    * its registered full weight. Defaults to empty, the common case. */
-  const [currentG, setCurrentG] = useState("0");
+  const [currentG, setCurrentG] = useState("");
 
   /**
    * Pre-fill the tags from the user's OWN last answer for this exact food.
@@ -611,6 +606,9 @@ export default function Foods(p: Props) {
     recentRestaurantDishes(8)
       .then((d) => { if (mine === quickSeq.current) setDishes(d); })
       .catch(() => { if (mine === quickSeq.current) setDishes([]); });
+    recentHomeDishes(8)
+      .then((d) => { if (mine === quickSeq.current) setSavedEstimates(d); })
+      .catch(() => { if (mine === quickSeq.current) setSavedEstimates([]); });
   }, [p.meal]);
 
   useEffect(() => {
@@ -805,6 +803,7 @@ export default function Foods(p: Props) {
   useEffect(() => {
     if (!p.active) return;
     listVessels().then(setVessels).catch((e) => setError(String(e)));
+    listMeasures().then(setMeasures).catch(() => undefined);
     // The trip out may have been to the cook sheet, and the whole point of that
     // trip is that a pot now exists. Without this the Available tab would not
     // appear until the user happened to switch tabs — and Foods is one of the
@@ -826,6 +825,20 @@ export default function Foods(p: Props) {
     const timer = setTimeout(() => runSearch(q), 160);
     return () => clearTimeout(timer);
   }, [query, runSearch]);
+
+  async function openSavedEstimate(f: FrequentFood) {
+    if (!f.custom_food_id) return;
+    clearPicks();
+    try {
+      const d = await getCustomFoodDetail(f.custom_food_id);
+      setPicked(null);
+      setPickedCustom(d);
+      setShowPanel(false);
+      startOwn(d);
+      openAmount();
+      await recall({ customFoodId: f.custom_food_id });
+    } catch (e) { setError(String(e)); }
+  }
 
   async function pick(hit: FoodHit) {
     clearPicks();
@@ -916,6 +929,14 @@ export default function Foods(p: Props) {
    * can. A starting figure, to be typed over.
    */
   function startOwn(d: CustomFoodDetail) {
+    if (isHomeEstimate(d.food)) {
+      // The estimate may cover a whole pot. Never suggest that as a serving.
+      const last = hadBefore.get(`custom:${d.food.id}`)?.last_grams;
+      setReadout({ digits: last ? digitsOf(last) : "", from: "guess" });
+      setTicked([]);
+      setCounting(false);
+      return;
+    }
     const byPiece = d.food.serving_pieces != null && !!d.food.piece_noun;
     if (!byPiece && d.food.serving_ml == null && !isRestaurantDish(d.food)) {
       startCount(`custom:${d.food.id}`, round(d.food.serving_g));
@@ -1189,8 +1210,20 @@ export default function Foods(p: Props) {
   async function commitWater() {
     if (!pickedBottle) return;
     const g = Number(currentG);
+    const minG = pickedBottle.empty_g ?? 0;
     if (!currentG.trim() || !Number.isFinite(g) || g < 0) {
-      setError("Enter what the bottle reads now — zero if it is empty.");
+      setError(
+        minG > 0
+          ? `Enter what the bottle reads now — ${Math.round(minG)} g if it is empty.`
+          : "Enter what the bottle reads now — zero if it is empty.",
+      );
+      return;
+    }
+    if (pickedBottle.empty_g !== null && g < pickedBottle.empty_g) {
+      setError(
+        `${pickedBottle.name} reads ${Math.round(g)} g, which is less than its empty ` +
+          `weight of ${Math.round(pickedBottle.empty_g)} g.`,
+      );
       return;
     }
     if (g >= pickedBottle.full_g) {
@@ -1200,11 +1233,12 @@ export default function Foods(p: Props) {
       );
       return;
     }
+    setError(null);
     setSaving(true);
     try {
       await logWater(p.date, pickedBottle.id, g);
       setPickedBottle(null);
-      setCurrentG("0");
+      setCurrentG("");
       p.onLogged();
     } catch (e) {
       setError(String(e));
@@ -1272,10 +1306,8 @@ export default function Foods(p: Props) {
       const onward = list && getComputedStyle(list).flexDirection === "column-reverse" ? "ArrowUp" : "ArrowDown";
       const next = (activeHit + (e.key === onward ? 1 : -1) + choices.length) % choices.length;
       setActiveHit(next);
-      if (android) {
-        setKeyboardNav(true);
-        document.getElementById(`food-hit-${next}`)?.scrollIntoView({ block: "nearest" });
-      }
+      setKeyboardNav(true);
+      document.getElementById(`food-hit-${next}`)?.scrollIntoView({ block: "nearest" });
     } else if (e.key === "Enter") {
       e.preventDefault();
       choices[activeHit]?.open();
@@ -1485,7 +1517,7 @@ export default function Foods(p: Props) {
   /** A row of the list: what leads it, what it is, and what is on its right. */
   const row = (key: string, i: number | null, lead: React.ReactNode, title: string,
     sub: React.ReactNode, right: React.ReactNode, open: () => void, had?: FrequentFood) => {
-    const id = android && i !== null ? `food-hit-${i}` : undefined;
+    const id = i !== null ? `food-hit-${i}` : undefined;
     const hover = i === null ? undefined : () => { setKeyboardNav(false); setActiveHit(i); };
     const main = (
       <>
@@ -1553,7 +1585,7 @@ export default function Foods(p: Props) {
     was bought, a recipe or a pot was made here. The backend holds the same
     rule (`store::implied_origin`); this only stops the question being asked.
   */
-  const implied: Origin | null = pickedCook || pickedRecipe ? "home"
+  const implied: Origin | null = pickedCook || pickedRecipe || homeEstimate ? "home"
     : pickedCustom?.food.barcode?.trim() ? "packaged" : null;
   /* A snack is not asked where it came from, so nothing recalled for it is
      sent either. */
@@ -1633,7 +1665,7 @@ export default function Foods(p: Props) {
       </p>);
   } else if (pickedCustom) {
     const { food, nutrients, base_description, from_label, from_base, unknown } = pickedCustom;
-    const came = pickedCustom.came ?? "off the pack";
+    const came = pickedCustom.came ?? (homeEstimate ? "from an estimate" : "off the pack");
     const name = foodLabel(food);
     // A restaurant dish is counted by the portion and nothing else: its
     // serving weight is an estimate, or a stand-in 100 g, and weighing
@@ -1653,11 +1685,11 @@ export default function Foods(p: Props) {
       ? { noun: food.piece_noun, each: (food.serving_ml ?? food.serving_g) / food.serving_pieces }
       : undefined;
     const byPiece = piece !== undefined && counting && byPack && food.serving_pieces != null;
-    panel = weigh(dish
+    panel = weigh(homeEstimate ? potLead : dish
       ? <span className="lead lead--bought" aria-hidden><Glyph name="bag" size={20} /></span>
       : <span className="lead lead--own" aria-hidden>{initials(name)}</span>,
-    name, dish ? "Restaurant dish" : "Your food",
-      [byPiece
+    name, homeEstimate ? "Home estimate" : dish ? "Restaurant dish" : "Your food",
+      homeEstimate ? [] : [byPiece
         ? { label: food.serving_label ?? pieceText(food.serving_pieces ?? 0, piece.noun), amount: food.serving_pieces ?? 0 }
         : { label: said ? worded : `${worded} · ${size} ${unit}`, amount: size }],
       commitCustom,
@@ -1826,11 +1858,12 @@ export default function Foods(p: Props) {
             <div className="card__head">
               <h2 className="picked__title">{pickedBottle.name}</h2>
               <button className="link card__note"
-                onClick={() => { setPickedBottle(null); setCurrentG("0"); }}>change</button>
+                onClick={() => { setPickedBottle(null); setCurrentG(""); setError(null); }}>change</button>
             </div>
             <p className="rangenote">
-              Registered full at {Math.round(pickedBottle.full_g)} g. What it reads now,
-              subtracted from that, is what gets logged as water.
+              Registered full at {Math.round(pickedBottle.full_g)} g
+              {pickedBottle.empty_g !== null ? ` (${Math.round(pickedBottle.empty_g)} g empty)` : ""}.
+              {" "}What it reads now, subtracted from that, is what gets logged as water.
             </p>
 
             {/* No meal picker, and this is the one tab that has none.
@@ -1850,14 +1883,14 @@ export default function Foods(p: Props) {
                 className="field tnum dose__n"
                 inputMode="decimal"
                 value={currentG}
-                onChange={(e) => setCurrentG(e.target.value)}
+                onChange={(e) => { setCurrentG(e.target.value); setError(null); }}
                 onKeyDown={(e) => e.key === "Enter" && commitWater()}
                 aria-label="What the bottle reads now, in grams"
               />
               <span className="dose__unit">g</span>
               {currentG.trim() !== "" &&
                 Number.isFinite(Number(currentG)) &&
-                Number(currentG) >= 0 &&
+                Number(currentG) >= (pickedBottle.empty_g ?? 0) &&
                 Number(currentG) < pickedBottle.full_g && (
                   <span className="dose__note">
                     {/*
@@ -1874,6 +1907,15 @@ export default function Foods(p: Props) {
                   </span>
                 )}
             </div>
+            {pickedBottle.empty_g !== null &&
+              currentG.trim() !== "" &&
+              Number.isFinite(Number(currentG)) &&
+              Number(currentG) < pickedBottle.empty_g && (
+                <p className="alert" role="alert">
+                  {pickedBottle.name} weighs {Math.round(pickedBottle.empty_g)} g empty — enter at least{" "}
+                  {Math.round(pickedBottle.empty_g)} g.
+                </p>
+              )}
 
             {/* "Add to the day", not "Add to breakfast": there is no sitting
                 to add it to. */}
@@ -1898,7 +1940,11 @@ export default function Foods(p: Props) {
             <div className="rows">
               {bottles.map((b) => (
                 <button className="row" key={b.id} style={{ gridTemplateColumns: "1fr auto" }}
-                  onClick={() => { setPickedBottle(b); setCurrentG("0"); }}>
+                  onClick={() => {
+                    setPickedBottle(b);
+                    setCurrentG(b.empty_g !== null && b.empty_g > 0 ? String(b.empty_g) : "0");
+                    setError(null);
+                  }}>
                   <span className="row__main">
                     <span className="row__title">{b.name}</span>
                     <span className="row__sub">full at {Math.round(b.full_g)} g</span>
@@ -1945,6 +1991,19 @@ export default function Foods(p: Props) {
                   {/* A restaurant dish had before, again in one tap, from its
                       first order on: the usual list waits for a habit. One
                       already in that list is not offered twice. */}
+                  {savedEstimates.length > 0 && (
+                    <section className="food__sec" aria-label="Saved AI dishes">
+                      <h2 className="food__h">Saved AI dishes</h2>
+                      <div className="tiles">
+                        {savedEstimates.map((f) => row(`est-${f.custom_food_id ?? f.key}`, null,
+                          <span className="lead lead--own" aria-hidden><Glyph name="pot" size={20} /></span>,
+                          displayName(f),
+                          f.brand ? `${f.brand} · last ${f.last_amount_label}` : `Saved per 100 g · last ${f.last_amount_label}`,
+                          chev, () => void openSavedEstimate(f), f))}
+                      </div>
+                    </section>
+                  )}
+
                   {fromRestaurants.length > 0 && (
                     <section className="food__sec" aria-label="From restaurants">
                       <h2 className="food__h">From restaurants</h2>
@@ -1964,8 +2023,8 @@ export default function Foods(p: Props) {
                     </section>
                   )}
 
-                  {cooks.length === 0 && quick.length === 0 && fromRestaurants.length === 0
-                    && recipes.length === 0 && supplements.length === 0 && (
+                  {cooks.length === 0 && quick.length === 0 && savedEstimates.length === 0
+                    && fromRestaurants.length === 0 && recipes.length === 0 && supplements.length === 0 && (
                     <div className="empty">
                       <h3>What did you eat?</h3>
                       <p>
@@ -2007,12 +2066,13 @@ export default function Foods(p: Props) {
                     <>
                       <h3>No matches for “{query.trim()}”</h3>
                       <p>Try a simpler word.</p>
-                      {/* The two ways of adding, by the names the dock gives
-                          them above the field. A dish searched for and not
-                          found is the likeliest thing to have been ordered. */}
+                      {/* Keep the same options available after a search without hits. */}
                       <div className="empty__acts">
-                        <button className="btn" onClick={pasteSheet.show} title={ADD_RESTAURANT}>
-                          <ClipGlyph /> Restaurant food
+                        <button className="btn" onClick={homeSheet.show} title={ADD_HOME}>
+                          <Glyph name="braces" /> Paste JSON
+                        </button>
+                        <button className="btn btn--quiet" onClick={pasteSheet.show} title={ADD_RESTAURANT}>
+                          <Glyph name="bag" /> Restaurant menu
                         </button>
                         <button className="btn btn--quiet" onClick={() => p.onCreateCustomFood()}
                           title={ADD_PACKAGED}>
@@ -2076,15 +2136,17 @@ export default function Foods(p: Props) {
                       </div>
                     </section>
                   )}
-                  {/* The dock's two ways of adding stand aside while results
+                  {/* The dock's ways of adding stand aside while results
                       show, so the foot of the list carries them. */}
                   <p className="food__foot">
                     {!android && "Not what you had? "}
+                    <button className="link" onClick={homeSheet.show} title={ADD_HOME}>Paste JSON</button>
+                    {!android && " · "}
                     <button className="link" onClick={() => p.onCreateCustomFood()}
                       title={ADD_PACKAGED}>Packaged food</button>
-                    {!android && " or "}
+                    {!android && " · "}
                     <button className="link" onClick={pasteSheet.show}
-                      title={ADD_RESTAURANT}>Restaurant food</button>
+                      title={ADD_RESTAURANT}>Restaurant menu</button>
                   </p>
                 </div>
               )}
@@ -2143,12 +2205,15 @@ export default function Foods(p: Props) {
               )}
               {!typed && (
                 <div className="food__adds">
+                  <button className="food__add" onClick={homeSheet.show} title={ADD_HOME}>
+                    <Glyph name="braces" /> Paste JSON
+                  </button>
                   <button className="food__add" onClick={() => p.onCreateCustomFood()}
                     title={ADD_PACKAGED}>
                     <CameraGlyph /> Packaged food
                   </button>
                   <button className="food__add" onClick={pasteSheet.show} title={ADD_RESTAURANT}>
-                    <ClipGlyph /> Restaurant food
+                    <Glyph name="bag" /> Restaurant menu
                   </button>
                 </div>
               )}
@@ -2163,7 +2228,7 @@ export default function Foods(p: Props) {
                   className="food__input"
                   placeholder="Search foods"
                   value={query}
-                  onChange={(e) => setQuery(e.target.value)}
+                  onChange={(e) => { setQuery(e.target.value); setScanCode(null); }}
                   onKeyDown={onSearchKey}
                   /* A keyboard sprung on arrival would cover what is to hand,
                      which is the point of the screen on a phone. */
@@ -2177,7 +2242,7 @@ export default function Foods(p: Props) {
                 />
                 {query !== "" && (
                   <button className="food__icon" aria-label="Clear the search" title="Clear the search"
-                    onClick={() => { setQuery(""); searchRef.current?.focus(); }}>
+                    onClick={() => { setQuery(""); setScanCode(null); searchRef.current?.focus(); }}>
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                       strokeWidth="2" strokeLinecap="round" aria-hidden>
                       <path d="M7 7l10 10M17 7L7 17" />
@@ -2252,6 +2317,22 @@ export default function Foods(p: Props) {
         <MenuPicker date={p.date} meal={p.meal} onLogged={p.onLogged} />
       </Sheet>
 
+      <HomeDish open={p.active && homeSheet.open} onClose={homeSheet.hide}
+        date={p.date} meal={p.meal} search={query.trim()} vessels={vessels}
+        ladles={measures.filter((m) => m.food === ANY_FOOD)}
+        onManageVessels={p.onManageVessels}
+        onLogged={(id, name, grams, closeSheet = true) => {
+          if (closeSheet) p.onLogged();
+          else {
+            changedRef.current();
+            loadQuick();
+          }
+          announce({
+            message: `${name}, ${grams.toLocaleString()} g added to ${p.meal} & saved per 100 g`,
+            undo: async () => { await deleteLogEntry(id); changedRef.current(); loadQuick(); },
+          });
+        }} />
+
       {/* How much, over the list, wherever the panel does not fit beside it. */}
       {!wide && (
         <Sheet open={amountSheet.open && panel !== null} onClose={amountSheet.hide}
@@ -2288,6 +2369,10 @@ export default function Foods(p: Props) {
 /** A restaurant dish pasted in from an estimate: see `restaurant_dish` in store.rs. */
 function isRestaurantDish(f: CustomFood): boolean {
   return !!f.import_only && f.serving_pieces != null;
+}
+
+function isHomeEstimate(f: CustomFood): boolean {
+  return !!f.import_only && f.serving_pieces == null && f.serving_label === "Home estimate";
 }
 
 /** One line of a custom food's panel, per 100 g, with where its value came from. */

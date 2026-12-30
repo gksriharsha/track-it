@@ -40,6 +40,7 @@ export default function ImportData(p: Props) {
   const pickId = useRef(0);
 
   const [fileName, setFileName] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
   const [parsing, setParsing] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
   const [report, setReport] = useState<ParseReport | null>(null);
@@ -56,6 +57,7 @@ export default function ImportData(p: Props) {
   function reset() {
     pickId.current += 1;
     setFileName(null);
+    setDragging(false);
     setParsing(false);
     setParseError(null);
     setReport(null);
@@ -164,10 +166,27 @@ export default function ImportData(p: Props) {
           <button
             className="imp-drop"
             type="button"
+            style={dragging ? { borderColor: "var(--accent)", color: "var(--ink)" } : undefined}
             onClick={() => fileInput.current?.click()}
+            onDragOver={(e) => {
+              e.preventDefault();
+              if (!parsing && !dragging) setDragging(true);
+            }}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragging(false);
+              if (parsing) return;
+              const f = e.dataTransfer.files?.[0];
+              if (f) void pick(f);
+            }}
             disabled={parsing}
           >
-            <span className="imp-drop__take">{parsing ? "Reading…" : "Choose a .csv or .xlsx file"}</span>
+            <span className="imp-drop__take">
+              {parsing ? "Reading…" : dragging ? "Drop to read this file" : "Choose or drop a .csv or .xlsx file"}
+            </span>
             <span className="imp-drop__hint">A date on each row, and any nutrients</span>
           </button>
         ) : (

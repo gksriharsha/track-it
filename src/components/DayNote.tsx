@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getDayNote, getReaction, humanDate, setDayNote, setReaction } from "../api";
 import Info from "./Info";
+import { useAnnounce } from "./UndoBar";
 
 /**
  * The day in the user's own words.
@@ -32,10 +33,18 @@ export default function DayNote({ date }: { date: string }) {
   const [draft, setDraft] = useState<string | null>(null);
   const [status, setStatus] = useState<"idle" | "saving" | "kept">("idle");
   const [error, setError] = useState<string | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [reload, setReload] = useState(0);
   /** The field, opened by "Add a note" on a day with none yet. */
   const [writing, setWriting] = useState(false);
   /** Marked as a day with a reaction; null until read. What happened goes in the note. */
   const [reaction, setHad] = useState<boolean | null>(null);
+  const announce = useAnnounce();
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   useEffect(() => {
     let live = true;
@@ -86,17 +95,23 @@ export default function DayNote({ date }: { date: string }) {
       setStatus("kept");
       setError(null);
     } catch (e) {
-      if (stored.current?.date !== at.date) return;
+      const msg = `Couldn’t save note for ${humanDate(at.date)}: ${String(e)}`;
+      if (!mounted.current || stored.current?.date !== at.date) {
+        announce({ message: msg });
+        if (mounted.current) setError(msg);
+        return;
+      }
       setStatus("idle");
       setError(String(e));
     }
-  }, []);
+  }, [announce]);
 
   /* Read the day arrived at, and write the day being left. */
   useEffect(() => {
     let live = true;
     setStatus("idle");
     setError(null);
+    setLoadFailed(false);
     setWriting(false);
     getDayNote(date)
       .then((body) => {
@@ -107,13 +122,17 @@ export default function DayNote({ date }: { date: string }) {
         // losing it would silently delete a sentence.
         setDraft((d) => (d === null ? body ?? "" : d));
       })
-      .catch((e) => { if (live) setError(String(e)); });
+      .catch((e) => {
+        if (!live) return;
+        setLoadFailed(true);
+        setError(String(e));
+      });
     return () => {
       live = false;
       void flush();
       setDraft(null);
     };
-  }, [date, flush]);
+  }, [date, reload, flush]);
 
   /*
     A pause is a save. Long enough that it is not a write per keystroke, short
@@ -154,6 +173,8 @@ export default function DayNote({ date }: { date: string }) {
         )}
         {status !== "idle" ? (
           <span className="day-sec__aside">{status === "saving" ? "Saving…" : "Saved"}</span>
+        ) : !open && loadFailed ? (
+          <button className="link day-sec__aside" onClick={() => setReload((n) => n + 1)}>Retry</button>
         ) : !open && draft !== null ? (
           <button className="link day-sec__aside" onClick={() => setWriting(true)}>Add a note</button>
         ) : null}

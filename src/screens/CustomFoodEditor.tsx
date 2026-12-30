@@ -458,6 +458,8 @@ export default function CustomFoodEditor(p: Props) {
     setOrder(d.order ?? null);
   }, []);
 
+  const initialBarcode = p.id === null ? (p.barcode ?? "") : "";
+
   // One place decides what the form starts as: an unsaved draft for this exact
   // food, the stored food, or a blank sheet. Keyed on the id so the screen
   // survives the router pointing it at a different food without a remount.
@@ -472,7 +474,7 @@ export default function CustomFoodEditor(p: Props) {
     }
     setWasRestored(false);
     if (p.id === null) {
-      const blank = blankDraft(null);
+      const blank = blankDraft(null, initialBarcode);
       apply(blank);
       setBaseline(JSON.stringify(blank));
       setLoading(false);
@@ -494,7 +496,7 @@ export default function CustomFoodEditor(p: Props) {
         setLoading(false);
       });
     return () => { live = false; };
-  }, [p.id, apply]);
+  }, [p.id, initialBarcode, apply]);
 
   // A reading belongs to the food it was taken for. The router pointing this
   // screen at a different food does not remount it, so the set is dropped here —
@@ -716,7 +718,7 @@ export default function CustomFoodEditor(p: Props) {
   if (loading) {
     return (
       <div className="screen">
-        <ScreenHead title={p.id ? "Edit food" : "New food"} />
+        <ScreenHead title={p.id ? "Edit food" : "New food"} onBack={p.onCancel} />
         <section className="card">
           {[0, 1, 2, 3].map((i) => (
             <div className="skel skel--row" key={i} style={{ width: `${90 - i * 12}%` }} />
@@ -1218,6 +1220,11 @@ export default function CustomFoodEditor(p: Props) {
       )}
 
       {error && <p className="alert" role="alert">{error}</p>}
+      {aside.error && (
+        <p className="alert" role="alert">
+          Could not load {asideTitle.toLowerCase()} photo: {aside.error}
+        </p>
+      )}
 
       {summary && (
         <p className="rangenote">
@@ -1535,9 +1542,9 @@ interface Persisted {
   order?: number[] | null;
 }
 
-const blankDraft = (forId: string | null): Persisted => ({
+const blankDraft = (forId: string | null, barcode = ""): Persisted => ({
   forId,
-  name: "", brand: "", barcode: "",
+  name: "", brand: "", barcode,
   overridesFdcId: null,
   serving: "", servingUnit: "g", pieces: "", pieceNoun: "", servingLabel: "", ingredients: "",
   photoLabel: null, photoIngredients: null,

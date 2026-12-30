@@ -109,6 +109,12 @@ export default function CorrectEntry({
     listNutrients().then(setNutrients, () => {});
   }, [load]);
 
+  useEffect(() => {
+    if (!snap) return;
+    const weighed = snap.parts.filter((x) => x.grams !== null);
+    setInPart((cur) => (weighed.some((x) => x.ordinal === cur) ? cur : (weighed[0]?.ordinal ?? 0)));
+  }, [snap]);
+
   if (error && !snap) return <p className="breakdown__note">{error}</p>;
   if (!snap) return <p className="breakdown__note">Reading what this day recorded…</p>;
 
@@ -124,6 +130,9 @@ export default function CorrectEntry({
       : measured ? "ml" : "g";
   const chosen = snap.parts[part];
   const weighedParts = snap.parts.filter((x) => x.grams !== null);
+  const activeInPart = weighedParts.some((x) => x.ordinal === inPart)
+    ? inPart
+    : (weighedParts[0]?.ordinal ?? 0);
   // Values are stored on the basis their part is measured in, and a person
   // typing a figure has to be told which. Getting this wrong by a factor of the
   // serving size is the easiest mistake available here.
@@ -198,7 +207,7 @@ export default function CorrectEntry({
         <div className="correct__block">
           <span className="correct__label">Change one ingredient, this once</span>
           <div className="correct__row">
-            <select className="field" aria-label="Which ingredient" value={inPart}
+            <select className="field" aria-label="Which ingredient" value={activeInPart}
               onChange={(ev) => { setInPart(Number(ev.target.value)); setInGrams(""); }}>
               {weighedParts.map((x) => (
                 <option key={x.ordinal} value={x.ordinal}>
@@ -215,15 +224,18 @@ export default function CorrectEntry({
               onClick={() => run(async () => {
                 const n = Number(inGrams);
                 if (!Number.isFinite(n) || n <= 0) throw new Error("that needs to be a positive number");
-                await correctComponent(entryId, inPart, n);
+                await correctComponent(entryId, activeInPart, n);
                 setInGrams("");
               })}>
               Correct
             </button>
             <button type="button" className="btn btn--quiet" disabled={busy}
               onClick={() => run(async () => {
-                await correctComponent(entryId, inPart, null);
-                setInPart(0);
+                const target = activeInPart;
+                await correctComponent(entryId, target, null);
+                const next = weighedParts.find((x) => x.ordinal !== target)?.ordinal ?? 0;
+                setInPart(next);
+                setInGrams("");
               })}>
               Leave out
             </button>

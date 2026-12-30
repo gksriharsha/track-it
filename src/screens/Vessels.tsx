@@ -52,6 +52,25 @@ export default function Vessels(p: Props) {
 
   useEffect(() => { load(); }, [load]);
 
+  useEffect(() => {
+    if (form.value === null || form.value === "new") {
+      if (editing !== null) {
+        setEditing(null);
+        setName("");
+        setGrams("");
+      }
+      return;
+    }
+    if (editing?.id === form.value) return;
+    const match = vessels.find((v) => v.id === form.value);
+    if (match) {
+      setEditing(match);
+      setName(match.name);
+      setGrams(String(match.grams));
+      setError(null);
+    }
+  }, [form.value, vessels, editing]);
+
   function edit(v: Vessel) {
     setEditing(v);
     setName(v.name);

@@ -137,7 +137,7 @@
     padding: calc(var(--safe-top) + 6px) calc(var(--safe-right) + var(--s3)) 0 calc(var(--safe-left) + var(--s3));
     background: var(--bg);
   }
-  .food__list[data-ime] :is(.food__dock, .food__body) {
+  :root[data-platform="android"] .food__list[data-ime] :is(.food__dock, .food__body) {
     position: static;
     display: flex;
     flex-direction: column;
@@ -148,19 +148,41 @@
     overflow-y: auto;
     overscroll-behavior: contain;
   }
-  .food__list[data-ime] .food__dock { order: -1; }
-  .food__list[data-ime] .food__field { order: -1; flex: none; margin-bottom: var(--s2); }
-  .food__list[data-ime] .food__adds { margin: 0; }
-  .food__list[data-ime] .food__results,
-  .food__list[data-ime] .tiles { flex-direction: column; }
-  .food__list[data-ime] .food__results > .food__foot { order: 0; }
-  .food__list[data-ime] .food__h { margin-bottom: 4px; }
-  .food__list[data-ime] :is(.food__open, .food__row) { min-height: 48px; }
-  .food__list[data-ime] :is(.food__open, button.food__row) { padding-block: 5px; }
+  :root[data-platform="android"] .food__list[data-ime] .food__dock { order: -1; }
+  :root[data-platform="android"] .food__list[data-ime] .food__field { order: -1; flex: none; margin-bottom: var(--s2); }
+  :root[data-platform="android"] .food__list[data-ime] .food__adds { margin: 0; }
+  :root[data-platform="android"] .food__list[data-ime] .food__results,
+  :root[data-platform="android"] .food__list[data-ime] .tiles { flex-direction: column; }
+  :root[data-platform="android"] .food__list[data-ime] .food__results > .food__foot { order: 0; }
+  :root[data-platform="android"] .food__list[data-ime] .food__h { margin-bottom: 4px; }
+  :root[data-platform="android"] .food__list[data-ime] :is(.food__open, .food__row) { min-height: 48px; }
+  :root[data-platform="android"] .food__list[data-ime] :is(.food__open, button.food__row) { padding-block: 5px; }
   :root[data-platform="android"] .food__list[data-ime] [id^="food-hit-"] { scroll-margin-block: 0; }
 }
 @media (orientation: landscape) and (min-width: 540px) and (max-width: 685px) {
-  .food__list[data-ime] .food__row .lead { display: none; }
-  .food__list[data-ime] .food__open { grid-template-columns: minmax(0, 1fr); }
-  .food__list[data-ime] button.food__row { grid-template-columns: minmax(0, 1fr) auto; }
+  :root[data-platform="android"] .food__list[data-ime] .food__row .lead { display: none; }
+  :root[data-platform="android"] .food__list[data-ime] .food__open { grid-template-columns: minmax(0, 1fr); }
+  :root[data-platform="android"] .food__list[data-ime] button.food__row { grid-template-columns: minmax(0, 1fr) auto; }
+}
+
+/* All three ways to add food stay within reach of a thumb. */
+:root[data-platform="android"] :is(.food__adds, .food__results .food__foot) {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+:root[data-platform="android"] .food__add {
+  flex-direction: column;
+  min-height: 62px;
+  gap: 4px;
+  padding: 6px 2px;
+  font-size: clamp(12px, 3.25vw, 13.5px);
+  line-height: 1.15;
+  text-align: center;
+}
+:root[data-platform="android"] .food__results .food__foot .link { padding-inline: 2px; line-height: 1.2; }
+@media (max-width: 720px) {
+  :root[data-platform="android"] .food__body:not(.is-results) { padding-bottom: 72px; }
+}
+@media (orientation: landscape) and (min-width: 540px) and (max-height: 600px) {
+  :root[data-platform="android"] .food__list[data-ime] .food__adds { grid-template-columns: 1fr; }
+  :root[data-platform="android"] .food__list[data-ime] .food__add { flex-direction: row; min-height: 48px; }
 }

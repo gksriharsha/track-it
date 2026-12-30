@@ -89,7 +89,7 @@ export default function NutrientFoods(p: {
                     </span>
                     <span className="nval">
                       <span className="nval__amt tnum">{fmtAmount(f.amount / Math.max(1, p.days), t.magnitude)}</span>
-                      <span className="nval__ref tnum">{Math.round((f.amount / sum) * 100)}%</span>
+                      <span className="nval__ref tnum">{sum > 0 ? Math.round((f.amount / sum) * 100) : 0}%</span>
                     </span>
                   </div>
                 ))}

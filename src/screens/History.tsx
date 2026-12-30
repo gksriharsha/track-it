@@ -33,10 +33,19 @@ interface Props {
 export default function History({ onPickDate, onImport, onOpenTrends }: Props) {
   const [metric, setMetric] = useState<CalendarMetric | null>(() => isAndroid() ? "energy" : null);
   const today = todayIso();
-  const [month, setMonth] = useState(() => today.slice(0, 7)); // YYYY-MM
+  const currentMonth = today.slice(0, 7);
+  const [month, setMonth] = useState(currentMonth); // YYYY-MM
   const [preset, setPreset] = useState<Preset>("30");
   const [from, setFrom] = useState(shiftIso(today, -29));
   const [to, setTo] = useState(today);
+  function onFromChange(v: string) {
+    if (!isIsoDate(v) || v > (to || today)) return;
+    setFrom(v);
+  }
+  function onToChange(v: string) {
+    if (!isIsoDate(v) || v < from || v > today) return;
+    setTo(v);
+  }
   const [data, setData] = useState<RangeView | null>(null);
   const [monthData, setMonthData] = useState<RangeView | null>(null);
   const [activeDays, setActiveDays] = useState<ReadonlySet<string>>(new Set());
@@ -60,6 +69,7 @@ export default function History({ onPickDate, onImport, onOpenTrends }: Props) {
   }, [preset, month, from, to, today]);
 
   useEffect(() => {
+    if (!isIsoDate(range.from) || !isIsoDate(range.to) || range.from > range.to) return;
     let live = true;
     setLoading(true);
     getRange(range.from, range.to)
@@ -157,7 +167,7 @@ export default function History({ onPickDate, onImport, onOpenTrends }: Props) {
             <button
               className="stepper__seg"
               onClick={() => setMonth(shiftMonth(month, 1))}
-              disabled={month >= today.slice(0, 7)}
+              disabled={month >= currentMonth}
               aria-label="Next month"
             >
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -319,7 +329,12 @@ export default function History({ onPickDate, onImport, onOpenTrends }: Props) {
         </div>
 
         <div className="chips" style={{ marginBottom: "var(--s3)" }}>
-          {([["7", "Last 7 days"], ["30", "Last 30 days"], ["month", "This month"], ["custom", "Custom"]] as const).map(
+          {([
+            ["7", "Last 7 days"],
+            ["30", "Last 30 days"],
+            ["month", month === currentMonth ? "This month" : shortMonthLabel(month, currentMonth.slice(0, 4))],
+            ["custom", "Custom"],
+          ] as const).map(
             ([id, label]) => (
               <button key={id} className="chip" aria-pressed={preset === id} onClick={() => setPreset(id)}>
                 {label}
@@ -332,11 +347,11 @@ export default function History({ onPickDate, onImport, onOpenTrends }: Props) {
           <div className="daterange">
             <label>
               <span className="group__name">From</span>
-              <input className="field" type="date" value={from} max={to} onChange={(e) => setFrom(e.target.value)} />
+              <input className="field" type="date" value={from} max={to || today} onChange={(e) => onFromChange(e.target.value)} />
             </label>
             <label>
               <span className="group__name">To</span>
-              <input className="field" type="date" value={to} min={from} max={today} onChange={(e) => setTo(e.target.value)} />
+              <input className="field" type="date" value={to} min={from} max={today} onChange={(e) => onToChange(e.target.value)} />
             </label>
           </div>
         )}
@@ -580,9 +595,26 @@ function shiftMonth(month: string, by: number): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 }
 
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+function isIsoDate(s: string): boolean {
+  if (!ISO_DATE.test(s)) return false;
+  const [y, m, d] = s.split("-").map(Number);
+  const dt = new Date(y, m - 1, d);
+  return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
+}
+
 function monthLabel(month: string): string {
   const [y, m] = month.split("-").map(Number);
   return new Date(y, m - 1, 1).toLocaleDateString(undefined, { month: "long", year: "numeric" });
+}
+
+function shortMonthLabel(month: string, currentYear: string): string {
+  const [y, m] = month.split("-").map(Number);
+  const d = new Date(y, m - 1, 1);
+  return month.slice(0, 4) === currentYear
+    ? d.toLocaleDateString(undefined, { month: "short" })
+    : d.toLocaleDateString(undefined, { month: "short", year: "numeric" });
 }
 
 /** Week starts Monday, with leading blanks so columns line up. */

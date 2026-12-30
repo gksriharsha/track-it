@@ -32,8 +32,7 @@ import Sheet from "./Sheet";
  * row" only ever happens where the highlight can be seen.
  */
 function hasKeys(): boolean {
-  return window.matchMedia("(hover: hover) and (pointer: fine)").matches
-    && !window.matchMedia("(any-pointer: coarse)").matches;
+  return window.matchMedia("(hover: hover) and (pointer: fine)").matches;
 }
 
 export default function ExerciseSheet(p: {
@@ -49,6 +48,7 @@ export default function ExerciseSheet(p: {
   const [area, setArea] = useState<Area | null>(null);
   /** The results, and the query they answer — so a stale set is never acted on. */
   const [result, setResult] = useState<{ q: string; hits: ExerciseHit[] } | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [hi, setHi] = useState(0);
   const [naming, setNaming] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -63,6 +63,7 @@ export default function ExerciseSheet(p: {
     setNaming(false);
     setHi(0);
     setResult(null);
+    setError(null);
   }, [p.open]);
 
   useEffect(() => {
@@ -71,8 +72,8 @@ export default function ExerciseSheet(p: {
     const q = query;
     const t = setTimeout(() => {
       findExercises(q, p.session)
-        .then((h) => { if (live) { setResult({ q, hits: h }); setHi(0); } })
-        .catch(() => { if (live) setResult({ q, hits: [] }); });
+        .then((h) => { if (live) { setError(null); setResult({ q, hits: h }); setHi(0); } })
+        .catch((e) => { if (live) { setError(String(e)); setResult({ q, hits: [] }); } });
     }, q === "" ? 0 : 120);
     return () => { live = false; clearTimeout(t); };
   }, [query, p.session, p.open]);
@@ -104,6 +105,7 @@ export default function ExerciseSheet(p: {
   }, [at]);
 
   function pick(h: ExerciseHit) {
+    if (p.added.has(nameKey(h.name))) return;
     p.onPick({ id: h.id, name: h.name, load: h.load }, h);
   }
 
@@ -137,6 +139,7 @@ export default function ExerciseSheet(p: {
         key={`${h.own ? "own" : "common"}:${h.id ?? h.name}`}
         type="button"
         className="xrow"
+        disabled={already}
         data-row={i}
         data-hi={i === at || undefined}
         onMouseEnter={() => setHi(i)}
@@ -194,6 +197,7 @@ export default function ExerciseSheet(p: {
     >
       <div ref={listRef}>
         {hits === null && <p className="xsheet__note">Loading lifts…</p>}
+        {error && <p className="alert" role="alert">{error}</p>}
 
         {own.length > 0 && (
           <section className="xgroup" aria-label="Your lifts">
@@ -209,7 +213,7 @@ export default function ExerciseSheet(p: {
           </section>
         )}
 
-        {hits !== null && ordered.length === 0 && !canName && (
+        {hits !== null && !error && ordered.length === 0 && !canName && (
           <p className="xsheet__note">
             {area === null ? "No lifts yet." : "No lifts filed here match. Try All."}
           </p>
@@ -227,6 +231,9 @@ export default function ExerciseSheet(p: {
                       {l.label}
                     </button>
                   ))}
+                  <button type="button" className="btn btn--quiet" onClick={() => setNaming(false)}>
+                    Cancel
+                  </button>
                 </div>
                 <p className="xsheet__note xnew__note">Weights is kilograms and reps; bodyweight is reps; held is seconds.</p>
               </div>

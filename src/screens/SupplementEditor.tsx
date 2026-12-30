@@ -644,7 +644,7 @@ function BottleForm(p: Props & { seed: SupplementDraft; restored: boolean; store
 
   const discard = useHashSheet("sheet", "discard-supplement");
   function cancel() {
-    if (isAndroid() && dirty) discard.show();
+    if (dirty) discard.show();
     else p.onCancel();
   }
   function discardChanges() {
