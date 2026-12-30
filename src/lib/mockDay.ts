@@ -40,6 +40,7 @@ import { MEALS, PART_BOTTLE_NOTE, WHOLE_BOTTLE_NOTE } from "../types.ts";
 import type { Part } from "./mockEnergy";
 import { dose, measured, sum, unmeasured } from "./mockEnergy.ts";
 import { TYPICAL, typicalParts } from "./mockTypical.ts";
+import { partsTotal } from "./energy.ts";
 
 /** A local calendar date, as the app's own `todayIso` writes it — never UTC. */
 export function localIso(d: Date): string {
@@ -52,6 +53,33 @@ export function localToday(): string {
 }
 
 const ENERGY = 1008;
+
+/** Protein, carbohydrate, fat and fibre per 100 g, for the fixture's foods: enough to look at the lens with. */
+const MACROS: [RegExp, [number, number, number, number]][] = [
+  [/idli|dosa|rice/i, [4, 26, 0.6, 1]],
+  [/sambar/i, [3.2, 11, 1.8, 3]],
+  [/coffee|tea/i, [1.6, 4, 1.8, 0]],
+  [/dal|lentil|mungo|bean|chickpea|chana/i, [8.5, 19, 2, 6.5]],
+  [/chapati|wheat|roti/i, [9.5, 47, 6, 7]],
+  [/bhindi|okra|spinach|tomato|onion|vegetable/i, [2, 7.5, 5, 3.2]],
+  [/yogurt|curd|milk/i, [3.5, 4.7, 3.3, 0]],
+  [/paneer|cheese/i, [18, 4, 22, 0]],
+  [/ghee|oil|butter/i, [0, 0, 99, 0]],
+  [/almond|nut/i, [21, 21, 50, 12]],
+];
+const MACRO_IDS = [1003, 1005, 1004, 1079];
+
+function macrosOf(description: string): { nutrient_id: number; value: NutrientValue }[] {
+  const row = MACROS.find(([re]) => re.test(description));
+  return row ? row[1].map((amount, i) => ({ nutrient_id: MACRO_IDS[i], value: { kind: "measured", amount } })) : [];
+}
+
+/** One of those four over the day's food, summed as the app sums an entry's own. */
+export function dayMacro(iso: string, id: number): DailyTotal | null {
+  return partsTotal(dayEntries(iso)
+    .filter((e) => e.meal !== null && (id === 1079 || e.source_kind !== "supplement"))
+    .flatMap((e) => snapshot(find(e.id)).parts), id);
+}
 
 /* ── the log ────────────────────────────────────────────────────────────── */
 
@@ -266,6 +294,18 @@ export function dayEntries(iso: string): LogEntry[] {
   return live(iso).map((l) => named(l.entry));
 }
 
+/** Undoing a paste should reveal the previous estimate for the same dish. */
+export function recentHomeEntries(): LogEntry[] {
+  const latest = new Map<string, LogEntry>();
+  for (const { entry, removedAt } of LOG) {
+    if (removedAt !== null || !entry.custom_food_id || !HOME_PER_100.has(entry.custom_food_id)) continue;
+    const key = entry.description.trim().toLowerCase();
+    const old = latest.get(key);
+    if (!old || entry.logged_on >= old.logged_on) latest.set(key, entry);
+  }
+  return [...latest.values()];
+}
+
 /** As on Today, a glass belongs to the date where it was logged. */
 export function waterRows(from: string, to: string): ExportWaterRow[] {
   return LOG.flatMap(({ entry: e, removedAt }) => {
@@ -354,6 +394,7 @@ function valueOf(p: Part): NutrientValue | null {
 }
 
 function snapshot(l: Logged): EntrySnapshotView {
+  const home = HOME_PER_100.get(l.entry.custom_food_id ?? "");
   return {
     entry_id: l.entry.id,
     description: l.entry.description,
@@ -369,6 +410,10 @@ function snapshot(l: Logged): EntrySnapshotView {
     recipe_name: l.recipe?.name ?? null,
     parts: l.parts.map((p, ordinal) => {
       const v = valueOf(p);
+      const values = v === null ? [] : [{ nutrient_id: ENERGY, value: v }, ...(home || p.grams === null ? [] : macrosOf(p.description))];
+      home?.forEach((amount, nutrient_id) => {
+        if (nutrient_id !== ENERGY) values.push({ nutrient_id, value: { kind: "measured", amount } });
+      });
       return {
         ordinal,
         description: p.description,
@@ -377,7 +422,7 @@ function snapshot(l: Logged): EntrySnapshotView {
         grams: p.grams,
         servings: p.grams === null ? l.entry.units : null,
         has_data: p.has_data,
-        values: v === null ? [] : [{ nutrient_id: ENERGY, value: v }],
+        values,
       };
     }),
   };
@@ -454,6 +499,9 @@ interface Weighable {
  */
 export const OWN_KCAL_100: Record<string, number | null> = {};
 
+/** Keep estimates by food id, so a second paste cannot change the first entry. */
+export const HOME_PER_100 = new Map<string, Map<number, number>>();
+
 /**
  * An own food's piece, by id, where its pack counts its serving: how much of
  * the food's own unit one piece is, and what it is called. mock.ts fills it.
@@ -468,6 +516,10 @@ function partsOf(src: Weighable, grams: number, description: string): Part[] {
   }
   if (src.customFoodId != null) {
     const kcal = OWN_KCAL_100[String(src.customFoodId)];
+    if (HOME_PER_100.has(String(src.customFoodId))) {
+      const name = `${description} — from an estimate`;
+      return [kcal == null ? { ...unmeasured(name, grams), has_data: true } : measured(name, null, grams, kcal * k)];
+    }
     if (kcal === null) return [unmeasured(description, grams)];
     return [measured(description, null, grams, (kcal ?? 410) * k)];
   }
@@ -478,6 +530,14 @@ function partsOf(src: Weighable, grams: number, description: string): Part[] {
 /** `per_100g`: energy as above, and the three it is made of in a dal's proportions. */
 function per100Of(src: Weighable): Per100g | null {
   if (src.fdcId == null && src.customFoodId == null && src.recipeId == null && src.cookId == null) return null;
+  const home = HOME_PER_100.get(String(src.customFoodId));
+  if (home) {
+    const total = (id: number) => {
+      const amount = home.get(id);
+      return sum([amount === undefined ? unmeasured("", 100) : measured("", null, 100, amount)]);
+    };
+    return { energy: total(ENERGY), protein: total(1003), carbs: total(1005), fat: total(1004) };
+  }
   const t = TYPICAL.find((r) => r.fdc_id === src.fdcId);
   if (t) {
     const total = (n: keyof Per100g) => sum(typicalParts(t, 100, src.oilFactor, n));
@@ -506,6 +566,7 @@ export const DAY_TABLE: Record<string, (a: Record<string, unknown>) => unknown> 
     const ml = n("ml");
     const pieces = n("pieces");
     const piece = pieces === null ? undefined : OWN_PIECE[String(a.customFoodId)];
+    const home = HOME_PER_100.has(String(a.customFoodId));
     if (pieces !== null && !piece) throw new Error("that food does not count its serving in pieces");
     const e: LogEntry = {
       ...blank(`a-${addSeq}`, (a.meal as Meal) ?? "snack", String(a.description ?? "")),
@@ -514,8 +575,10 @@ export const DAY_TABLE: Record<string, (a: Record<string, unknown>) => unknown> 
       fdc_id: n("fdcId"), recipe_id: (a.recipeId as string) ?? null, cook_id: (a.cookId as string) ?? null,
       custom_food_id: (a.customFoodId as string) ?? null, supplement_id: (a.supplementId as string) ?? null,
       grams: n("grams") ?? n("grossG") ?? ml ?? (piece && pieces !== null ? pieces * piece.each : null),
+      gross_g: n("grossG"), tare_g: n("tareG"), tare_note: (a.tareNote as string) ?? null,
       units: n("units"), ml, pieces, piece_noun: piece?.noun ?? null,
-      origin: (a.origin as Origin) ?? null, cuisine: (a.cuisine as string) ?? null,
+      implied_origin: home ? "home" : null,
+      origin: home ? "home" : (a.origin as Origin) ?? null, cuisine: (a.cuisine as string) ?? null,
     };
     const t = TYPICAL.find((r) => r.fdc_id === e.fdc_id);
     const oil = n("oilFactor") ?? 1;

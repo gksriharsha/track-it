@@ -13,31 +13,32 @@ import {
   listMeasures,
   saveMeasure,
   getFoodForms,
-  listBottles,
   listRecipes,
   listOpenCooks,
   finishCook,
   deleteLogEntry,
   frequentFoods,
   searchPortions,
+  recentHomeDishes,
   recentRestaurantDishes,
   scanBarcode,
   humanDate,
   listSupplements,
   listVessels,
-  logWater,
   recallTags,
   searchFoods,
   per100g,
+  todayIso,
+  dayWord,
 } from "../api";
 import type { WeighedSource } from "../api";
 import type {
   Origin,
   Supplement,
-  Bottle,
   CustomFood,
   CustomFoodDetail,
   CustomNutrientRow,
+  DayView,
   FoodDetail,
   TypicalRecipe,
   Measure,
@@ -53,7 +54,10 @@ import type {
   ServingUnit,
   Vessel,
 } from "../types";
-import { MEALS, TYPICAL_RECIPE, describeVolume, parsePick } from "../types";
+import { MEALS, TYPICAL_RECIPE, parsePick } from "../types";
+import { mealFigure, rowFigure } from "../lib/energy";
+import { quantityText } from "../lib/entryText";
+import { foodColour, foodColours } from "../lib/foodColour";
 import { fmtAmount } from "../lib/nutrient";
 import { digitsOf, weighing } from "../lib/amount";
 import { pieceText } from "../lib/pieces";
@@ -69,58 +73,42 @@ import { editedPortion, pickFood, trayUnit, type TrayItem } from "../lib/foodTra
 import { useAnnounce } from "../components/UndoBar";
 import CameraCapture from "../components/CameraCapture";
 import MenuPicker from "../components/MenuPicker";
+import HomeDish from "../components/HomeDish";
+import WeighBottle from "../components/WeighBottle";
 import ActivityPane from "./Activity";
 import ScreenHead from "../components/ScreenHead";
 import Glyph from "../components/Glyph";
+import { Line, Panel } from "../components/Label";
+import Pots from "../components/Pots";
 import Sheet from "../components/Sheet";
+import Tape from "../components/Tape";
 import Info from "../components/Info";
-import { PlusGlyph } from "../components/DayWater";
-import { initials } from "../lib/entryText";
+import { Plus } from "../components/Dock";
 import { isAndroid, useMedia } from "../lib/desktop";
 import { useHashSheet } from "../lib/hashSheet";
 import { bare, canStream, readBarcodeFromFile, useCameraRoute } from "../lib/camera";
 import type { Weighed } from "../components/WeightField";
-import "./Foods.android.css";
+import "./Foods.css";
 
 /*
-  What the two ways of adding do, said where the buttons' nouns alone could
+  What the ways of adding do, said where the buttons' nouns alone could
   read as filters on the search beside them. A title, so the accessible name
   stays the visible words (voice control says "Packaged food") and the purpose
   is still read out and shown on hover.
 */
 const ADD_PACKAGED = "Add a food from its pack";
 const ADD_RESTAURANT = "Log a dish from a chain's menu or a pasted estimate";
+const ADD_HOME = "Paste JSON for a home-cooked dish and weigh your serving";
 
 /** Where a restaurant dish came from, when the user named the place. */
 function placeOf(f: FrequentFood): string | null {
   return f.place ?? null;
 }
 
-/** The pack camera: a food added from the label in your hand. */
-function CameraGlyph() {
-  return (
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-      strokeWidth="1.9" strokeLinejoin="round" aria-hidden>
-      <path d="M4 8.5h3l1.4-2h7.2L17 8.5h3a1 1 0 0 1 1 1v8.5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9.5a1 1 0 0 1 1-1z" />
-      <circle cx="12" cy="13.5" r="3.2" />
-    </svg>
-  );
-}
-
-/** A clipboard: a restaurant dish, from an estimate pasted in. */
-function ClipGlyph() {
-  return (
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-      strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <rect x="5.5" y="4.5" width="13" height="16" rx="1.6" />
-      <path d="M9.5 4.5V3.6c0-.3.3-.6.6-.6h3.8c.3 0 .6.3.6.6v.9" />
-      <path d="M9 10h6M9 13.5h6M9 17h3.5" />
-    </svg>
-  );
-}
-
 interface Props {
   date: string;
+  /** The day being added to, for what each meal holds so far. */
+  day: DayView | null;
   meal: Meal;
   /**
    * False while the vessel library or one of the custom-food screens is covering
@@ -150,6 +138,7 @@ interface Props {
   preselect?: string | null;
   /** When `seed` or `preselect` was asked for, or 0: the same one is new only if asked for later. */
   asked: number;
+  onBack: () => void;
   onMealChange: (m: Meal) => void;
   /**
    * Something was logged, and the day it went into is shown, with only
@@ -165,8 +154,6 @@ interface Props {
   onManageVessels: () => void;
   /** Re-open the cook sheet on a pot, to correct what went into it. */
   onEditCook: (cookId: string) => void;
-  /** The list of the user's own foods. */
-  onManageCustomFoods: () => void;
   /**
    * The custom-food editor, on a food that does not exist yet.
    *
@@ -177,16 +164,17 @@ interface Props {
   onCreateCustomFood: (barcode?: string) => void;
   /** The supplement editor, on a supplement that does not exist yet. */
   onCreateSupplement: () => void;
-  /** The supplement library. */
-  onManageSupplements: () => void;
   /** The bottle library. */
   onManageBottles: () => void;
 }
 
 /**
- * Adding food is a task, so it gets its own screen with one focal point: the
- * search field, centred. Previously it was pinned to the side of the dashboard
- * permanently, competing with the day's data at equal weight.
+ * Adding food: which meal it goes into, what is likeliest to be eaten, and a
+ * search for the rest.
+ *
+ * The four meals stand as columns of the day, each stacked with what it holds,
+ * so a food logged here is seen landing. The foods to hand are keys: a pot
+ * opens the amount, a usual food is logged at the amount printed on it.
  *
  * Results are grouped rather than interleaved: the user's own foods under their
  * own heading, the bundled reference data under its. Ranking them into one list
@@ -199,7 +187,8 @@ export default function Foods(p: Props) {
   const android = isAndroid();
   const [query, setQuery] = useState("");
   // Never label the previous query's top hit as the new query's best match.
-  const [results, setResults] = useState<{ query: string; hits: FoodHit[] } | null>(null);
+  /** `failed` is why the search did not run, which is not the same as finding nothing. */
+  const [results, setResults] = useState<{ query: string; hits: FoodHit[]; failed?: string } | null>(null);
   const awaiting = android && query.trim().length >= 2 && results?.query !== query.trim();
   const hits = awaiting ? NO_HITS : results?.hits ?? NO_HITS;
   /**
@@ -210,6 +199,7 @@ export default function Foods(p: Props) {
   const [quick, setQuick] = useState<FrequentFood[]>([]);
   /** Restaurant dishes had lately, for "From restaurants" (see loadQuick). */
   const [dishes, setDishes] = useState<FrequentFood[]>([]);
+  const [savedEstimates, setSavedEstimates] = useState<FrequentFood[]>([]);
   /* One tap writes the food at the weight printed on its button, and the way
      back out sits over the screen for eight seconds. `p.onLogged` is
      deliberately NOT called: that navigates to Today, and a person logging
@@ -386,8 +376,6 @@ export default function Foods(p: Props) {
   });
   /** Arrived from the + sheet to start strength like last time. */
   const [likeLast, setLikeLast] = useState(() => parsePick(p.preselect ?? null)?.kind === "strength");
-  /* Which sitting the food goes into: the screen's title, and a sheet to change it. */
-  const mealSheet = useHashSheet("sheet", "meal");
   /*
     Where the amount is set: beside the list where the window is wide enough
     for both (the workbench), and otherwise in a sheet over it, held open by
@@ -396,7 +384,8 @@ export default function Foods(p: Props) {
   const amountSheet = useHashSheet("sheet", "amount");
   /** A dish someone else made, from an assistant's estimate pasted in. */
   const pasteSheet = useHashSheet("sheet", "paste");
-  const wide = useMedia("(min-width: 1080px)");
+  const homeSheet = useHashSheet("sheet", "home-dish");
+  const wide = useMedia("(min-width: 1180px)");
   const keys = !useMedia("(hover: hover) and (pointer: fine)");
   const [recipes, setRecipes] = useState<Recipe[]>([]);
   const [pickedRecipe, setPickedRecipe] = useState<Recipe | null>(null);
@@ -453,8 +442,9 @@ export default function Foods(p: Props) {
     serving says and the food it stands in for — until one handful of it is
     weighed, which is then kept as any measure of the user's own is.
   */
+  const homeEstimate = pickedCustom && isHomeEstimate(pickedCustom.food);
   const handKey = pickedCustom
-    ? (pickedCustom.food.serving_ml != null || isRestaurantDish(pickedCustom.food)
+    ? (pickedCustom.food.serving_ml != null || isRestaurantDish(pickedCustom.food) || homeEstimate
       || pickedCustom.food.piece_noun?.trim().toLowerCase() === HANDFUL ? null : `custom:${pickedCustom.food.id}`)
     : picked && !typical ? `food:${picked.fdc_id}` : null;
   const ownKey = measureKey ?? handKey;
@@ -468,8 +458,8 @@ export default function Foods(p: Props) {
       : handful([picked?.description ?? ""], picked?.portions ?? []);
   const guess: Measure | null = handKey !== null && guessed !== null
     ? { food: handKey, noun: HANDFUL, grams: guessed.grams, ladle: null, ladles: null } : null;
-  /* A ladle measures any dish out of a pot. A piece of fruit is not ladled. */
-  const ladles = pickedCook || pickedRecipe
+  /* A ladle measures any dish out of a pot, a recipe, or a saved AI/home estimate. */
+  const ladles = pickedCook || pickedRecipe || homeEstimate
     ? measures.filter((m) => m.food === ANY_FOOD && !own.some((o) => o.noun === m.noun)) : [];
   const countable = ownKey ? [...own, ...ladles, ...(guess ? [guess] : [])] : [];
   const measure = countable.find((m) => m.noun === by) ?? countable[0] ?? null;
@@ -522,12 +512,6 @@ export default function Foods(p: Props) {
   const [supplements, setSupplements] = useState<Supplement[]>([]);
   const [pickedSupplement, setPickedSupplement] = useState<Supplement | null>(null);
   const [doseUnits, setDoseUnits] = useState("1");
-
-  const [bottles, setBottles] = useState<Bottle[]>([]);
-  const [pickedBottle, setPickedBottle] = useState<Bottle | null>(null);
-  /** What the bottle reads right now — the number the backend subtracts from
-   * its registered full weight. Defaults to empty, the common case. */
-  const [currentG, setCurrentG] = useState("0");
 
   /**
    * Pre-fill the tags from the user's OWN last answer for this exact food.
@@ -611,6 +595,9 @@ export default function Foods(p: Props) {
     recentRestaurantDishes(8)
       .then((d) => { if (mine === quickSeq.current) setDishes(d); })
       .catch(() => { if (mine === quickSeq.current) setDishes([]); });
+    recentHomeDishes(8)
+      .then((d) => { if (mine === quickSeq.current) setSavedEstimates(d); })
+      .catch(() => { if (mine === quickSeq.current) setSavedEstimates([]); });
   }, [p.meal]);
 
   useEffect(() => {
@@ -634,10 +621,6 @@ export default function Foods(p: Props) {
 
   useEffect(() => { loadKitchen(); }, [loadKitchen]);
 
-  useEffect(() => {
-    if (tab === "water") listBottles().then(setBottles).catch((e) => setError(String(e)));
-  }, [tab]);
-
   const runSearch = useCallback((q: string) => {
     const mine = ++seq.current;
     setBusy(true);
@@ -645,8 +628,7 @@ export default function Foods(p: Props) {
       .then((r) => { if (mine === seq.current) setResults({ query: q, hits: r }); })
       .catch((e) => {
         if (mine !== seq.current) return;
-        setResults({ query: q, hits: [] });
-        setError(String(e));
+        setResults({ query: q, hits: [], failed: String(e) });
       })
       .finally(() => { if (mine === seq.current) setBusy(false); });
   }, []);
@@ -722,6 +704,8 @@ export default function Foods(p: Props) {
     pickTaken.current = p.preselect ?? null;
     takenAt.current = p.asked;
     let live = true;
+    /** The food was opened, or found to be gone. Until then the pick has not been taken. */
+    let landed = false;
     clearPicks();
 
     if (target.kind === "water") {
@@ -747,12 +731,14 @@ export default function Foods(p: Props) {
           const [pots, known] = await Promise.all([listOpenCooks(), listMeasures()]);
           const c = pots.find((x) => x.id === target.id);
           if (!live) return;
+          landed = true;
           if (!c) throw new Error("gone");
           setMeasures(known);
           await openCook(c, known);
         } else if (target.kind === "custom") {
           const d = await getCustomFoodDetail(target.id as string);
           if (!live) return;
+          landed = true;
           setPicked(null);
           setPickedCustom(d);
           setShowPanel(false);
@@ -766,6 +752,7 @@ export default function Foods(p: Props) {
           setPickedCustom(null);
           await openReference(d);
           if (!live) return;
+          landed = true;
           openAmount();
           // A widget names one USDA row, not the food it is a form of. Its
           // forms are asked for beside the panel rather than before it.
@@ -778,11 +765,15 @@ export default function Foods(p: Props) {
         // blank search field rather than showing the backend's plumbing: the
         // user tapped a name, and what they need to know is that it has gone.
         if (!live) return;
+        landed = true;
         setPicked(null); setPickedCustom(null);
         setError("That food is no longer in your list, so it could not be opened.");
       }
     })();
-    return () => { live = false; };
+    return () => {
+      live = false;
+      if (!landed) pickTaken.current = null;
+    };
     // `recall` is stable, and `setNet` and `loadForms` are plain functions on
     // this component; re-running this for any of them would defeat the point
     // of keying on the token.
@@ -805,6 +796,7 @@ export default function Foods(p: Props) {
   useEffect(() => {
     if (!p.active) return;
     listVessels().then(setVessels).catch((e) => setError(String(e)));
+    listMeasures().then(setMeasures).catch(() => undefined);
     // The trip out may have been to the cook sheet, and the whole point of that
     // trip is that a pot now exists. Without this the Available tab would not
     // appear until the user happened to switch tabs — and Foods is one of the
@@ -813,7 +805,6 @@ export default function Foods(p: Props) {
     loadCooks();
     // Quick foods refresh separately when the meal changes or Add comes forward.
     loadKitchen();
-    if (tab === "water") listBottles().then(setBottles).catch((e) => setError(String(e)));
     const q = query.trim();
     if (q.length >= 2) runSearch(q);
     // Deliberately only on coming forward; `query` is read as it stands then.
@@ -826,6 +817,20 @@ export default function Foods(p: Props) {
     const timer = setTimeout(() => runSearch(q), 160);
     return () => clearTimeout(timer);
   }, [query, runSearch]);
+
+  async function openSavedEstimate(f: FrequentFood) {
+    if (!f.custom_food_id) return;
+    clearPicks();
+    try {
+      const d = await getCustomFoodDetail(f.custom_food_id);
+      setPicked(null);
+      setPickedCustom(d);
+      setShowPanel(false);
+      startOwn(d);
+      openAmount();
+      await recall({ customFoodId: f.custom_food_id });
+    } catch (e) { setError(String(e)); }
+  }
 
   async function pick(hit: FoodHit) {
     clearPicks();
@@ -916,6 +921,14 @@ export default function Foods(p: Props) {
    * can. A starting figure, to be typed over.
    */
   function startOwn(d: CustomFoodDetail) {
+    if (isHomeEstimate(d.food)) {
+      // The estimate may cover a whole pot. Never suggest that as a serving.
+      const last = hadBefore.get(`custom:${d.food.id}`)?.last_grams;
+      setReadout({ digits: last ? digitsOf(last) : "", from: "guess" });
+      setTicked([]);
+      setCounting(false);
+      return;
+    }
     const byPiece = d.food.serving_pieces != null && !!d.food.piece_noun;
     if (!byPiece && d.food.serving_ml == null && !isRestaurantDish(d.food)) {
       startCount(`custom:${d.food.id}`, round(d.food.serving_g));
@@ -1186,33 +1199,6 @@ export default function Foods(p: Props) {
     }
   }
 
-  async function commitWater() {
-    if (!pickedBottle) return;
-    const g = Number(currentG);
-    if (!currentG.trim() || !Number.isFinite(g) || g < 0) {
-      setError("Enter what the bottle reads now — zero if it is empty.");
-      return;
-    }
-    if (g >= pickedBottle.full_g) {
-      setError(
-        `${pickedBottle.name} reads ${Math.round(g)} g, which is not less than its full ` +
-          `weight of ${Math.round(pickedBottle.full_g)} g — nothing to log.`,
-      );
-      return;
-    }
-    setSaving(true);
-    try {
-      await logWater(p.date, pickedBottle.id, g);
-      setPickedBottle(null);
-      setCurrentG("0");
-      p.onLogged();
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setSaving(false);
-    }
-  }
-
   async function commit() {
     if (!picked || !referenceServing) return;
     const g = netOrError();
@@ -1268,14 +1254,12 @@ export default function Foods(p: Props) {
     if (e.key === "ArrowUp" || e.key === "ArrowDown") {
       e.preventDefault();
       // Results rise above a bottom field but run down beside a landscape keyboard.
-      const list = bodyRef.current?.querySelector(".food__results");
+      const list = bodyRef.current?.querySelector(".find__results");
       const onward = list && getComputedStyle(list).flexDirection === "column-reverse" ? "ArrowUp" : "ArrowDown";
       const next = (activeHit + (e.key === onward ? 1 : -1) + choices.length) % choices.length;
       setActiveHit(next);
-      if (android) {
-        setKeyboardNav(true);
-        document.getElementById(`food-hit-${next}`)?.scrollIntoView({ block: "nearest" });
-      }
+      setKeyboardNav(true);
+      document.getElementById(`food-hit-${next}`)?.scrollIntoView({ block: "nearest" });
     } else if (e.key === "Enter") {
       e.preventDefault();
       choices[activeHit]?.open();
@@ -1344,7 +1328,7 @@ export default function Foods(p: Props) {
     Measured from where the field actually is, because the keyboard moves it.
     The window is edge to edge and is not resized when the keyboard opens:
     MainActivity reports the keyboard's height as --sys-ime on the root
-    element instead, and the field is lifted by that (`.food__dock`). Setting
+    element instead, and the field is lifted by that (`.find__dock`). Setting
     it fires no resize, so the root's style is watched. On a wider window the
     field heads the list and none of this applies.
   */
@@ -1395,6 +1379,9 @@ export default function Foods(p: Props) {
     };
   }, [android, typed, hits, anyPicked, tab, yoursCount]);
 
+  // A search over, by hand or by adding from it: back to the meals, where what was added is seen landing.
+  useEffect(() => { if (!typed) window.scrollTo({ top: 0 }); }, [typed]);
+
   /*
     Where the dock's top edge is, for the Undo bar to sit above (styles.css,
     `.toast`). Measured rather than assumed one field tall: the add buttons,
@@ -1429,46 +1416,21 @@ export default function Foods(p: Props) {
   }, [tab, p.active]);
 
   /**
-    One tap, at last time's amount, into this meal, with Undo — the same entry
-    the long way round would write (see QuickLog.tsx).
-  */
+   * A key for a food had before: one press logs it into this meal at the amount
+   * printed on it, with Undo. The same entry the long way round would write
+   * (QuickLog.tsx). A restaurant dish names its place, so a biryani from one
+   * and one from another read as the two dishes they are.
+   */
   const oneTap = (f: FrequentFood) => (
-    <button
-      key={f.key}
-      className="usual__chip"
-      onClick={() => void qlog.log(f)}
-      disabled={qlog.pending !== null}
-      aria-busy={qlog.pending === f.key}
-      aria-label={`Log ${oneTapName(f)}, ${f.last_amount_label}, to ${p.meal}`}
-    >
-      <PlusGlyph />
-      <span className="usual__name">{oneTapName(f)}</span>
-      <span className="usual__amt tnum">{f.last_amount_label}</span>
-    </button>
-  );
-  /*
-    A restaurant dish, again in one tap: the dish on top and where it came
-    from under it, two to a row, so a biryani from one place and one from
-    another read as the two different dishes they are. The amount a tap logs
-    is printed on it, as on every one-tap control (see QuickLog.tsx).
-  */
-  const dishTile = (f: FrequentFood) => (
-    <button
-      key={f.key}
-      className="dishtile"
-      onClick={() => void qlog.log(f)}
-      disabled={qlog.pending !== null}
-      aria-busy={qlog.pending === f.key}
-      aria-label={`Log ${oneTapName(f)}, ${f.last_amount_label}, to ${p.meal}`}
-    >
-      <PlusGlyph />
-      <span className="dishtile__text">
-        <span className="dishtile__name">{displayName(f)}</span>
-        <span className="dishtile__line">
-          {placeOf(f) && <span className="dishtile__place">{placeOf(f)}</span>}
-          <span className="dishtile__amt tnum">{f.last_amount_label}</span>
-        </span>
+    <button key={f.key} type="button" className="fkey" onClick={() => void qlog.log(f)}
+      style={{ "--food": foodColour(displayName(f)) } as React.CSSProperties}
+      disabled={qlog.pending !== null} aria-busy={qlog.pending === f.key}
+      aria-label={`Log ${oneTapName(f)}, ${f.last_amount_label}, to ${p.meal}`}>
+      <span>
+        <span className="fkey__name">{displayName(f)}</span>
+        <span className="fkey__amt tnum">{placeOf(f) && `${placeOf(f)}, `}{f.last_amount_label}</span>
       </span>
+      <Plus />
     </button>
   );
   /* A restaurant dish already usual at this meal is offered there, not here
@@ -1482,85 +1444,66 @@ export default function Foods(p: Props) {
   const fromRestaurants = dishes.filter((d) =>
     !quick.some((q) => q.key === d.key) && !usualKeys.has(dishKey(d))).slice(0, 4);
 
-  /** A row of the list: what leads it, what it is, and what is on its right. */
-  const row = (key: string, i: number | null, lead: React.ReactNode, title: string,
-    sub: React.ReactNode, right: React.ReactNode, open: () => void, had?: FrequentFood) => {
-    const id = android && i !== null ? `food-hit-${i}` : undefined;
-    const hover = i === null ? undefined : () => { setKeyboardNav(false); setActiveHit(i); };
-    const main = (
-      <>
-        {lead}
-        <span className="row__main">
-          <span className="row__title">{title}</span>
-          {sub && <span className="row__sub">{sub}</span>}
-        </span>
-      </>
-    );
-    // Had before: the row still opens the amount step, and the plus at its
-    // end puts it in the tray at the amount it was last had at, printed under
-    // its name. Chosen by the user from rendered options (December 2026).
-    if (had) {
-      const on = tray.some((x) => x.food.key === had.key);
-      return (
-        <div key={key} className="tile food__row food__row--tick" data-on={on} data-active={i !== null && i === activeHit}
-          onMouseMove={hover}>
-          <button className="food__open" id={id} onClick={open}>
-            {lead}
-            <span className="row__main">
-              <span className="row__title">{title}</span>
-              <span className="row__sub">{sub}{sub ? ", " : ""}<span className="tnum">{had.last_amount_label}</span> last time</span>
-            </span>
-          </button>
-          <button className="food__tick" aria-pressed={on} disabled={qlog.pending !== null} onClick={() => tick(had)}
-            aria-label={`${on ? "Unpick" : "Pick"} ${title}, ${had.last_amount_label}`}>
-            <span className="food__plus" aria-hidden>{on ? "✓" : <PlusGlyph />}</span>
-          </button>
-        </div>
-      );
-    }
+  /**
+   * A line of the list. Pressing it opens the amount. One had before carries its
+   * own colour and ends in a plus, which puts it in the tray at the amount it was
+   * last had at, printed under its name. The user chose this from rendered
+   * options (December 2026).
+   */
+  const row = (key: string, i: number | null, title: string, sub: React.ReactNode, open: () => void,
+    had?: FrequentFood) => {
+    const on = had !== undefined && tray.some((x) => x.food.key === had.key);
     return (
-      <button key={key} className="tile food__row" data-active={i !== null && i === activeHit}
-        id={id} onMouseMove={hover} onClick={open}>
-        {main}
-        {right}
-      </button>
+      <div key={key} className="line line--lead hit" data-active={i !== null && i === activeHit}
+        style={had ? { "--food": foodColour(title) } as React.CSSProperties : undefined}
+        onMouseMove={i === null ? undefined : () => { setKeyboardNav(false); setActiveHit(i); }}>
+        <span className="line__tick" aria-hidden />
+        <button type="button" className="line__open" id={i === null ? undefined : `food-hit-${i}`} onClick={open}>
+          <span className="line__name">{title}</span>
+          {(sub || had) && (
+            <span className="line__sub">
+              {sub}{sub && had ? ", " : ""}{had && <><span className="tnum">{had.last_amount_label}</span> last time</>}
+            </span>
+          )}
+        </button>
+        {had && (
+          <button type="button" className="keys__k hit__pick" aria-pressed={on} disabled={qlog.pending !== null}
+            onClick={() => tick(had)} aria-label={`${on ? "Unpick" : "Pick"} ${title}, ${had.last_amount_label}`}>
+            {on ? <Glyph name="tick" size={20} /> : <Plus />}
+          </button>
+        )}
+      </div>
     );
   };
-  const potLead = <span className="lead lead--cook" aria-hidden><Glyph name="pot" size={20} /></span>;
-  const recipeLead = <span className="lead lead--bought" aria-hidden><Glyph name="book" size={20} /></span>;
-  const doseLead = <span className="lead lead--dose" aria-hidden><Glyph name="tablet" size={20} /></span>;
-  const chev = <span className="food__chev" aria-hidden><Chevron /></span>;
 
   // A result that represents several forms opens the original family picker.
   const referenceRow = (h: FoodHit, i: number) => {
     const fam = familyOf(h);
-    return row(`r-${h.fdc_id}`, yoursCount + typicalHits.length + i,
-      <span className={`lead lead--ref${fam ? " lead--stack" : ""}`} aria-hidden>
-        {initials(displayName(h))}
-      </span>,
-      displayName(h), h.note ?? (fam ? formsLine(fam.forms) : null), chev, () => void pick(h),
-      hadBefore.get(`food:${h.fdc_id}`));
+    return row(`r-${h.fdc_id}`, yoursCount + typicalHits.length + i, displayName(h),
+      h.note ?? (fam ? formsLine(fam.forms) : null), () => void pick(h), hadBefore.get(`food:${h.fdc_id}`));
   };
 
   /* ── how much ─────────────────────────────────────────────────────────
-     One panel for whatever is picked: by weight in the scale's window, or,
-     for a supplement, by count. What differs between the kinds is only what
-     leads it, what it starts on and what is said at its foot. */
-  const recalledNote = recalled ? "From the last time you logged this — change it if today was different." : null;
-  const errorInSheet = android && !wide && amountSheet.open && anyPicked;
+     One panel for whatever is picked: by weight, or, for a supplement, by
+     count. What differs between the kinds is only what it starts on and what
+     is said at its foot. */
+  const recalledNote = recalled ? "From the last time you logged this. Change it if today was different." : null;
+  const errorInSheet = !wide && amountSheet.open && anyPicked;
+  // The day in hand can still be the one before it, for a moment after the date moves.
+  const day = p.day?.logged_on === p.date ? p.day : null;
   /*
     Where it came from, when what is picked already says: a pack with a barcode
     was bought, a recipe or a pot was made here. The backend holds the same
     rule (`store::implied_origin`); this only stops the question being asked.
   */
-  const implied: Origin | null = pickedCook || pickedRecipe ? "home"
+  const implied: Origin | null = pickedCook || pickedRecipe || homeEstimate ? "home"
     : pickedCustom?.food.barcode?.trim() ? "packaged" : null;
   /* A snack is not asked where it came from, so nothing recalled for it is
      sent either. */
   const sent = p.meal === "snack" ? { origin: null, cuisine: null }
     : { origin: implied ?? origin, cuisine: (implied ?? origin) === "packaged" ? null : cuisine };
 
-  const weigh = (lead: React.ReactNode, name: string, sub: React.ReactNode, servings: Serving[],
+  const weigh = (name: string, sub: React.ReactNode, servings: Serving[],
     onCommit: () => void, foot: React.ReactNode, note: string | null = recalledNote,
     unit: ServingUnit = "g", piece?: { noun: string; each: number }, forms: FoodFamily | null = null,
     countOnly = false) => {
@@ -1571,13 +1514,13 @@ export default function Foods(p: Props) {
     piece = (hand ? each : null) ?? piece ?? each ?? undefined;
     const kept = (!pack || hand) && measure && measure.food !== ANY_FOOD && measure !== guess;
     return {
-    title: <AmountTitle lead={lead} name={name} sub={sub} />,
+    title: <AmountTitle name={name} sub={sub} />,
     body: (
       /* Keyed by the pick, so a change of form, or a food's forms arriving
          after it, is the same panel with another row under it: the tags and
          bowls left open stay open. Anything else picked is a new panel. */
       <Amount key={`pick:${pickSerial}`}
-        lead={lead} name={name} sub={sub} head={wide}
+        name={name} sub={sub} head={wide} day={day}
         forms={forms?.forms} form={picked?.fdc_id} onForm={(f) => void switchForm(f)}
         onClose={wide ? clearPicks : undefined}
         readout={readout} setReadout={setReadout}
@@ -1599,16 +1542,16 @@ export default function Foods(p: Props) {
   let panel: { title: React.ReactNode; body: React.ReactNode } | null = null;
   if (pickedCook) {
     const c = pickedCook;
-    panel = weigh(potLead, c.name, `${potWhen(c)}, ${potLeft(c)}`,
+    panel = weigh(c.name, `${potWhen(c)}, ${potLeft(c)}`,
       // Everything left, for the last helping: the one amount this can offer
       // without inventing one — the pot's own measurement less what is logged.
       c.remaining_g > 0
-        ? [{ label: `All that's left · ${Math.round(c.remaining_g)} g`, amount: Math.round(c.remaining_g) }]
+        ? [{ label: `All that's left, ${Math.round(c.remaining_g)} g`, amount: Math.round(c.remaining_g) }]
         : [],
       commitCook,
       <>
         {c.weighed_yield_g === null && (
-          <p className="amount__note">
+          <p className="note">
             Not weighed after cooking, so a helping is valued by what the recipe says the dish
             comes out at.
           </p>
@@ -1620,20 +1563,20 @@ export default function Foods(p: Props) {
             { label: "Finished", glyph: "tick", onClick: () => void closePot(c) },
           ]} />
       </>,
-      recalled ? "From the last time you ate from this pot — change it if this helping was different." : null);
+      recalled ? "From the last time you ate from this pot. Change it if this helping was different." : null);
   } else if (pickedRecipe) {
     const r = pickedRecipe;
     // Only the portions the user named: a derived "1 serving" was a weight
     // nobody had measured dressed up as one they had.
-    panel = weigh(recipeLead, r.name, `Your recipe, ${Math.round(r.yield_g).toLocaleString()} g as written`,
-      r.serving_options.map((so) => ({ label: `${so.label} · ${Math.round(so.grams)} g`, amount: Math.round(so.grams) })),
+    panel = weigh(r.name, `Your recipe, ${Math.round(r.yield_g).toLocaleString()} g as written`,
+      r.serving_options.map((so) => ({ label: `${so.label}, ${Math.round(so.grams)} g`, amount: Math.round(so.grams) })),
       commitRecipe,
-      <p className="amount__note">
+      <p className="note">
         Valued as the recipe is written. A pot cooked from it and weighed is valued as it came out.
       </p>);
   } else if (pickedCustom) {
     const { food, nutrients, base_description, from_label, from_base, unknown } = pickedCustom;
-    const came = pickedCustom.came ?? "off the pack";
+    const came = pickedCustom.came ?? (homeEstimate ? "from an estimate" : "off the pack");
     const name = foodLabel(food);
     // A restaurant dish is counted by the portion and nothing else: its
     // serving weight is an estimate, or a stand-in 100 g, and weighing
@@ -1653,16 +1596,13 @@ export default function Foods(p: Props) {
       ? { noun: food.piece_noun, each: (food.serving_ml ?? food.serving_g) / food.serving_pieces }
       : undefined;
     const byPiece = piece !== undefined && counting && byPack && food.serving_pieces != null;
-    panel = weigh(dish
-      ? <span className="lead lead--bought" aria-hidden><Glyph name="bag" size={20} /></span>
-      : <span className="lead lead--own" aria-hidden>{initials(name)}</span>,
-    name, dish ? "Restaurant dish" : "Your food",
-      [byPiece
+    panel = weigh(name, homeEstimate ? "Home estimate" : dish ? "Restaurant dish" : "Your food",
+      homeEstimate ? [] : [byPiece
         ? { label: food.serving_label ?? pieceText(food.serving_pieces ?? 0, piece.noun), amount: food.serving_pieces ?? 0 }
-        : { label: said ? worded : `${worded} · ${size} ${unit}`, amount: size }],
+        : { label: said ? worded : `${worded}, ${size} ${unit}`, amount: size }],
       commitCustom,
       <>
-        <p className="amount__note">
+        <p className="note">
           {from_label} of {nutrients.length} values came {came}
           {base_description ? `, ${from_base} are from “${base_description}”,` : ""} and {unknown} are
           unmeasured.
@@ -1671,13 +1611,16 @@ export default function Foods(p: Props) {
             per 100 g of an estimated (or stand-in) weight would mean nothing.
             Its values are on the entry once it is logged. */}
         {!dish && (
-          <button className="link" onClick={() => setShowPanel((s) => !s)} aria-expanded={showPanel}>
+          <button type="button" className="key key--sm" onClick={() => setShowPanel((s) => !s)} aria-expanded={showPanel}>
             {showPanel ? "Hide the values" : `All ${nutrients.length} values, per 100 ${unit}`}
           </button>
         )}
         {!dish && showPanel && (
-          <div className="rows amount__panel">
-            {nutrients.map((n) => <PanelRow key={n.id} n={n} base={base_description} came={came} />)}
+          <div className="lines">
+            {nutrients.map((n) => (
+              <Line key={n.id} name={n.name} sub={valueSource(n, base_description, came)}
+                figure={valueText(n.value, n.magnitude)} old={n.provenance === "unknown"} />
+            ))}
           </div>
         )}
       </>, recalledNote, unit, piece, null, dish);
@@ -1686,19 +1629,13 @@ export default function Foods(p: Props) {
     // where people count it, its figures from the lines in the (i).
     const t = typical;
     const fats = fatLines(t);
-    panel = weigh(<span className="lead lead--ref" aria-hidden>{initials(t.name)}</span>,
-      t.name, "Typical recipe",
+    panel = weigh(t.name, "Typical recipe",
       counting ? [] : picked.portions.map((pt) => ({ label: portionLabel(pt), amount: round(pt.gram_weight) })),
       commit,
       <>
       {fats.length > 0 && (
-        <div className="chips" role="group" aria-label={fatWord(t)}>
-          <span className="amount__note">{fatWord(t)}</span>
-          {OIL_LEVELS.map(([f, label]) => (
-            <button type="button" key={f} className="chip" aria-pressed={oil === f} disabled={saving} onClick={() => setOil(f)}>
-              {label}
-            </button>
-          ))}
+        <div className="add__oil">
+          <span className="frow__k">{fatWord(t)}</span>
           <Info title={`How much ${fatWord(t).toLowerCase()}`}>
             <p>
               The recipe is written with {Math.round(fats.reduce((n, l) => n + l.raw_g, 0))} g
@@ -1710,14 +1647,21 @@ export default function Foods(p: Props) {
               same cooked weight. The log marks an adjustment as corrected.
             </p>
           </Info>
+          <div className="keys" role="group" aria-label={fatWord(t)}>
+            {OIL_LEVELS.map(([f, label]) => (
+              <button type="button" key={f} className="keys__k" aria-pressed={oil === f} disabled={saving} onClick={() => setOil(f)}>
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
       )}
-      {oil !== 1 && <p className="amount__note">This change applies once. Repeats use the recipe as written.</p>}
-      <div className="amount__note amount__typical">
-        <span>Valued from a typical home recipe</span>
+      {oil !== 1 && <p className="note">This change applies once. Repeats use the recipe as written.</p>}
+      <p className="note">
+        Valued from a typical home recipe{" "}
         <Info title={`What ${t.name} assumes`}>
           <p>{t.note}</p>
-          <ul className="typical__lines">
+          <ul>
             {t.lines.map((l, i) => (
               <li key={i}>
                 {Math.round(l.raw_g).toLocaleString()} g {l.ingredient.toLowerCase()}
@@ -1735,7 +1679,7 @@ export default function Foods(p: Props) {
             own recipe, or a pot you weighed, is closer to what you ate.
           </p>
         </Info>
-      </div>
+      </p>
       </>,
       recalledNote);
   } else if (picked) {
@@ -1747,17 +1691,16 @@ export default function Foods(p: Props) {
     const form = family?.forms.find((f) => f.fdc_id === picked.fdc_id);
     const forms = family !== null && form !== undefined ? family : null;
     const name = forms !== null && form !== undefined ? familyTitle(forms, form) : picked.description;
-    panel = weigh(<span className="lead lead--ref" aria-hidden>{initials(name)}</span>,
-      name, "From the USDA",
+    panel = weigh(name, "From the USDA",
       picked.portions.slice(0, 8).map((pt) => ({ label: portionLabel(pt), amount: round(pt.gram_weight) })),
       commit,
       forms !== null || unmeasured > 0 ? (
         <>
           {forms !== null && name !== picked.description && (
-            <p className="amount__note">Added as “{picked.description}”</p>
+            <p className="note">Added as “{picked.description}”</p>
           )}
           {unmeasured > 0 && (
-            <p className="amount__note">
+            <p className="note">
               {unmeasured} of {picked.nutrients.length} nutrients have no measured value for this food,
               and count as unmeasured rather than as zero.
             </p>
@@ -1767,7 +1710,7 @@ export default function Foods(p: Props) {
       recalledNote, "g", undefined, forms);
   } else if (pickedSupplement) {
     const s = pickedSupplement;
-    const title = <AmountTitle lead={doseLead} name={supplementLabel(s)} sub="Your supplement" />;
+    const title = <AmountTitle name={supplementLabel(s)} sub="Your supplement" />;
     panel = {
       title,
       body: (
@@ -1776,7 +1719,7 @@ export default function Foods(p: Props) {
           head={wide ? (
             <header className="amount__bar">
               {title}
-              <button type="button" className="sheet__close" aria-label="Close" onClick={clearPicks}>×</button>
+              <button type="button" className="key key--sm" onClick={clearPicks}>Put it back</button>
             </header>
           ) : undefined} />
       ),
@@ -1784,188 +1727,85 @@ export default function Foods(p: Props) {
   }
 
   /*
-    An activity, or water to weigh: chosen before arriving — in the + sheet, on
-    Today, in the water sheet — so each is a screen of its own, named for what
-    it is. The row of tabs used to stay on top of both, offering food, water
-    and activity again to someone who had just picked one of them. It is
-    food's alone now: where the food comes from.
+    An activity is a screen of its own in its own file, drawn from here so that
+    every way into it (the dock, Today, a home-screen widget) keeps the address
+    it has always had (`foods?pick=activity`).
   */
-  const chosen = tab === "activity" ? "Activity" : tab === "water" ? "Weigh a bottle" : null;
+  if (tab === "activity") {
+    return (
+      <ActivityPane key={activityId ?? "new"} date={p.date} sessionId={activityId} likeLast={likeLast} keypad={keys}
+        onBack={p.onBack} onDone={p.onLogged} />
+    );
+  }
+
+  const sittings = <Sittings day={day} meal={p.meal} onPick={p.onMealChange} />;
+  /** Ways to add what is not here yet. */
+  const ways = [
+    { label: "Packaged food", title: ADD_PACKAGED, run: () => p.onCreateCustomFood() },
+    { label: "Restaurant menu", title: ADD_RESTAURANT, run: pasteSheet.show },
+    { label: "Paste JSON", title: ADD_HOME, run: homeSheet.show },
+  ];
 
   return (
-    <div className="screen">
-      {chosen === "Activity" ? (
-        /* Over the column it names: the activity pane keeps to a reading
-           measure in the middle of a wide window. */
-        <div className="activity__head"><ScreenHead title={chosen} /></div>
-      ) : chosen ? (
-        <ScreenHead title={chosen} />
-      ) : (
-        /* The meal is the title: which sitting this goes into is the one thing
-           to know before anything is logged, and changing it is a tap on it. */
-        <header className="head fhead">
-          <button className="fhead__meal" onClick={mealSheet.show} aria-haspopup="dialog"
-            aria-label={`Logging into ${p.meal}. Change the meal`}>
-            <span className="head__title">{mealName(p.meal)}</span>
-            <span className="fhead__chev" aria-hidden><Chevron down /></span>
-          </button>
-          <p className="fhead__day">{dayLine(p.date)}</p>
-        </header>
-      )}
+    <div className={tab === "water" ? "screen" : "screen screen--wide"}>
+      <ScreenHead title={tab === "water" ? "Weigh a bottle" : `Add to ${p.meal}`} onBack={p.onBack}
+        action={p.date === todayIso() ? undefined : <span className="add__day">{humanDate(p.date)}</span>} />
 
       {error && !errorInSheet && <p className="alert" role="alert">{error}</p>}
+      {results?.failed && choices.length > 0 && <p className="alert" role="alert">{results.failed}</p>}
 
-      {tab === "activity" ? (
-        /* Its own screen in its own file, drawn here so every way into it — the
-           + sheet, Today, a home-screen widget — keeps the address it has always
-           had (`foods?pick=activity`). */
-        <ActivityPane date={p.date} sessionId={activityId} likeLast={likeLast} onDone={p.onLogged} />
-      ) : tab === "water" ? (
-        pickedBottle ? (
-          <section className="card">
-            <div className="card__head">
-              <h2 className="picked__title">{pickedBottle.name}</h2>
-              <button className="link card__note"
-                onClick={() => { setPickedBottle(null); setCurrentG("0"); }}>change</button>
-            </div>
-            <p className="rangenote">
-              Registered full at {Math.round(pickedBottle.full_g)} g. What it reads now,
-              subtracted from that, is what gets logged as water.
-            </p>
-
-            {/* No meal picker, and this is the one tab that has none.
-                A bottle is refilled and drunk from across a whole day, so
-                there is no sitting it was part of — asking which one would
-                collect an answer the clock had guessed and store it as the
-                user's. The backend refuses a meal for water outright.
-
-                Weighed, like food, never counted — no dose field and no
-                vessels: the bottle's own registered full weight is the only
-                tare this needs. */}
-            <div className="group__name" style={{ marginTop: "var(--s5)" }}>
-              What it reads now
-            </div>
-            <div className="dose">
-              <input
-                className="field tnum dose__n"
-                inputMode="decimal"
-                value={currentG}
-                onChange={(e) => setCurrentG(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && commitWater()}
-                aria-label="What the bottle reads now, in grams"
-              />
-              <span className="dose__unit">g</span>
-              {currentG.trim() !== "" &&
-                Number.isFinite(Number(currentG)) &&
-                Number(currentG) >= 0 &&
-                Number(currentG) < pickedBottle.full_g && (
-                  <span className="dose__note">
-                    {/*
-                      The scale gives grams and the bottle turns them into the
-                      volume its label puts them in. Grams go in because that
-                      is what a scale says; litres come out because that is
-                      what a person drank.
-                    */}
-                    ≈{" "}
-                    {describeVolume(
-                      volumeOfDrink(pickedBottle, pickedBottle.full_g - Number(currentG)),
-                    )}{" "}
-                    of water
-                  </span>
-                )}
-            </div>
-
-            {/* "Add to the day", not "Add to breakfast": there is no sitting
-                to add it to. */}
-            <div className="commit">
-              <button className="btn" style={{ marginLeft: "auto" }} onClick={commitWater}
-                disabled={saving}>
-                {saving ? "Adding…" : "Add to the day"}
-              </button>
-            </div>
-          </section>
-        ) : bottles.length === 0 ? (
-          <div className="empty">
-            <h3>No bottles yet</h3>
-            <p>
-              Weigh a full bottle once, then weigh it again to log what you drank.
-              To enter millilitres directly, go back to Water and use Glass.
-            </p>
-            <button className="btn" onClick={p.onManageBottles}>Add a bottle</button>
-          </div>
-        ) : (
-          <section className="card">
-            <div className="rows">
-              {bottles.map((b) => (
-                <button className="row" key={b.id} style={{ gridTemplateColumns: "1fr auto" }}
-                  onClick={() => { setPickedBottle(b); setCurrentG("0"); }}>
-                  <span className="row__main">
-                    <span className="row__title">{b.name}</span>
-                    <span className="row__sub">full at {Math.round(b.full_g)} g</span>
-                  </span>
-                  <span className="row__chev">›</span>
-                </button>
-              ))}
-            </div>
-            <div className="card__foot">
-              <button className="link" onClick={p.onManageBottles}>Manage your bottles</button>
-            </div>
-          </section>
-        )
+      {tab === "water" ? (
+        <WeighBottle date={p.date} keypad={keys} onLogged={p.onLogged} onManage={p.onManageBottles} />
       ) : (
-        /* The list and the card for what is picked: side by side above 1080px
-           and one at a time below it — see `.workbench` in styles.css. */
-        <div className="workbench food" data-picked={wide && anyPicked}>
-          <div className="workbench__list food__list">
-            <div ref={bodyRef} className={`food__body${typed ? " is-results" : ""}`}>
+        <div className="bench">
+          <div className="find">
+            {!wide && !typed && sittings}
+            <div ref={bodyRef} className={typed ? "find__body is-results" : "find__body"}>
               {!typed ? (
                 <>
                   {/* What is already cooked comes first: the food in the
                       kitchen is the likeliest thing being eaten. */}
                   {cooks.length > 0 && (
-                    <section className="food__sec" aria-label="On the stove">
-                      <h2 className="food__h">On the stove</h2>
-                      <div className="tiles">
-                        {cooks.map((c) => row(`pot-${c.id}`, null, potLead, c.name, potWhen(c),
-                          <span className="food__left tnum">{potLeft(c)}</span>, () => void openCook(c)))}
-                      </div>
-                    </section>
+                    <Panel sub title="On the stove">
+                      <Pots pots={cooks} measures={measures} onOpen={(c) => void openCook(c)} />
+                    </Panel>
                   )}
-
-                  {/* One tap each, at last time's amount, into this meal, with
-                      Undo — the same entry the long way round would write (see
-                      QuickLog.tsx). Its amount is changed from the entry. */}
                   {quick.length > 0 && (
-                    <section className="food__sec" aria-label={`Usually at ${p.meal}`}>
-                      <h2 className="food__h">Usually at {p.meal}</h2>
-                      <div className="usual__chips">{quick.map(oneTap)}</div>
-                    </section>
+                    <Panel sub title={`Usually at ${p.meal}`}><div className="fkeys">{quick.map(oneTap)}</div></Panel>
                   )}
-
-                  {/* A restaurant dish had before, again in one tap, from its
-                      first order on: the usual list waits for a habit. One
-                      already in that list is not offered twice. */}
+                  {/* From its first order on: the usual list waits for a habit. */}
                   {fromRestaurants.length > 0 && (
-                    <section className="food__sec" aria-label="From restaurants">
-                      <h2 className="food__h">From restaurants</h2>
-                      <div className="dishtiles">{fromRestaurants.map(dishTile)}</div>
-                    </section>
+                    <Panel sub title="From restaurants"><div className="fkeys">{fromRestaurants.map(oneTap)}</div></Panel>
                   )}
-
-                  {(recipes.length > 0 || supplements.length > 0) && (
-                    <section className="food__sec" aria-label="Also yours">
-                      <h2 className="food__h">Also yours</h2>
-                      <div className="tiles">
-                        {recipes.map((r) => row(`rec-${r.id}`, null, recipeLead, r.name, "Your recipe",
-                          chev, () => void openRecipe(r)))}
-                        {supplements.map((x) => row(`sup-${x.id}`, null, doseLead, supplementLabel(x),
-                          doseText(x), chev, () => openSupplement(x)))}
+                  {savedEstimates.length > 0 && (
+                    <Panel sub title="Saved AI dishes">
+                      <div className="lines">
+                        {savedEstimates.map((f) => row(`est-${f.custom_food_id ?? f.key}`, null, displayName(f),
+                          f.brand, () => void openSavedEstimate(f), f))}
                       </div>
-                    </section>
+                    </Panel>
                   )}
-
-                  {cooks.length === 0 && quick.length === 0 && fromRestaurants.length === 0
-                    && recipes.length === 0 && supplements.length === 0 && (
+                  {recipes.length > 0 && (
+                    <Panel sub title="Your recipes">
+                      <div className="lines">
+                        {recipes.map((r) => (
+                          <Line key={r.id} name={r.name} colour={foodColour(r.name)} onClick={() => void openRecipe(r)} />
+                        ))}
+                      </div>
+                    </Panel>
+                  )}
+                  {supplements.length > 0 && (
+                    <Panel sub title="Your supplements">
+                      <div className="lines">
+                        {supplements.map((x) => (
+                          <Line key={x.id} name={supplementLabel(x)} figure={doseCount(x)} unit={doseNoun(x)}
+                            onClick={() => openSupplement(x)} />
+                        ))}
+                      </div>
+                    </Panel>
+                  )}
+                  {cooks.length === 0 && quick.length === 0 && savedEstimates.length === 0
+                    && fromRestaurants.length === 0 && recipes.length === 0 && supplements.length === 0 && (
                     <div className="empty">
                       <h3>What did you eat?</h3>
                       <p>
@@ -1976,20 +1816,13 @@ export default function Foods(p: Props) {
                   )}
                 </>
               ) : (awaiting || busy) && hits.length === 0 && yoursCount === 0 ? (
-                <div className="card">
-                  {[0, 1, 2, 3, 4].map((i) => (
-                    <div className="skel skel--row" key={i} style={{ width: `${92 - i * 9}%` }} />
-                  ))}
+                <div aria-hidden>
+                  {[88, 74, 81, 62, 70].map((w) => <div className="skel" key={w} style={{ width: `${w}%` }} />)}
                 </div>
               ) : choices.length === 0 ? (
-                /*
-                  Two different dead ends, and they need different words.
-
-                  After a SCAN, the honest thing to say is the thing the app has
-                  never said out loud: the digits were read on this phone and
-                  looked up nowhere, because there is no product database here and
-                  nothing left the device.
-                */
+                /* After a scan, the honest thing to say is that the digits were
+                   read on this phone and looked up nowhere, because there is no
+                   product database here and nothing left the device. */
                 <div className="empty">
                   {scanCode !== null && query.trim() === scanCode ? (
                     <>
@@ -1998,30 +1831,25 @@ export default function Foods(p: Props) {
                         Read on this phone and looked up nowhere. Add it once with Packaged food
                         and this barcode finds it after that.
                       </p>
-                      <button className="btn" onClick={() => p.onCreateCustomFood(scanCode)}
-                        title={ADD_PACKAGED}>
-                        <CameraGlyph /> Packaged food
-                      </button>
+                      <button type="button" className="key key--main" onClick={() => p.onCreateCustomFood(scanCode)}
+                        title={ADD_PACKAGED}>Packaged food</button>
+                    </>
+                  ) : results?.failed ? (
+                    <>
+                      <h3>The search did not run</h3>
+                      <p className="alert" role="alert">{results.failed}</p>
+                      <button type="button" className="key key--main" onClick={() => runSearch(query.trim())}>Search again</button>
                     </>
                   ) : (
                     <>
                       <h3>No matches for “{query.trim()}”</h3>
-                      <p>Try a simpler word.</p>
-                      {/* The two ways of adding, by the names the dock gives
-                          them above the field. A dish searched for and not
-                          found is the likeliest thing to have been ordered. */}
-                      <div className="empty__acts">
-                        <button className="btn" onClick={pasteSheet.show} title={ADD_RESTAURANT}>
-                          <ClipGlyph /> Restaurant food
-                        </button>
-                        <button className="btn btn--quiet" onClick={() => p.onCreateCustomFood()}
-                          title={ADD_PACKAGED}>
-                          <CameraGlyph /> Packaged food
-                        </button>
-                        <button className="btn btn--quiet" onClick={p.onCreateSupplement}
-                          title="Add a supplement from its bottle">
-                          <Glyph name="tablet" size={20} /> Supplement
-                        </button>
+                      <p>Try a simpler word, or add it.</p>
+                      <div className="key-row">
+                        {ways.map((x) => (
+                          <button key={x.label} type="button" className="key" onClick={x.run} title={x.title}>{x.label}</button>
+                        ))}
+                        <button type="button" className="key" onClick={p.onCreateSupplement}
+                          title="Add a supplement from its bottle">Supplement</button>
                       </div>
                     </>
                   )}
@@ -2029,92 +1857,75 @@ export default function Foods(p: Props) {
               ) : (
                 /* Yours, then the reference data, best first in each, in that
                    order in the page. On a phone they stand in reverse above the
-                   field, so the best match is the nearest to it
-                   (`.food__results`). */
-                <div className="food__results" id="food-hits" data-keyboard={keyboardNav}>
+                   field, so the best match is the nearest to it. */
+                <div className="find__results" id="food-hits" data-keyboard={keyboardNav}>
                   {yoursCount > 0 && (
-                    <section className="food__sec" aria-label="Yours">
-                      <h2 className="food__h">Yours</h2>
-                      <div className="tiles">
-                        {potHits.map((c, i) => row(`pot-${c.id}`, i, potLead, c.name,
-                          `${potWhen(c)}, ${potLeft(c)}`, chev, () => void openCook(c)))}
-                        {recipeHits.map((r, i) => row(`rec-${r.id}`, potHits.length + i, recipeLead, r.name,
-                          "Your recipe", chev, () => void openRecipe(r)))}
+                    <Panel sub title="Yours">
+                      <div className="lines">
+                        {potHits.map((c, i) => row(`pot-${c.id}`, i, c.name, `${potWhen(c)}, ${potLeft(c)}`,
+                          () => void openCook(c)))}
+                        {recipeHits.map((r, i) => row(`rec-${r.id}`, potHits.length + i, r.name, "Your recipe",
+                          () => void openRecipe(r)))}
                         {suppHits.map((x, i) => row(`sup-${x.id}`, potHits.length + recipeHits.length + i,
-                          doseLead, supplementLabel(x), doseText(x), chev, () => openSupplement(x)))}
+                          supplementLabel(x), `${doseCount(x)} ${doseNoun(x)}`, () => openSupplement(x)))}
                         {ownHits.map((h, i) => row(`c-${h.custom_food_id}`,
                           potHits.length + recipeHits.length + suppHits.length + i,
-                          h.data_type === "restaurant_dish"
-                            ? <span className="lead lead--bought" aria-hidden><Glyph name="bag" size={20} /></span>
-                            : <span className="lead lead--own" aria-hidden>{initials(h.description)}</span>,
-                          h.description, h.note ?? h.brand, chev, () => void pick(h),
+                          h.description, h.note ?? h.brand, () => void pick(h),
                           hadBefore.get(`custom:${h.custom_food_id}`)))}
                       </div>
-                    </section>
+                    </Panel>
                   )}
                   {typicalHits.length > 0 && (
-                    <section className="food__sec" aria-label="Typical recipes">
-                      <h2 className="food__h">Typical recipes</h2>
-                      <div className="tiles">
-                        {typicalHits.map((h, i) => row(`t-${h.fdc_id}`, yoursCount + i,
-                          <span className="lead lead--ref" aria-hidden>{initials(h.description)}</span>,
-                          h.description, h.note, chev, () => void pick(h)))}
+                    <Panel sub title="Typical recipes">
+                      <div className="lines">
+                        {typicalHits.map((h, i) => row(`t-${h.fdc_id}`, yoursCount + i, h.description, h.note,
+                          () => void pick(h), hadBefore.get(`food:${h.fdc_id}`)))}
                       </div>
-                    </section>
+                    </Panel>
                   )}
                   {best && (
-                    <section className="food__sec food__best" aria-label="Best USDA match">
-                      <h2 className="food__h">Best match <span>USDA</span></h2>
-                      <div className="tiles">{referenceRow(best, 0)}</div>
-                    </section>
+                    <Panel sub title="Best USDA match"><div className="lines">{referenceRow(best, 0)}</div></Panel>
                   )}
                   {refHits.length > 0 && (
-                    <section className="food__sec" aria-label={best ? "More USDA results" : "From the USDA"}>
-                      <h2 className="food__h">{best ? "More USDA results" : "From the USDA"}</h2>
-                      <div className="tiles">
-                        {refHits.map((h, i) => best && i === 0 ? null : referenceRow(h, i))}
-                      </div>
-                    </section>
+                    <Panel sub title={best ? "More USDA results" : "From the USDA"}>
+                      <div className="lines">{refHits.map((h, i) => (best && i === 0 ? null : referenceRow(h, i)))}</div>
+                    </Panel>
                   )}
-                  {/* The dock's two ways of adding stand aside while results
-                      show, so the foot of the list carries them. */}
-                  <p className="food__foot">
-                    {!android && "Not what you had? "}
-                    <button className="link" onClick={() => p.onCreateCustomFood()}
-                      title={ADD_PACKAGED}>Packaged food</button>
-                    {!android && " or "}
-                    <button className="link" onClick={pasteSheet.show}
-                      title={ADD_RESTAURANT}>Restaurant food</button>
-                  </p>
+                  {/* The dock's ways of adding stand aside while results show,
+                      so the foot of the list carries them. */}
+                  <div className="find__ways" role="group" aria-label="Add something new">
+                    <p className="note">Not what you had?</p>
+                    <div className="keys find__new">
+                      {ways.map((x) => (
+                        <button key={x.label} type="button" className="keys__k" onClick={x.run} title={x.title}>{x.label}</button>
+                      ))}
+                    </div>
+                  </div>
                 </div>
               )}
             </div>
 
             {/* The field where the thumb is. Pinned to the foot of a phone's
                 screen, and so above the keyboard when it is up; at the top of
-                the list on a wider window, where the keyboard is a real one.
-
-                The field holds only what finds a food: the words, and the
-                barcode, which is a search by the digits on a pack. What adds
-                a food that is not here yet sits above it as two named
-                buttons, and steps aside once there are results, whose foot
-                then offers the same two. */}
-            <div ref={dockRef} className="food__dock">
+                the list on a wider window, where the keyboard is a real one. */}
+            <div ref={dockRef} className="find__dock">
               {scanNote !== null && (
-                <p className="food__scan">
+                <p className="note" role="status">
                   {scanNote}{" "}
-                  <button className="link" onClick={startBarcode}>Try again</button>
+                  <button type="button" className="key key--text" onClick={startBarcode}>Try again</button>
                 </p>
               )}
               {tray.length > 0 && (
-                <section className="food__tray" aria-label="Selected foods">
-                  <div className="food__trayitems">
+                <section className="tray" aria-label="Selected foods">
+                  <div className="tray__items">
                     {tray.map(({ food, digits }, i) => {
                       const name = oneTapName(food);
                       const unit = trayUnit(food);
                       return (
-                        <div key={food.key} className="food__trayrow">
-                          <span>{name}</span>
+                        <div key={food.key} className="tray__row"
+                          style={{ "--food": foodColour(displayName(food)) } as React.CSSProperties}>
+                          <span className="line__tick" aria-hidden />
+                          <span className="line__name">{name}</span>
                           <input className="field tnum" type="text" inputMode="decimal" value={digits}
                             aria-label={`Amount of ${name} in ${unit}`} aria-invalid={portions[i] === null}
                             disabled={qlog.pending !== null} onFocus={(ev) => ev.target.select()}
@@ -2122,8 +1933,8 @@ export default function Foods(p: Props) {
                               const next = ev.target.value;
                               setTray((items) => items.map((x) => x.food.key === food.key ? { ...x, digits: next } : x));
                             }} />
-                          <span>{unit}</span>
-                          <button className="food__unpick" aria-label={`Remove ${name} from selection`}
+                          <span className="frow__u">{unit}</span>
+                          <button type="button" className="key key--sm key--icon" aria-label={`Remove ${name} from selection`}
                             disabled={qlog.pending !== null} onClick={() => tick(food)}>
                             <Glyph name="close" size={18} />
                           </button>
@@ -2133,68 +1944,54 @@ export default function Foods(p: Props) {
                   </div>
                   {invalidAmount && <p role="alert" className="alert">Enter a number greater than zero for each amount.</p>}
                   {qlog.error && <p className="alert" role="alert">{qlog.error}</p>}
-                  <div className="food__trayactions">
-                    <button className="link" disabled={qlog.pending !== null} onClick={() => setTray([])}>Clear</button>
-                    <button className="btn" disabled={qlog.pending !== null || invalidAmount} onClick={addTray}>
+                  <div className="tray__acts">
+                    <button type="button" className="key" disabled={qlog.pending !== null} onClick={() => setTray([])}>Clear</button>
+                    <button type="button" className="key key--main" disabled={qlog.pending !== null || invalidAmount} onClick={addTray}>
                       Add {tray.length} to {p.meal}
                     </button>
                   </div>
                 </section>
               )}
-              {!typed && (
-                <div className="food__adds">
-                  <button className="food__add" onClick={() => p.onCreateCustomFood()}
-                    title={ADD_PACKAGED}>
-                    <CameraGlyph /> Packaged food
-                  </button>
-                  <button className="food__add" onClick={pasteSheet.show} title={ADD_RESTAURANT}>
-                    <ClipGlyph /> Restaurant food
-                  </button>
+              {!typed && tray.length === 0 && (
+                <div className="keys find__new" role="group" aria-label="Add something new">
+                  {ways.map((x) => (
+                    <button key={x.label} type="button" className="keys__k" onClick={x.run} title={x.title}>{x.label}</button>
+                  ))}
                 </div>
               )}
-              <div className="food__field">
-                <svg className="food__glass" width="20" height="20" viewBox="0 0 24 24" fill="none"
-                  stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden>
-                  <circle cx="11" cy="11" r="6.5" />
-                  <path d="M16 16l4.5 4.5" />
-                </svg>
-                <input
-                  ref={searchRef}
-                  className="food__input"
-                  placeholder="Search foods"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  onKeyDown={onSearchKey}
-                  /* A keyboard sprung on arrival would cover what is to hand,
-                     which is the point of the screen on a phone. */
-                  autoFocus={!android}
-                  enterKeyHint="search"
-                  aria-label="Search foods"
-                  role="combobox"
-                  aria-expanded={choices.length > 0}
-                  aria-controls="food-hits"
-                  aria-activedescendant={keyboardNav && choices[activeHit] ? `food-hit-${activeHit}` : undefined}
-                />
-                {query !== "" && (
-                  <button className="food__icon" aria-label="Clear the search" title="Clear the search"
-                    onClick={() => { setQuery(""); searchRef.current?.focus(); }}>
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                      strokeWidth="2" strokeLinecap="round" aria-hidden>
-                      <path d="M7 7l10 10M17 7L7 17" />
-                    </svg>
-                  </button>
-                )}
-                {/* Always offered, camera or not — see `startBarcode`. */}
-                <button className="food__icon" onClick={startBarcode} ref={barBtn} disabled={scanBusy}
-                  aria-label={scanBusy ? "Reading the barcode" : "Find it by its barcode"}
-                  title="Find it by its barcode">
-                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                    strokeWidth="1.9" strokeLinecap="round" aria-hidden>
-                    <path d="M3.5 7.5V5.6A1.6 1.6 0 0 1 5.1 4H7" />
-                    <path d="M17 4h1.9A1.6 1.6 0 0 1 20.5 5.6v1.9" />
-                    <path d="M20.5 16.5v1.9a1.6 1.6 0 0 1-1.6 1.6H17" />
-                    <path d="M7 20H5.1a1.6 1.6 0 0 1-1.6-1.6v-1.9" />
-                    <path d="M7.5 8.5v7M10.5 8.5v7M13.5 8.5v7M16.5 8.5v7" />
+              {/* The field holds only what finds a food: the words, and the
+                  barcode, which is a search by the digits on a pack. */}
+              <div className="find__field">
+                <div className="find__box">
+                  <input
+                    ref={searchRef}
+                    className="field"
+                    placeholder="Search foods"
+                    value={query}
+                    onChange={(e) => { setQuery(e.target.value); setScanCode(null); }}
+                    onKeyDown={onSearchKey}
+                    /* A keyboard sprung on arrival would cover what is to hand,
+                       which is the point of the screen on a phone. */
+                    autoFocus={!android}
+                    enterKeyHint="search"
+                    aria-label="Search foods"
+                    role="combobox"
+                    aria-expanded={choices.length > 0}
+                    aria-controls="food-hits"
+                    aria-activedescendant={keyboardNav && choices[activeHit] ? `food-hit-${activeHit}` : undefined}
+                  />
+                  {query !== "" && (
+                    <button type="button" className="find__clear" aria-label="Clear the search" title="Clear the search"
+                      onClick={() => { setQuery(""); setScanCode(null); searchRef.current?.focus(); }}>
+                      <Glyph name="close" size={20} />
+                    </button>
+                  )}
+                </div>
+                {/* Always offered, camera or not: see `startBarcode`. */}
+                <button type="button" className="key find__scan" onClick={startBarcode} ref={barBtn} disabled={scanBusy}
+                  aria-label={scanBusy ? "Reading the barcode" : "Find it by its barcode"} title="Find it by its barcode">
+                  <svg width="26" height="22" viewBox="0 0 26 22" fill="currentColor" aria-hidden>
+                    <path d="M1 1h2.5v20H1zM5.5 1h1.5v20H5.5zM9 1h3v20H9zM14 1h1.5v20H14zM17.5 1h1.5v20h-1.5zM21 1h4v20h-4z" />
                   </svg>
                 </button>
               </div>
@@ -2215,42 +2012,34 @@ export default function Foods(p: Props) {
             </div>
           </div>
 
-          <div className="workbench__detail">
-            {wide && (panel ? <section className="card amount-card">{panel.body}</section> : (
-              /* A blank half-window reads as a rendering fault; this says
-                 what the pane is for. */
-              <div className="rest">
-                <h3>Nothing picked yet</h3>
-                <p>Choose something on the left to set how much of it you had.</p>
-              </div>
-            ))}
-          </div>
+          {wide && (
+            <div className="bench__side">
+              {sittings}
+              {panel ? panel.body : <MealSoFar day={day} meal={p.meal} />}
+            </div>
+          )}
         </div>
       )}
-
-      {/* Which meal the food goes into. A sheet rather than four chips under
-          the title, since it is set by the clock and changed now and then. */}
-      <Sheet open={mealSheet.open} onClose={mealSheet.hide} title="Which meal?">
-        <div className="tiles mealpick">
-          {MEALS.map((m) => (
-            <button key={m} className="tile mealpick__row" aria-pressed={m === p.meal}
-              onClick={() => { p.onMealChange(m); mealSheet.hide(); }}>
-              <span className="lead lead--ref" aria-hidden><Glyph name={m} size={20} /></span>
-              <span className="row__title">{mealName(m)}</span>
-              {m === p.meal && (
-                <svg className="mealpick__tick" width="20" height="20" viewBox="0 0 24 24" fill="none"
-                  stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                  <path d="M5 12.5l4.5 4.5L19 7.5" />
-                </svg>
-              )}
-            </button>
-          ))}
-        </div>
-      </Sheet>
 
       <Sheet open={pasteSheet.open} onClose={pasteSheet.hide} title="Restaurant food">
         <MenuPicker date={p.date} meal={p.meal} onLogged={p.onLogged} />
       </Sheet>
+
+      <HomeDish open={p.active && homeSheet.open} onClose={homeSheet.hide}
+        date={p.date} meal={p.meal} search={query.trim()} vessels={vessels}
+        ladles={measures.filter((m) => m.food === ANY_FOOD)}
+        onManageVessels={p.onManageVessels}
+        onLogged={(id, name, grams, closeSheet = true) => {
+          if (closeSheet) p.onLogged();
+          else {
+            changedRef.current();
+            loadQuick();
+          }
+          announce({
+            message: `${name}, ${grams.toLocaleString()} g added to ${p.meal} & saved per 100 g`,
+            undo: async () => { await deleteLogEntry(id); changedRef.current(); loadQuick(); },
+          });
+        }} />
 
       {/* How much, over the list, wherever the panel does not fit beside it. */}
       {!wide && (
@@ -2258,7 +2047,7 @@ export default function Foods(p: Props) {
           title={panel?.title ?? null} className="amount-sheet"
           /* With a keyboard, the window takes it: the grams are typed there. */
           initialFocus={keys ? undefined
-            : () => document.querySelector<HTMLElement>(".amount-sheet .readout__input")}>
+            : () => document.querySelector<HTMLElement>(".amount-sheet .reading__in")}>
           {panel?.body}
         </Sheet>
       )}
@@ -2277,12 +2066,87 @@ export default function Foods(p: Props) {
         />
       )}
 
-      {/* What the green button on a "Had it before" row just wrote is said in
-          the app's one bar, with its way back (see UndoBar.tsx); only a log
-          that failed is said here. */}
+      {/* What a key just wrote is said in the app's one bar, with its way back
+          (UndoBar.tsx); only a log that failed is said here. */}
       {tray.length === 0 && qlog.error && <p className="alert" role="alert">{qlog.error}</p>}
     </div>
   );
+}
+
+/**
+ * The four meals as columns of the day: what each holds so far, stacked in the
+ * foods' own colours on one scale, and the one being added to lit.
+ */
+function Sittings({ day, meal, onPick }: { day: DayView | null; meal: Meal; onPick: (m: Meal) => void }) {
+  const columns = MEALS.map((m) => {
+    const foods = foodsAt(day, m).filter((f) => f.kcal > 0);
+    return {
+      m, foods, sum: foods.reduce((n, f) => n + f.kcal, 0),
+      figure: mealFigure(day?.meals.find((x) => x.meal === m)?.energy),
+    };
+  });
+  const max = Math.max(...columns.map((c) => c.sum));
+  return (
+    <div className="sits" role="group" aria-label="Which meal">
+      {columns.map((c) => {
+        const colours = foodColours(c.foods.map((f) => f.name));
+        return (
+          <button key={c.m} type="button" className="sits__k" aria-pressed={c.m === meal} onClick={() => onPick(c.m)}
+            aria-label={`${mealName(c.m)}, ${c.figure ? `${c.figure} kcal so far` : "nothing with an energy figure yet"}`}>
+            {max > 0 && (
+              <span className="sits__col" aria-hidden>
+                {c.foods.map((f, i) => <i key={f.id} style={{ flexBasis: `${(f.kcal / max) * 100}%`, background: colours[i] }} />)}
+              </span>
+            )}
+            <span className="sits__key">
+              <span className="sits__name">{mealName(c.m)}</span>
+              {c.figure && <span className="sits__sum tnum">{c.figure === "—" ? "No figure" : `${c.figure} kcal`}</span>}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Beside the list on a wide window, until something is picked: the meal as it stands. */
+function MealSoFar({ day, meal }: { day: DayView | null; meal: Meal }) {
+  const foods = foodsAt(day, meal);
+  if (foods.length === 0) {
+    return (
+      <div className="empty">
+        <h3>Nothing at {meal} yet</h3>
+        <p>Choose something on the left to set how much of it you had.</p>
+      </div>
+    );
+  }
+  const colours = foodColours(foods.map((f) => f.name));
+  const figure = mealFigure(day?.meals.find((x) => x.meal === meal)?.energy);
+  return (
+    <Panel title={`${mealName(meal)} so far`} figure={figure} unit="kcal">
+      <Tape items={foods.map((f, i) => ({ id: f.id, colour: colours[i], value: f.kcal > 0 ? f.kcal : null }))}>
+        <div className="lines">
+          {foods.map((f) => (
+            <div key={f.id} className="line" data-tape={f.id}>
+              <span>
+                <span className="line__name">{f.name}</span>
+                <span className="line__sub tnum">{f.amount}</span>
+              </span>
+              <span className="line__fig fig">{f.figure}</span>
+            </div>
+          ))}
+        </div>
+      </Tape>
+    </Panel>
+  );
+}
+
+/** What a meal holds, in the order it was logged. */
+function foodsAt(day: DayView | null, meal: Meal) {
+  return (day?.entries ?? []).filter((e) => e.meal === meal).map((e) => {
+    const energy = day?.breakdowns.find((b) => b.entry_id === e.id)?.energy ?? null;
+    return { id: e.id, name: displayName(e), amount: quantityText(e), kcal: energy?.lower ?? 0, figure: rowFigure(energy) };
+  });
 }
 
 /** A restaurant dish pasted in from an estimate: see `restaurant_dish` in store.rs. */
@@ -2290,28 +2154,15 @@ function isRestaurantDish(f: CustomFood): boolean {
   return !!f.import_only && f.serving_pieces != null;
 }
 
-/** One line of a custom food's panel, per 100 g, with where its value came from. */
-function PanelRow({ n, base, came = "off the pack" }: { n: CustomNutrientRow; base: string | null; came?: string }) {
-  const said =
-    n.provenance === "label"
-      ? came
-      : n.provenance === "inherited"
-        ? base ? `from ${base}` : "from the generic entry"
-        : "not measured";
+function isHomeEstimate(f: CustomFood): boolean {
+  return !!f.import_only && f.serving_pieces == null && f.serving_label === "Home estimate";
+}
 
-  return (
-    <div className="row" style={{ gridTemplateColumns: "1fr auto" }}>
-      <span className="row__main">
-        <span className="row__title" style={{ color: n.provenance === "unknown" ? "var(--ink-3)" : undefined }}>
-          {n.name}
-        </span>
-        <span className="row__sub">{said}</span>
-      </span>
-      <span className="num" style={{ color: n.provenance === "unknown" ? "var(--ink-3)" : "var(--ink-2)" }}>
-        {valueText(n.value, n.magnitude)}
-      </span>
-    </div>
-  );
+/** Where a value on a custom food's panel came from. */
+function valueSource(n: CustomNutrientRow, base: string | null, came: string): string {
+  if (n.provenance === "label") return came;
+  if (n.provenance === "unknown") return "not measured";
+  return base ? `from ${base}` : "from the generic entry";
 }
 
 /**
@@ -2381,8 +2232,8 @@ function defaultPortion(r: Recipe): number {
  */
 function portionLabel(pt: Portion): string {
   const name = portionName(pt);
-  // A portion of so many grams is said once: "100 g", not "100 g · 100 g".
-  return name === null ? `${round(pt.gram_weight)} g` : `${name} · ${round(pt.gram_weight)} g`;
+  // A portion of so many grams is said once: "100 g", not "100 g, 100 g".
+  return name === null ? `${round(pt.gram_weight)} g` : `${name}, ${round(pt.gram_weight)} g`;
 }
 
 /** What a portion is called with its weight left off — "1 cup" — or null for one that is only a weight. */
@@ -2429,20 +2280,9 @@ function mealName(m: Meal): string {
   return m.charAt(0).toUpperCase() + m.slice(1);
 }
 
-/** The day being logged into, as Today writes it under its title. */
-function dayLine(iso: string): string {
-  const dt = new Date(`${iso}T00:00:00`);
-  const thisYear = iso.slice(0, 4) === new Date().toISOString().slice(0, 4);
-  return dt.toLocaleDateString(undefined, {
-    weekday: "long", day: "numeric", month: "long",
-    ...(thisYear ? {} : { year: "numeric" as const }),
-  });
-}
-
 /** When a pot was cooked: "Cooked today", "Cooked Sun, Sep 27". */
 function potWhen(c: Cook): string {
-  const d = humanDate(c.cooked_on);
-  return `Cooked ${d === "Today" || d === "Yesterday" ? d.toLowerCase() : d}`;
+  return `Cooked ${dayWord(c.cooked_on)}`;
 }
 
 /**
@@ -2454,22 +2294,9 @@ function potLeft(c: Cook): string {
   return c.remaining_g > 0 ? `about ${Math.round(c.remaining_g).toLocaleString()} g left` : "none left";
 }
 
-/** A supplement's usual dose: "1 tablet", "2 capsules". */
-function doseText(sup: Supplement): string {
-  const n = sup.default_units ?? sup.serving_units;
-  return `${n} ${sup.unit_noun}${n === 1 ? "" : "s"}`;
-}
-
-/** The chevron the list's rows end on, and the title's, pointing down. */
-function Chevron({ down = false }: { down?: boolean }) {
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
-      strokeLinecap="round" strokeLinejoin="round" aria-hidden
-      style={down ? { transform: "rotate(90deg)" } : undefined}>
-      <path d="M10 7l5 5-5 5" />
-    </svg>
-  );
-}
+/** A supplement's usual dose: 1 "tablet", 2 "capsules". */
+const doseCount = (s: Supplement) => s.default_units ?? s.serving_units;
+const doseNoun = (s: Supplement) => `${s.unit_noun}${doseCount(s) === 1 ? "" : "s"}`;
 
 /** What a supplement is called in the log — brand first unless the name has it. */
 function supplementLabel(s: Supplement): string {
@@ -2486,22 +2313,6 @@ function sentence(s: string): string {
 
 const round = (n: number) => Math.round(n * 10) / 10;
 const trim = (n: number) => (Number.isInteger(n) ? String(n) : String(round(n)));
-
-/**
- * What a weighed amount out of one bottle comes to in millilitres.
- *
- * Mirrors `trackit_core::water::volume_of`, which is the definition — this is
- * the same arithmetic ahead of the round trip, so the preview and the saved
- * entry cannot disagree. A bottle with no empty weight or no stated volume has
- * no scale factor of its own and falls back to the density of water.
- */
-function volumeOfDrink(b: Bottle, grams: number): number {
-  if (b.empty_g !== null && b.volume_ml !== null) {
-    const capacity = b.full_g - b.empty_g;
-    if (capacity > 0) return (grams * b.volume_ml) / capacity;
-  }
-  return grams / 0.9982;
-}
 
 /** A pot is measured as its recipe is, so a bowl of dal is the same bowl next week. */
 function cookMeasureKey(c: Cook): string {

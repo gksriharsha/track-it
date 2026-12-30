@@ -3,6 +3,7 @@ import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { probeFrame, scanBarcode, scanPairCode } from "../api";
 import { isAndroid } from "../lib/desktop";
 import type { Probe } from "../types";
+import "./Camera.css";
 
 export type ScanKind = "nutrition" | "supplement" | "ingredients" | "barcode" | "pair";
 
@@ -27,14 +28,9 @@ interface Props {
   onCapture: (dataBase64: string) => void;
   onCancel: () => void;
   /**
-   * Offer a photo the user already has, from inside the failure panel.
-   *
-   * Every one of the snags below ends by telling the user to close this and
-   * pick a photo instead — which was only ever true where the caller had a
-   * picker to go back to. On the barcode sheet it was not true at all, so the
-   * one instruction a blocked user was given led nowhere. Where a caller can
-   * honour it, it passes this and the advice becomes a button; where it cannot,
-   * the sentence is not printed.
+   * Offer a photo the user already has: beside the shutter, and as the way on
+   * when the camera will not run. Passed only by a caller with a picker to open;
+   * without one the key is not drawn.
    */
   onPickInstead?: () => void;
 }
@@ -210,6 +206,8 @@ function says(kind: ScanKind, gauge: Gauge): string {
 interface Snag {
   title: string;
   body: string;
+  /** Asking for the camera again could go differently. */
+  again: boolean;
 }
 
 /**
@@ -229,12 +227,15 @@ export default function CameraCapture(p: Props) {
   const scratch = useRef<Scratch | null>(null);
   const crop = useRef<Profile | null>(null);
   const sheet = useRef<HTMLDivElement>(null);
+  const leave = useRef<HTMLButtonElement>(null);
 
   const [gauge, setGauge] = useState<Gauge>("seeking");
   const [probe, setProbe] = useState<Probe | null>(null);
   const [codeReady, setCodeReady] = useState(false);
   const [codeMisses, setCodeMisses] = useState(0);
   const [snag, setSnag] = useState<Snag | null>(null);
+  /** Counts the presses of "Try again", each of which asks for the camera anew. */
+  const [attempt, setAttempt] = useState(0);
   const [live, setLive] = useState(false);
   const [done, setDone] = useState(false);
 
@@ -296,6 +297,7 @@ export default function CameraCapture(p: Props) {
         setSnag({
           title: "No camera here",
           body: "This device does not offer a camera to the app. Close this and choose a photo you already have.",
+          again: false,
         });
         return;
       }
@@ -322,7 +324,8 @@ export default function CameraCapture(p: Props) {
             setLive(false);
             setSnag({
               title: "The camera stopped",
-              body: "Something else on this device took the camera. Close this and open it again, or choose a photo you already have.",
+              body: "Something else on this device took the camera. Try again, or choose a photo you already have.",
+              again: true,
             });
           });
         });
@@ -346,7 +349,14 @@ export default function CameraCapture(p: Props) {
       dead = true;
       stop();
     };
-  }, [stop, invalidateProbe]);
+  }, [attempt, stop, invalidateProbe]);
+
+  function tryAgain() {
+    setSnag(null);
+    setAttempt((n) => n + 1);
+    // The key that was pressed goes with the message it stood under.
+    leave.current?.focus();
+  }
 
   /*
     Escape cancels, and the key is this sheet's alone. It is taken on the
@@ -608,6 +618,7 @@ export default function CameraCapture(p: Props) {
       setSnag({
         title: "That frame could not be saved",
         body: "This device could not turn the picture into a JPEG. Close this and take the photo with the camera app instead.",
+        again: true,
       });
       return;
     }
@@ -635,6 +646,8 @@ export default function CameraCapture(p: Props) {
      where the print WAS before the phone moved. */
   const boxes = !isCode(p.scanKind) && ready && probe ? probe.boxes : [];
   const subject = SUBJECT[p.scanKind];
+  const running = live && !done && !snag;
+  const lit = ready && running;
 
   return (
     <div
@@ -649,10 +662,9 @@ export default function CameraCapture(p: Props) {
         <span className="cam__title">{subject.title}</span>
         {/* Focused on open. `aria-modal` tells a screen reader that everything
             outside this sheet is not there; leaving focus on the button that
-            opened it would park the user on content the reader has just hidden,
-            with nothing said about the sheet at all. Cancel rather than Capture:
-            the way out is the safe thing to land on. */}
-        <button className="btn btn--quiet cam__x" type="button" onClick={cancel} autoFocus>
+            opened it would park the user on content the reader has just hidden.
+            Cancel rather than Capture: the way out is the safe thing to land on. */}
+        <button ref={leave} className="key" type="button" onClick={cancel} autoFocus>
           Cancel
         </button>
       </div>
@@ -660,74 +672,111 @@ export default function CameraCapture(p: Props) {
       <div className="cam__stage">
         {/* Always mounted, never `hidden`: the stream is attached before this
             knows it is live, and a display:none video is one some engines decline
-            to decode frames for. What covers it while it is not worth showing is
-            the opaque overlay below. */}
-        <video ref={video} className="cam__view" playsInline muted autoPlay />
+            to decode frames for. Contained, not cropped: the gauge measures the
+            whole sensor frame, so the user has to be shown the whole of it.
+            Clear until live: Android draws a grey play icon in a video with no
+            frames yet. */}
+        <video ref={video} className="cam__view" style={live ? undefined : { opacity: 0 }} playsInline muted autoPlay />
 
-        {live && !done && (
-          // Contained, not cropped: the gauge measures the whole sensor frame,
-          // so the user has to be shown the whole sensor frame. A cover fit
-          // would have them framing to a box that is not what gets read.
-          <div className="cam__guide" aria-hidden="true">
-            <span className={`cam__box${ready ? " is-ready" : ""}`} />
-          </div>
-        )}
+        {!snag && !done && <Guide kind={p.scanKind} ready={ready} drawn={!live || shownGauge === "seeking"} />}
 
-        {live && !done && boxes.length > 0 && video.current && (
+        {running && boxes.length > 0 && video.current && (
           <Lines key={probeEpoch.current} boxes={boxes} v={video.current} />
         )}
 
         {snag && (
-          <div className="cam__snag">
-            <h3 className="cam__snagh">{snag.title}</h3>
+          <div className="cam__snag" role="alert">
+            <h2 className="cam__snagh">{snag.title}</h2>
             <p className="cam__snagp">{snag.body}</p>
-            {/* The way out, as a button rather than as a sentence telling the
-                user to go and find one. Only where the caller actually has a
-                picker — see `onPickInstead`. */}
-            {p.onPickInstead && (
-              <button className="btn cam__snagbtn" onClick={p.onPickInstead}>
-                Use a photo instead
-              </button>
+            {(p.onPickInstead || snag.again) && (
+              <div className="key-row">
+                {p.onPickInstead && (
+                  <button type="button" className="key key--main" onClick={p.onPickInstead}>Choose a photo</button>
+                )}
+                {snag.again && <button type="button" className="key cam__again" onClick={tryAgain}>Try again</button>}
+              </div>
             )}
           </div>
         )}
-
-        {done && (
-          <div className="cam__snag">
-            <h3 className="cam__snagh">Captured</h3>
-            <p className="cam__snagp">{subject.captured}</p>
-          </div>
-        )}
-
-        {!live && !snag && !done && <p className="cam__wait">Opening the camera…</p>}
       </div>
 
-      {live && !done && (
+      {!snag && (
         <div className="cam__bar">
-          <div className="cam__read">
-            {/* One live region, not two: the wording is what the user is
-                waiting on, and a count re-read every 1.2s would talk over it. */}
-            <p className="cam__state" aria-live="polite">
-              <span className={`cam__dot${ready ? " is-ready" : ""}`} aria-hidden="true" />
-              {says(p.scanKind, shownGauge)}
-            </p>
-            {/* A non-breaking space rather than nothing: the line keeps its
-                height, so the sentence above it does not hop as a count
-                arrives or goes. */}
-            <p className="cam__count">{count ?? "\u00a0"}</p>
+          {/* One live region, not two: the wording is what the user is waiting
+              on, and a count re-read every 1.2s would talk over it. */}
+          <p className="cam__state" aria-live="polite">
+            {done ? "Captured" : live ? says(p.scanKind, shownGauge) : "Opening the camera…"}
+          </p>
+          {/* A non-breaking space rather than nothing, so the sentence above
+              does not hop as a count arrives or goes. */}
+          <p className="cam__count">{done ? subject.captured : count ?? "\u00a0"}</p>
+          <div className="cam__keys">
+            {p.onPickInstead && (
+              <button type="button" className="key cam__pick" onClick={p.onPickInstead} disabled={done}>
+                Choose a photo
+              </button>
+            )}
+            {/* Enabled whatever the gauge says. The gauge is an opinion about the
+                frame, and the user is allowed to overrule it: lit when it agrees. */}
+            <button type="button" className={`key cam__shutter${lit ? " key--main" : ""}`}
+              onClick={shoot} disabled={!running}>
+              Capture
+            </button>
           </div>
-          {/* Enabled whatever the gauge says. The gauge is an opinion about the
-              frame, and the user is allowed to overrule it. */}
-          <button
-            className={`btn cam__shot${ready ? "" : " is-dim"}`}
-            type="button"
-            onClick={shoot}
-          >
-            Capture
-          </button>
         </div>
       )}
     </div>
+  );
+}
+
+interface Shape {
+  w: number;
+  h: number;
+  sketch: string;
+}
+
+const PANEL_SHAPE: Shape = {
+  w: 300, h: 400,
+  sketch: "M30 46H214M30 78H270M30 82H270M30 118H150M236 118H270M30 152H170M236 152H270M30 186H130M236 186H270" +
+    "M30 220H180M236 220H270M30 254H144M236 254H270M30 288H164M236 288H270M30 322H124M236 322H270M30 352H270M30 356H270",
+};
+
+/** The size of each guide, in its own units, and a sketch of what belongs in it. */
+const GUIDE: Record<ScanKind, Shape> = {
+  nutrition: PANEL_SHAPE,
+  supplement: PANEL_SHAPE,
+  ingredients: {
+    w: 340, h: 220,
+    sketch: "M34 44H206M34 77H306M34 110H306M34 143H306M34 176H236",
+  },
+  barcode: {
+    w: 340, h: 190,
+    sketch: "M50 40V150M64 40V150M72 40V150M94 40V150M102 40V150M124 40V150M138 40V150M160 40V150M168 40V150" +
+      "M182 40V150M204 40V150M212 40V150M234 40V150M248 40V150M256 40V150M278 40V150M290 40V150",
+  },
+  pair: {
+    w: 280, h: 280,
+    sketch: "M44 44H100V100H44zM180 44H236V100H180zM44 180H100V236H44zM66 72H78M202 72H214M66 208H78" +
+      "M136 44V72M136 100V156M164 136H208M236 136V164M180 180V208M208 208H236M164 236H190",
+  },
+};
+
+/**
+ * Four corners to line the thing up in, shaped like it. The sketch inside goes
+ * once there is something in the frame, so it is never drawn over print being
+ * read. Nothing outside the corners is dimmed: the whole frame is what is read.
+ */
+function Guide({ kind, ready, drawn }: { kind: ScanKind; ready: boolean; drawn: boolean }) {
+  const { w, h, sketch } = GUIDE[kind];
+  const arm = 34;
+  const corners = `M4 ${4 + arm}V4H${4 + arm}M${w - 4 - arm} 4H${w - 4}V${4 + arm}` +
+    `M${w - 4} ${h - 4 - arm}V${h - 4}H${w - 4 - arm}M${4 + arm} ${h - 4}H4V${h - 4 - arm}`;
+  return (
+    <svg className={`cam__guide${ready ? " is-ready" : ""}`} viewBox={`0 0 ${w} ${h}`} aria-hidden="true">
+      {drawn && <path className="cam__sketch" d={sketch} />}
+      <path className="cam__halo" d={corners} />
+      <path className="cam__corners" d={corners} />
+    </svg>
   );
 }
 
@@ -1100,26 +1149,30 @@ function explain(e: unknown): Snag {
     return {
       title: "TrackIt was not allowed to use the camera",
       body: isAndroid()
-        ? "Turn it on under Settings › Apps › TrackIt › Permissions › Camera."
-        : "On a Mac, look in System Settings › Privacy & Security › Camera. If TrackIt is not " +
-          "listed there at all, it has not been able to ask yet — a development build is signed " +
+        ? "Turn it on in the phone's Settings: Apps, TrackIt, Permissions, Camera."
+        : "On a Mac, look in System Settings, Privacy & Security, Camera. If TrackIt is not " +
+          "listed there at all, it has not been able to ask yet: a development build is signed " +
           "too loosely for macOS to offer the choice, and the packaged app asks properly.",
+      again: true,
     };
   }
   if (name === "NotFoundError" || name === "OverconstrainedError") {
     return {
       title: "No camera found",
       body: "This device has no camera the app can open.",
+      again: false,
     };
   }
   if (name === "NotReadableError" || name === "AbortError") {
     return {
       title: "The camera is busy",
       body: "Another app is using it. Close that app and try again.",
+      again: true,
     };
   }
   return {
     title: "The camera would not open",
-    body: "Close this and choose a photo you already have — a picture taken with the camera app reads just as well.",
+    body: "Close this and choose a photo you already have. A picture taken with the camera app reads just as well.",
+    again: true,
   };
 }

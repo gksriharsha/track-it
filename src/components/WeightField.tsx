@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { useKeepAwake } from "../lib/awake";
 import type { Vessel } from "../types";
+import { Field } from "./Label";
+import "../screens/Cooking.css";
 
 /** What a scale reading is made of: the whole reading, and what was under the food. */
 export interface Weighed {
@@ -16,18 +19,13 @@ interface Props {
    * provenance the parent should log; in direct mode the parent logs `grams` as today.
    */
   onChange: (grams: string, weighed: Weighed | null) => void;
+  /** Called with whether the reading typed leaves no food once the vessels are taken off. */
+  onSnag?: (snag: boolean) => void;
   vessels: Vessel[];
   /** Opens the vessel library. */
   onManageVessels: () => void;
   onSubmit?: () => void;
-  /**
-   * What is going on the scale, for the mode toggle's wording.
-   *
-   * A plate on the way to being logged and a pot on the way off the heat use
-   * the same control and the same tare arithmetic, but "Weigh the plate" is
-   * simply false on a cook sheet. Defaults to the plate, which is every
-   * existing caller.
-   */
+  /** What is going on the scale, for the wording: a plate, or a pot off the heat. */
   vesselNoun?: string;
 }
 
@@ -44,11 +42,16 @@ type Mode = "direct" | "scale";
  * nothing to log yet, and the parent's own weight check is the one that says so.
  */
 export default function WeightField(p: Props) {
-  const [mode, setMode] = useState<Mode>("direct");
+  const noun = p.vesselNoun ?? "plate";
+  const [chosen, setChosen] = useState<Mode | null>(null);
+  const [startedBlank] = useState(p.grams.trim() === "");
   const [gross, setGross] = useState("");
   const [picked, setPicked] = useState<string[]>([]);
   /** What was typed in direct mode, so a look at scale mode and back does not lose it. */
   const [heldDirect, setHeldDirect] = useState("");
+  // The scale, where there is something saved to take off its reading and no
+  // figure already given.
+  const mode = chosen ?? (startedBlank && p.vessels.length > 0 ? "scale" : "direct");
 
   // Scale mode only, and the asymmetry is the point. Scale mode is the
   // read-tick-re-read loop: the plate goes down, the gross figure is read, the
@@ -70,6 +73,10 @@ export default function WeightField(p: Props) {
   const emit = useRef(p.onChange);
   useEffect(() => { emit.current = p.onChange; });
 
+  const snagged = mode === "scale" && grossN !== null && net === null;
+  const { onSnag } = p;
+  useEffect(() => { onSnag?.(snagged); }, [onSnag, snagged]);
+
   const selKey = sel.map((v) => v.id).join(",");
   useEffect(() => {
     if (mode !== "scale") return;
@@ -83,7 +90,7 @@ export default function WeightField(p: Props) {
 
   function toDirect() {
     if (mode === "direct") return;
-    setMode("direct");
+    setChosen("direct");
     // The number carries across rather than resetting: the figure the user was just
     // looking at becomes the editable one.
     const carried = net !== null ? String(Math.round(net * 100) / 100) : heldDirect;
@@ -93,7 +100,7 @@ export default function WeightField(p: Props) {
   function toScale() {
     if (mode === "scale") return;
     setHeldDirect(p.grams);
-    setMode("scale");
+    setChosen("scale");
   }
 
   function toggle(id: string) {
@@ -101,128 +108,121 @@ export default function WeightField(p: Props) {
   }
 
   return (
-    <div className="wf">
-      <div className="chips wf__modes" role="group" aria-label="How the food was weighed">
-        <button className="chip" aria-pressed={mode === "direct"} onClick={toDirect}>
-          Just the food
+    <div className="ck-weigh">
+      <div className="keys" role="group" aria-label="How the food was weighed">
+        <button type="button" className="keys__k" aria-pressed={mode === "scale"} onClick={toScale}>
+          With the {noun}
         </button>
-        <button className="chip" aria-pressed={mode === "scale"} onClick={toScale}>
-          Weigh the {p.vesselNoun ?? "plate"}
+        <button type="button" className="keys__k" aria-pressed={mode === "direct"} onClick={toDirect}>
+          Just the food
         </button>
       </div>
 
       {mode === "direct" ? (
-        <div className="commit wf__direct">
-          <input
-            className="field grams tnum"
-            type="number"
-            min="1"
-            value={p.grams}
-            onChange={(e) => p.onChange(e.target.value, null)}
-            onKeyDown={(e) => e.key === "Enter" && p.onSubmit?.()}
-            aria-label="Grams"
-          />
-          <span className="wf__unit">grams</span>
+        <div className="fields">
+          <Field label="The food weighs" unit="g">
+            <input
+              className="field tnum"
+              type="number"
+              min="1"
+              inputMode="decimal"
+              value={p.grams}
+              onChange={(e) => { setChosen("direct"); p.onChange(e.target.value, null); }}
+              onKeyDown={(e) => e.key === "Enter" && p.onSubmit?.()}
+              aria-label="Grams"
+            />
+          </Field>
         </div>
       ) : p.vessels.length === 0 ? (
-        <div className="wf__none">
-          <p className="rangenote">
-            Nothing weighed yet — put a vessel on the scale empty, save what it reads, and it
-            comes off every weighing from then on.
+        <div className="empty">
+          <p>
+            Nothing weighed yet. Put a bowl on the scale empty and save what it reads, and it comes off
+            every weighing from then on.
           </p>
-          <button className="btn btn--quiet" onClick={p.onManageVessels}>
-            Add a vessel weight
-          </button>
+          <button type="button" className="key" onClick={p.onManageVessels}>Add a bowl</button>
         </div>
       ) : (
-        <>
-          <div className="wf__calc">
-            <label className="wf__cell">
-              <span className="group__name">On the scale</span>
-              <input
-                className="field tnum wf__gross"
-                type="number"
-                min="0"
-                inputMode="decimal"
-                placeholder="740"
-                value={gross}
-                onChange={(e) => setGross(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && p.onSubmit?.()}
-                aria-label="What the scale reads, vessels included"
-                autoFocus
-              />
-            </label>
-
-            <span className="wf__op" aria-hidden="true">−</span>
-
-            <div className="wf__cell">
-              <span className="group__name">Vessels</span>
-              <span className="wf__fig num">
-                {tare > 0 ? g(tare) : "—"}
-                {tare > 0 && <span className="wf__u"> g</span>}
-              </span>
-            </div>
-
-            <span className="wf__op wf__op--eq" aria-hidden="true">=</span>
-
-            <div className="wf__cell">
-              <span className="group__name">Just the food</span>
-              {/* Derived. A field here would be a second number to keep in agreement
-                  with the first, which is the error the tare exists to remove. */}
-              <span className={`wf__net num${net === null ? " is-blank" : ""}`} aria-live="polite">
-                {net !== null ? g(net) : "—"}
-                {net !== null && <span className="wf__u"> g</span>}
-              </span>
-            </div>
-          </div>
-
-          {grossN !== null && net === null && (
-            <p className="wf__snag">
-              {grossN === tare
-                ? "The vessels account for the whole reading, so there is no food weight left."
-                : "The vessels weigh more than the scale reading."}
-            </p>
-          )}
-
-          <div className="wf__vhead">
-            <span className="group__name">Under the food</span>
-            <button className="link" onClick={p.onManageVessels}>Vessel weights</button>
-          </div>
-          {/* Multi-select, and the total is the sum. A katori sits on a thali and both
-              are under the food; ticking only one of them is wrong by the other. */}
-          <div className="wf__vessels">
-            {p.vessels.map((v) => {
-              const on = picked.includes(v.id);
-              return (
-                <label className={`vsel${on ? " is-on" : ""}`} key={v.id}>
-                  <input
-                    type="checkbox"
-                    className="vsel__box"
-                    checked={on}
-                    onChange={() => toggle(v.id)}
-                  />
-                  <span className="vsel__name">{v.name}</span>
-                  <span className="vsel__g num">{g(v.grams)} g</span>
-                </label>
-              );
-            })}
-          </div>
-          <p className="wf__note">
-            {sel.length > 0
-              ? `Coming off: ${sel.map((v) => v.name).join(" + ")}`
-              : "Tick everything the scale is carrying — a bowl on a plate means both."}
-          </p>
-        </>
+        <Subtraction gross={gross} onGross={setGross} placeholder="740" label="What the scale reads, vessels included"
+          vessels={p.vessels} picked={picked} onToggle={toggle} tareG={tare} net={net} noun={noun}
+          autoFocus={chosen === "scale"} onEnter={p.onSubmit}
+          manage={<button type="button" className="key key--text" onClick={p.onManageVessels}>Bowls and ladles</button>}
+          snag={grossN === null || net !== null ? null : grossN === tare
+            ? "What is under the food accounts for the whole reading, so there is no food weight left."
+            : "What is under the food weighs more than the scale reading."} />
       )}
+    </div>
+  );
+}
+
+/**
+ * What the scale reads, less what is under the food, is the food: a sum in one
+ * column, its answer under the bar. The answer is never a field, which would
+ * be a second number to keep in agreement with the first.
+ */
+export function Subtraction(p: {
+  gross: string;
+  onGross: (text: string) => void;
+  placeholder: string;
+  /** What the reading is, for a screen reader. */
+  label: string;
+  vessels: readonly Vessel[];
+  picked: readonly string[];
+  onToggle: (id: string) => void;
+  tareG: number;
+  net: number | null;
+  /** What it is being weighed in: "pot". */
+  noun: string;
+  autoFocus?: boolean;
+  onEnter?: () => void;
+  /** The way to the saved weights. */
+  manage: ReactNode;
+  /** Why the reading leaves no food. */
+  snag?: string | null;
+}) {
+  return (
+    <div className="fields">
+      <Field label="The scale reads" unit="g">
+        <input className="field tnum" inputMode="decimal" placeholder={p.placeholder}
+          value={p.gross} onChange={(e) => p.onGross(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && p.onEnter?.()}
+          aria-label={p.label} aria-invalid={!!p.snag} autoFocus={p.autoFocus} />
+      </Field>
+      <div className="ck-less">
+        <span className="frow__k">Less the {p.noun}</span>
+        <span className="ck-less__fig fig">{p.tareG > 0 ? <>−{grams(p.tareG)}<small> g</small></> : "—"}</span>
+        <div className="keys keys--wrap" role="group" aria-label="What is under the food">
+          {p.vessels.map((v) => (
+            <button key={v.id} type="button" className="keys__k tnum" aria-pressed={p.picked.includes(v.id)}
+              onClick={() => p.onToggle(v.id)}>
+              {v.name}, {grams(v.grams)} g
+            </button>
+          ))}
+        </div>
+        <p className="panel__note">
+          Press everything the scale is carrying. A bowl on a plate means both. {p.manage}
+        </p>
+      </div>
+      <Total name="Just the food" figure={p.net === null ? null : grams(p.net)} />
+      {p.snag && <p className="alert" role="alert">{p.snag}</p>}
+    </div>
+  );
+}
+
+/** What a column comes to: a bar, and the answer larger than anything above it. */
+export function Total({ name, sub, figure }: { name: string; sub?: ReactNode; figure: string | null }) {
+  return (
+    <div className="ck-total">
+      <span className="ck-total__name">{name}{sub && <small>{sub}</small>}</span>
+      <span className={figure === null ? "ck-total__fig is-blank fig" : "ck-total__fig fig"} aria-live="polite">{figure ?? "—"}{figure !== null && <small> g</small>}</span>
     </div>
   );
 }
 
 function parse(s: string): number | null {
   if (!s.trim()) return null;
-  const n = Number(s);
+  const n = Number(s.trim().replace(",", "."));
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
 /** One decimal at most: scales read to a gram, and a katori's tare to half of one. */
-const g = (n: number) => (Math.round(n * 10) / 10).toLocaleString();
+const grams = (n: number) => (Math.round(n * 10) / 10).toLocaleString();

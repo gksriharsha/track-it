@@ -9,7 +9,7 @@
  * never leaves less than nothing, and a portion's energy is its hundred grams
  * scaled with the coverage left where it was.
  */
-import { DOTS, KEYS, addPortionLabel, atGrams, digitsOf, netOf, pasted, press, readingOf, ticking, weighing } from "./amount.ts";
+import { KEYS, addPortionLabel, atGrams, digitsOf, netOf, pasted, press, readingOf, ticking, weighing } from "./amount.ts";
 import { DAY_TABLE, dayBreakdowns } from "./mockDay.ts";
 import type { Key, Readout } from "./amount.ts";
 import type { DailyTotal, Per100g, Vessel } from "../types.ts";
@@ -124,11 +124,6 @@ for (const [oilFactor, kcal] of [[0, 246], [0.5, 278], [1, 310], [1.5, 343]]) {
     is("a fresh portion uses the original recipe", Math.round(copied.energy!.lower), 310);
   }
 }
-
-check("every digit and the point have a pattern seven dots high",
-  [..."0123456789."].every((c) => DOTS[c]?.length === 7));
-check("every digit is five dots wide",
-  [..."0123456789"].every((c) => DOTS[c].every((row) => row.length === 5)));
 
 console.log(failed === 0 ? `\nall ${held} claims held` : `\n${failed} of ${held + failed} claims FAILED`);
 if (failed > 0) throw new Error(`${failed} claim(s) failed`);

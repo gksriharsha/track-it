@@ -1,0 +1,100 @@
+/* ── activity: done before, and the kinds there are ─────────────────────── */
+
+.akey {
+  position: relative; overflow: hidden; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 9px;
+  min-height: 66px; padding: 7px 12px 14px 13px; border-radius: var(--r-key); background: var(--key);
+}
+.akey__long { position: absolute; inset: auto 0 0; height: 7px; background: var(--well); }
+.akey__long i { display: block; height: 100%; background: var(--act); }
+.akey:active { background: var(--key-press); }
+.akey:disabled { opacity: 0.5; }
+.kinds { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; margin-top: 9px; }
+.kinds .keys__k { min-height: 62px; border-radius: var(--r-key); color: var(--ink); font-size: 18px; font-stretch: 78%; font-weight: 680; }
+.howhard { margin-top: 7px; }
+.effect__band { position: absolute; inset-block: 0; left: var(--x); width: var(--w); background: var(--key-press); }
+.effect__day i { position: relative; }
+
+@media (hover: hover) { .akey:hover:not(:disabled), .fkey:hover:not(:disabled) { background: var(--key-press); } }
+
+/* ── strength: the lift in hand, and the rest as lines ──────────────────── */
+
+.session { display: flex; flex-direction: column; }
+.session > .line:first-child { border-top: 1px solid var(--line); }
+.held { display: flex; flex-direction: column; gap: 12px; padding: 9px 0 18px; border-top: 5px solid var(--ink); }
+.held:first-child { margin-top: -8px; padding-top: 0; border-top: 0; }
+.held + .line { border-top: 1px solid var(--line); }
+.held__head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 12px; }
+.held__name { font-size: 31px; line-height: 1.02; font-stretch: 68%; font-weight: 700; }
+.held__name:focus-visible { outline-offset: 4px; }
+.held__art { display: grid; place-items: center; width: 92px; height: 96px; border-radius: var(--r-key); background: var(--key); }
+.held__art:active { background: var(--key-press); }
+.held__art .figure { width: 78px; height: 86px; }
+
+.sets { display: flex; flex-wrap: wrap; gap: 10px 6px; }
+.sets__k { display: flex; flex-direction: column; min-width: 68px; border-bottom: 3px solid transparent; }
+.sets__plot { position: relative; height: 78px; border-bottom: 2px solid var(--rule); }
+.sets__plot i { position: absolute; left: 0; bottom: 0; width: var(--w); height: var(--h); }
+.sets__was { box-shadow: inset 0 0 0 1.5px var(--rule); }
+.sets__now { background: repeating-linear-gradient(to right, var(--act) 0 calc(var(--rep, 100%) - 1px), transparent calc(var(--rep, 100%) - 1px) var(--rep, 100%)); }
+.sets__k.is-next .sets__now { opacity: 0.38; }
+.sets__text { padding: 5px 0 4px; font-size: 15.5px; font-stretch: 80%; font-weight: 600; white-space: nowrap; }
+.sets__k:is(.is-next, .is-last) .sets__text { color: var(--ink-3); font-weight: 500; }
+.sets__k[aria-pressed="true"] { border-bottom-color: var(--ink); }
+
+.steps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.steps--one { grid-template-columns: minmax(0, 1fr); }
+.step { display: grid; grid-template-columns: 48px minmax(0, 1fr) 48px; gap: 3px; }
+.step > .key { min-height: 68px; padding: 0; }
+.step__v { display: grid; align-content: center; justify-items: center; background: var(--well); }
+.step__v:focus-within { outline: 2px solid var(--ink); }
+.step__n { width: 100%; padding: 0; border: 0; background: none; font-size: 35px; line-height: 1; text-align: center; }
+.step__n:focus { outline: none; }
+.step__n::placeholder { color: var(--ink-3); opacity: 1; }
+.step__u { font-size: 13px; line-height: 1.25; color: var(--ink-3); }
+
+/* ── a lift's drawing: a mask over the ink, so it takes the theme ───────── */
+
+/*
+  Two frames, one over the other. When it plays, one gives way to the other the
+  way a flip-book does, twice each time the figure comes on screen, so it never
+  needs a control to stop it.
+*/
+.figure { position: relative; display: block; }
+.figure__frame {
+  position: absolute; inset: 0; background: currentColor;
+  -webkit-mask: var(--src) center / contain no-repeat; mask: var(--src) center / contain no-repeat;
+}
+.figure__frame--a { animation: figure-a 2.4s ease-in-out 2 both; }
+.figure__frame--b { opacity: 0; animation: figure-b 2.4s ease-in-out 2 both; }
+.figure--still .figure__frame--a { animation: none; }
+@keyframes figure-a { 0%, 40% { opacity: 1; } 50%, 90% { opacity: 0; } 100% { opacity: 1; } }
+@keyframes figure-b { 0%, 40% { opacity: 0; } 50%, 90% { opacity: 1; } 100% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .figure__frame--a, .figure__frame--b { animation: none; }
+}
+.frames { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 7px; }
+.frames__one { display: grid; justify-items: center; gap: 6px; padding: 12px 0 9px; background: var(--key); }
+.figure--lg { width: 150px; height: 172px; }
+.frames__label { font-size: 14px; color: var(--ink-2); }
+
+/* ── choosing a lift ────────────────────────────────────────────────────── */
+
+.areas { display: flex; gap: 3px; margin: 8px calc(-1 * var(--edge)) 0; padding-inline: var(--edge); overflow-x: auto; scrollbar-width: none; }
+.areas::-webkit-scrollbar { display: none; }
+.areas .keys__k { flex: 1 0 auto; }
+.areas .keys__k:first-child { border-radius: var(--r-key) 0 0 var(--r-key); }
+.areas .keys__k:last-child { border-radius: 0 var(--r-key) var(--r-key) 0; }
+.picker { display: flex; flex-direction: column; gap: 22px; padding-top: 14px; }
+.picker > .panel--sub:first-child { padding-top: 0; border-top: 0; }
+.line.picker__own { grid-template-columns: 50px minmax(0, 1fr); }
+.picker__own .figure { width: 46px; height: 52px; }
+.picker__grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(108px, 1fr)); gap: 7px; margin-top: 9px; }
+.picker__k { display: grid; grid-template-rows: 96px auto; justify-items: center; align-items: start; gap: 6px; padding: 9px 7px 10px; border-radius: var(--r-key); background: var(--key); text-align: center; }
+.picker__k .figure { width: 84px; height: 96px; }
+.picker__k:active:not(:disabled) { background: var(--key-press); }
+.picker__name { font-size: 14px; line-height: 1.2; font-stretch: 88%; font-weight: 620; }
+.picker :is(.picker__k, .picker__own):disabled { opacity: 0.5; }
+@media (hover: hover) and (pointer: fine) {
+  .picker__k[data-hi] { outline: 2px solid var(--ink); }
+  .picker__own[data-hi] { background: var(--key); box-shadow: -10px 0 0 var(--key), 10px 0 0 var(--key); }
+}

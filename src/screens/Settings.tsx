@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { getGoals, setNutrientTarget } from "../api";
-import type { GoalRow, GoalsView } from "../types";
-import { BASIS_LABEL, BASIS_NOTE } from "../types";
+import type { EnergyTarget, GoalRow, GoalsView, MacroRange, TargetBasis } from "../types";
+import { BASIS_NOTE } from "../types";
 import { displayUnit, fmtAmount } from "../lib/nutrient";
 import Info from "../components/Info";
+import { Field, Panel } from "../components/Label";
 import ScreenHead from "../components/ScreenHead";
+import { useAnnounce } from "../components/UndoBar";
+import "./You.css";
 
 interface Props {
   onBack: () => void;
@@ -13,28 +16,52 @@ interface Props {
   onChanged: () => void;
 }
 
+const ENERGY = 1008;
+
 type Filter = "all" | "mine" | "limits";
 
 const FILTERS: { id: Filter; label: string }[] = [
   { id: "all", label: "All" },
-  { id: "mine", label: "Mine" },
+  { id: "mine", label: "Set by you" },
   { id: "limits", label: "Limits" },
 ];
 
+const NAME: Record<TargetBasis, string> = {
+  rda: "RDA", ai: "Adequate intake", daily_value: "Daily Value", user_set: "Set by you",
+};
+const THE: Record<TargetBasis, string> = {
+  rda: "the RDA", ai: "the adequate intake", daily_value: "the Daily Value", user_set: "set by you",
+};
+
+const round = (n: number) => Math.round(n * 100) / 100;
+
+/** Whose figure a line shows, and what it stands in for when it is the user's own. */
+function basisText(r: GoalRow, energy: EnergyTarget | null): string {
+  if (r.id === ENERGY && energy !== null) {
+    return energy.basis === "user_set" ? "Set by you in About you" : "Estimated from your body";
+  }
+  if (r.basis === null) return "No reference figure published";
+  const instead = r.basis === "user_set" && r.published_amount !== null && r.published_basis !== null
+    ? `, ${THE[r.published_basis]} is ${fmtAmount(r.published_amount, r.magnitude)}` : "";
+  return `${NAME[r.basis]}${r.is_limit ? ", a limit" : ""}${instead}`;
+}
+
 /**
- * Targets and goals — what every number on the dashboard is a percentage of.
+ * Every nutrient, the figure it is read against, and whose figure that is.
  *
- * The screen's real job is to make the denominator visible. A percentage with
- * an unnamed denominator is not a fact about anything, and this app carries
- * four different kinds of them: a figure the user set, an RDA, an Adequate
- * Intake, and the FDA Daily Value. Each row says which it is using and what it
- * would fall back to, so overriding one is an informed act rather than a leap.
+ * A percentage with an unnamed denominator is not a fact about anything, and
+ * there are four kinds here: a figure the user set, an RDA, an adequate intake
+ * and the FDA Daily Value. Each line names its own, and says what the user's
+ * figure stands in for, so overriding one is an informed act.
  */
 export default function Settings(p: Props) {
+  const announce = useAnnounce();
   const [view, setView] = useState<GoalsView | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [wrong, setWrong] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>("all");
+  const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<number | null>(null);
   const [draft, setDraft] = useState("");
   const [note, setNote] = useState("");
@@ -54,30 +81,22 @@ export default function Settings(p: Props) {
     load();
   }, [load]);
 
-  const rows = view?.rows ?? [];
-
-  const shown = useMemo(() => {
-    if (filter === "mine") return rows.filter((r) => r.user_amount !== null);
-    if (filter === "limits") return rows.filter((r) => r.is_limit);
-    return rows;
-  }, [rows, filter]);
-
-  const mine = rows.filter((r) => r.user_amount !== null).length;
-
   function open(r: GoalRow) {
     setEditing(r.id);
     setDraft(r.user_amount === null ? "" : String(r.user_amount));
     setNote(r.user_note ?? "");
+    setWrong(null);
   }
 
-  async function commit(r: GoalRow) {
+  async function commit(r: GoalRow, value: string) {
     setError(null);
-    const t = draft.trim();
+    setWrong(null);
+    const t = value.trim();
     // An empty box means "use the published figure", which is a clear
     // instruction and not a mistake.
     const amount = t === "" ? null : Number(t);
     if (amount !== null && (!Number.isFinite(amount) || amount <= 0)) {
-      setError("A target has to be a positive number. Clear the box to go back to the published figure.");
+      setWrong("A target has to be a positive number. Clear the box to go back to the published figure.");
       return;
     }
     try {
@@ -85,40 +104,124 @@ export default function Settings(p: Props) {
       setEditing(null);
       await load();
       p.onChanged();
+      announce({ message: `${r.name} saved` });
     } catch (e) {
-      setError(String(e));
+      setWrong(String(e));
     }
   }
 
   if (loading) {
     return (
       <div className="screen">
-        <div className="card">
-          {Array.from({ length: 8 }, (_, i) => (
-            <div className="skel skel--row" key={i} style={{ width: `${94 - i * 6}%` }} />
-          ))}
+        <ScreenHead title="Targets" onBack={p.onBack} />
+        <div aria-busy="true" aria-label="Loading targets">
+          {[94, 82, 88, 70, 76, 64].map((w) => <div className="skel" key={w} style={{ width: `${w}%` }} />)}
         </div>
       </div>
     );
   }
 
-  const placed = view?.group_label ?? null;
-  const energy = view?.energy_target ?? null;
+  if (view === null) {
+    return (
+      <div className="screen">
+        <ScreenHead title="Targets" onBack={p.onBack} />
+        <p className="alert" role="alert">{error}</p>
+        <button type="button" className="key" onClick={() => { setLoading(true); void load(); }}>Try again</button>
+      </div>
+    );
+  }
+
+  const rows = view.rows;
+  const placed = view.group_label;
+  const unanswered = !view || view.profile.birth_year === null || view.profile.sex === null;
+  const energy = view.energy_target;
+  const isMine = (r: GoalRow) => r.user_amount !== null || (r.id === ENERGY && energy?.basis === "user_set");
+  const inFilter = (r: GoalRow, f: Filter) => f === "all" || (f === "mine" ? isMine(r) : r.is_limit);
+
+  const asked = query.trim().toLowerCase();
+  const shown = rows.filter((r) => inFilter(r, filter)
+    && (asked === "" || `${r.name} ${r.group} ${basisText(r, energy)}`.toLowerCase().includes(asked)));
+  const groups = [...new Set(shown.map((r) => r.group))];
+  const ranges = view.macro_ranges.filter((m) => shown.some((r) => r.id === m.nutrient_id));
+  const rangesAfter = shown.find((r) => ranges.some((m) => m.nutrient_id === r.id))?.group;
+
+  const editor = (r: GoalRow) => {
+    // Energy is read against the figure in About you whenever there is one.
+    const elsewhere = r.id === ENERGY && energy !== null;
+    return (
+      <form className="you__edit" onSubmit={(e) => { e.preventDefault(); void commit(r, draft); }}>
+        {elsewhere ? (
+          <>
+            <p className="note">
+              A day's energy is read against {Math.round(energy.kcal).toLocaleString()} kcal, which comes from About you.
+              {r.user_amount !== null && ` The ${fmtAmount(r.user_amount, r.magnitude)} set here is used only when About you has no figure.`}
+            </p>
+            <div className="key-row">
+              <button type="button" className="key" onClick={p.onOpenProfile}>Change it in About you</button>
+            </div>
+          </>
+        ) : r.basis !== "user_set" && (
+          <p className="note">
+            {r.basis ? BASIS_NOTE[r.basis] : "No reference system publishes a figure for this one, so it has no target and no percentage."}
+          </p>
+        )}
+        {(!elsewhere || r.user_amount !== null) && (
+          <>
+            <div className="fields">
+              <Field label={r.is_limit ? "Your limit" : "Your figure"} unit={displayUnit(r.magnitude)} error={wrong}>
+                <input className="field tnum" inputMode="decimal" autoFocus={!elsewhere} value={draft} aria-invalid={wrong !== null || undefined}
+                  placeholder={r.published_amount === null ? "" : String(round(r.published_amount))}
+                  onChange={(e) => { setDraft(e.target.value); setWrong(null); }} />
+              </Field>
+              <Field label="Why" hint="Optional">
+                <input className="field" value={note} placeholder="what my doctor said" onChange={(e) => setNote(e.target.value)} />
+              </Field>
+            </div>
+            {r.user_amount !== null && r.published_amount === null && (
+              <p className="panel__note">Clearing this leaves the nutrient with no target at all.</p>
+            )}
+            <div className="key-row">
+              <button type="submit" className="key key--main">Save</button>
+              <button type="button" className="key" onClick={() => setEditing(null)}>Cancel</button>
+              {r.user_amount !== null && (
+                <button type="button" className="key" onClick={() => void commit(r, "")}>
+                  {r.published_amount === null || r.published_basis === null ? "Clear your figure"
+                    : `Go back to ${THE[r.published_basis]}, ${fmtAmount(r.published_amount, r.magnitude)}`}
+                </button>
+              )}
+            </div>
+          </>
+        )}
+      </form>
+    );
+  };
 
   return (
     <div className="screen">
-      <ScreenHead title="Targets and goals" onBack={p.onBack} />
+      <ScreenHead title="Targets" onBack={p.onBack} />
 
-      {error && <p className="alert" role="alert">{error}</p>}
+      <div className="you__find">
+        <input type="search" className="field" aria-label="Find a nutrient" placeholder="Find a nutrient" value={query}
+          onChange={(e) => setQuery(e.target.value)} />
+      </div>
 
-      {/* Where the numbers come from, before any of them are shown. */}
-      <section className="card">
-        <div className="card__head">
-          <h2>Where your targets come from</h2>
+      <div>
+        <div className="keys" role="group" aria-label="Show">
+          {FILTERS.map((f) => (
+            <button key={f.id} type="button" className="keys__k" aria-pressed={filter === f.id} onClick={() => setFilter(f.id)}>
+              {f.label} <span className="fig">{rows.filter((r) => inFilter(r, f.id)).length}</span>
+            </button>
+          ))}
+        </div>
+        <p className="note you__filters">
+          {placed ? `From the DRIs for ${placed.toLowerCase()}, unless a line says otherwise. ` : unanswered ? "From the FDA Daily Values, until you add your age and sex. "
+              : "From the FDA Daily Values. The DRI tables have no column for your answers. "}
+          <button type="button" className="key key--text" onClick={p.onOpenProfile}>{!placed && unanswered ? "Add your age and sex" : "Change About you"}</button>
+          {" "}
           <Info title="Where targets come from">
             <p>
               With your age and sex, targets come from the DRI tables for your group. Without
-              them, from the FDA Daily Values — one adult column off a food label. That column says
+              them, from the FDA Daily Values: one adult column off a food label. That column says
               18 mg of iron for everybody, where the recommendation is 8 mg for an adult man and
               18 mg for a woman under 50.
             </p>
@@ -126,207 +229,91 @@ export default function Settings(p: Props) {
               Fat and carbohydrate get a range rather than one figure, because there is no single
               right amount of either.
             </p>
+            <p>A figure you set beats both reference tables.</p>
+            <p>
+              Nothing here changes a day you already logged: a target is a lens on what you ate,
+              never part of it.
+            </p>
           </Info>
-          <button className="link card__note" onClick={p.onOpenProfile}>Edit profile</button>
-        </div>
-        <div className="rows">
-          <div className="row" style={{ gridTemplateColumns: "1fr auto" }}>
-            <span className="row__main">
-              <span className="row__title">Reference tables</span>
-              <span className="row__sub">
-                {placed ?? "No profile — falling back to FDA Daily Values"}
-              </span>
-            </span>
-            <span className={`pill${placed ? " is-on" : ""}`}>
-              {placed ? "DRI" : "Daily Value"}
-            </span>
-          </div>
-          <div className="row" style={{ gridTemplateColumns: "1fr auto" }}>
-            <span className="row__main">
-              <span className="row__title">Energy</span>
-              <span className="row__sub">
-                {energy === null
-                  ? "No target set"
-                  : energy.basis === "user_set"
-                    ? `${Math.round(energy.kcal).toLocaleString()} kcal, set by you`
-                    : `about ${Math.round(energy.kcal).toLocaleString()} kcal, estimated`}
-              </span>
-            </span>
-            <span className={`pill${energy ? " is-on" : ""}`}>
-              {energy === null ? "none" : energy.basis === "user_set" ? "yours" : "estimated"}
-            </span>
-          </div>
-          {(view?.macro_ranges.length ?? 0) > 0 && (
-            <div className="row" style={{ gridTemplateColumns: "1fr auto" }}>
-              <span className="row__main">
-                <span className="row__title">Macronutrients</span>
-                <span className="row__sub">Ranges, not single figures</span>
-              </span>
-              <span className="pill is-on">ranges</span>
-            </div>
-          )}
-        </div>
+        </p>
+      </div>
 
-        {!placed && (
-          <div className="card__foot">
-            <button className="link" onClick={p.onOpenProfile}>Add your age and sex</button> for
-            targets that fit you.
-          </div>
-        )}
-      </section>
+      {error && <p className="alert" role="alert">{error}</p>}
 
-      {(view?.macro_ranges.length ?? 0) > 0 && (
-        <section className="card">
-          <div className="card__head">
-            <h2>Macronutrient ranges</h2>
-            <Info title="Why a range">
-              <p>
-                There is no single right amount of fat or carbohydrate. The day is shown as inside
-                or outside the range, never scored against a midpoint nobody published.
-              </p>
-            </Info>
-            <span className="card__note">share of energy</span>
-          </div>
-          <div className="rows">
-            {view!.macro_ranges.map((m) => {
-              const meta = rows.find((r) => r.id === m.nutrient_id);
+      {groups.map((g) => {
+        const own = shown.filter((r) => r.group === g);
+        const body = <>
+          <div className="lines">
+            {own.map((r) => {
+              const isOpen = editing === r.id;
+              const amount = r.id === ENERGY && energy !== null ? energy.kcal : r.amount;
               return (
-                <div className="row" key={m.nutrient_id} style={{ gridTemplateColumns: "1fr auto" }}>
-                  <span className="row__main">
-                    <span className="row__title">{meta?.name ?? m.nutrient_id}</span>
-                    <span className="row__sub">
-                      {m.low_pct}–{m.high_pct}% of energy
+                <div key={r.id}>
+                  <button type="button" className="line you__goal" aria-expanded={isOpen}
+                    onClick={() => (isOpen ? setEditing(null) : open(r))}>
+                    <span>
+                      <span className="line__name">{r.name}</span>
+                      <span className="line__sub">{basisText(r, energy)}</span>
+                      {r.user_note && !isOpen && <span className="line__sub">{r.user_note}</span>}
                     </span>
-                  </span>
-                  <span className="num" style={{ color: "var(--ink-2)" }}>
-                    {Math.round(m.low_g)}–{Math.round(m.high_g)} g
-                  </span>
+                    <span className="line__fig fig">{amount === null ? "—" : fmtAmount(amount, r.magnitude)}</span>
+                  </button>
+                  {isOpen && editor(r)}
                 </div>
               );
             })}
           </div>
-        </section>
-      )}
+          {g === rangesAfter && <Ranges ranges={ranges} rows={rows} />}
+        </>;
+        // "Energy" over a single line called Energy says its one line twice.
+        return own.length === 1 && own[0].name === g
+          ? <section key={g} className="panel you__alone">{body}</section>
+          : <Panel key={g} title={g}>{body}</Panel>;
+      })}
 
-      <section className="card">
-        <div className="card__head">
-          <h2>Every nutrient</h2>
-          <Info title="Setting your own target">
-            <p>A figure you set beats both reference tables.</p>
-            <p>
-              Nothing here changes a day you already logged — a target is a lens on what you ate,
-              never part of it.
-            </p>
-          </Info>
-          <span className="card__note">
-            {mine > 0 ? `${mine} set by you` : "none set by you"}
-          </span>
-        </div>
-
-        <div className="chips" style={{ marginBottom: "var(--s3)" }}>
-          {FILTERS.map((f) => (
-            <button
-              key={f.id}
-              className="chip"
-              aria-pressed={filter === f.id}
-              onClick={() => setFilter(f.id)}
-            >
-              {f.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="rows">
-          {shown.map((r) => {
-            const isOpen = editing === r.id;
-            return (
-              <div key={r.id}>
-                <button className="row goalrow" onClick={() => (isOpen ? setEditing(null) : open(r))}>
-                  <span className="row__main">
-                    <span className="row__title">
-                      {r.name}
-                      {r.is_limit && <span className="goalrow__limit"> limit</span>}
-                    </span>
-                    <span className="row__sub">
-                      {r.basis ? BASIS_LABEL[r.basis] : "no reference figure published"}
-                    </span>
-                  </span>
-                  <span className="nval">
-                    <span className="nval__amt tnum">
-                      {r.amount === null ? "—" : fmtAmount(r.amount, r.magnitude)}
-                    </span>
-                  </span>
-                </button>
-
-                {isOpen && (
-                  <div className="breakdown">
-                    <p className="breakdown__note" style={{ marginTop: 0 }}>
-                      {r.basis ? BASIS_NOTE[r.basis] : "No reference system publishes a figure for this one, so it has no target and no percentage."}
-                    </p>
-
-                    <div className="formgrid" style={{ marginTop: "var(--s3)" }}>
-                      <label>
-                        <span className="group__name">
-                          Your {r.is_limit ? "limit" : "target"} ({displayUnit(r.magnitude)})
-                        </span>
-                        <input
-                          className="field tnum"
-                          inputMode="decimal"
-                          autoFocus
-                          value={draft}
-                          placeholder={
-                            r.published_amount === null ? "" : String(round(r.published_amount))
-                          }
-                          onChange={(e) => setDraft(e.target.value)}
-                        />
-                      </label>
-                      <label>
-                        <span className="group__name">Why (optional)</span>
-                        <input
-                          className="field"
-                          value={note}
-                          placeholder="what my doctor said"
-                          onChange={(e) => setNote(e.target.value)}
-                        />
-                      </label>
-                    </div>
-
-                    <p className="breakdown__note">
-                      {r.published_amount === null ? (
-                        <>Clearing this leaves the nutrient with no target at all.</>
-                      ) : (
-                        <>
-                          Clear the box to go back to{" "}
-                          <strong>{fmtAmount(r.published_amount, r.magnitude)}</strong>
-                          {r.published_basis && <> — the {BASIS_LABEL[r.published_basis]}</>}.
-                        </>
-                      )}
-                    </p>
-
-                    <div className="commit">
-                      <button className="btn btn--quiet" onClick={() => setEditing(null)}>
-                        Cancel
-                      </button>
-                      <button className="btn" style={{ marginLeft: "auto" }} onClick={() => commit(r)}>
-                        Save
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            );
-          })}
-          {shown.length === 0 && (
-            <p className="t-sm" style={{ color: "var(--ink-3)", margin: "var(--s3) 0" }}>
-              {filter === "mine"
-                ? "You have not set any targets of your own yet. Open any nutrient to set one."
-                : "Nothing in this filter."}
-            </p>
+      {shown.length === 0 && view && (
+        <div className="empty">
+          {asked !== "" ? (
+            <>
+              <h3>Nothing here matches “{query.trim()}”</h3>
+              <button type="button" className="key" onClick={() => { setQuery(""); setFilter("all"); }}>Show every nutrient</button>
+            </>
+          ) : (
+            <>
+              <h3>{filter === "mine" ? "No figures of your own yet" : "No limits"}</h3>
+              {filter === "mine" && <p>Open any nutrient to set one.</p>}
+              <button type="button" className="key" onClick={() => setFilter("all")}>Show every nutrient</button>
+            </>
           )}
         </div>
-      </section>
+      )}
     </div>
   );
 }
 
-const round = (n: number) => Math.round(n * 100) / 100;
+/** The macronutrients' ranges on one scale, from none of the day's energy to all of it. */
+function Ranges({ ranges, rows }: { ranges: MacroRange[]; rows: GoalRow[] }) {
+  return (
+    <Panel sub className="you__note" title="Ranges, as a share of energy" action={(
+      <Info title="Why a range">
+        <p>
+          There is no single right amount of fat or carbohydrate. The day is shown as inside
+          or outside the range, never scored against a midpoint nobody published.
+        </p>
+      </Info>
+    )}>
+      <div className="lines">
+        {ranges.map((m) => (
+          <div className="you__range" key={m.nutrient_id}>
+            <span>
+              <span className="line__name">{rows.find((r) => r.id === m.nutrient_id)?.name ?? m.nutrient_id}</span>
+              <span className="line__sub">{m.low_pct}–{m.high_pct}%, {Math.round(m.low_g)}–{Math.round(m.high_g)} g</span>
+            </span>
+            <span className="you__plot" aria-hidden><i style={{ left: `${m.low_pct}%`, right: `${100 - m.high_pct}%` }} /></span>
+          </div>
+        ))}
+      </div>
+      <p className="you__axis" aria-hidden><span>none of it</span><span>all of it</span></p>
+    </Panel>
+  );
+}

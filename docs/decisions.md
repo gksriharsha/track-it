@@ -841,6 +841,8 @@ on screen: a phone can be reached while TrackIt is open on it, and not otherwise
 
 ## D21 — On a phone the navigation is a bar, a camera is a route, and the insets come from Kotlin
 
+*D33 replaces the first contract, the bottom bar. The camera and the insets stand.*
+
 **Defect.** The whole of the mobile navigation was one drawer behind a hamburger: eleven
 destinations, three interactions to reach any of them, and no standing indication of where you
 were. Because the app opens on Trends — an *aside* rather than a tab — the floating add button
@@ -1050,6 +1052,8 @@ not shop that brand — and anyone who does can still type it.
   and the builder says where to add one.
 
 ## D24 — The date strip reaches twelve weeks, sits today in the middle of its week, and marks exactly what it draws
+
+*D33 removes the marks under the dates. The strip's reach and its centring stand.*
 
 Today's date row has been rebuilt twice, and the second version shipped with a hole in it that took
 five days of real use to find. The user, on the fifth day after installing:
@@ -1318,6 +1322,8 @@ only ever wants to grow.
   pounds — kilograms only, matching every other weight in the app.
 
 ## D27 — A lift is shown by an open drawing, captioned when it is a variant, and credited
+
+*D33 replaces the look of the picker. The drawings, their captions and their credit stand.*
 
 The user showed Hevy's exercise screens — a rendered figure performing each lift, the worked
 muscles tinted red — and asked whether TrackIt could have the same for the workouts it records.
@@ -1715,3 +1721,37 @@ proportions. The user reviewed every dish on a rendered list before it was built
 - **A phone gets corrections.** The build stamps a SHA-256 of the two files into `meta`; the app
   compiles in the same hash, and a copy of the database built from other files fails its probe and is
   replaced.
+
+## D33 — The interface is a label and a scale, and a day is added to from three equal keys
+
+**Context.** Version 1.0.0 replaces every screen. An earlier pass put a dark skin on the same app,
+and the user turned it down: they wanted new navigation, screens, graphs and buttons, not new
+colours.
+
+**Decision.**
+
+- **What is read looks like a pack's label; what is pressed looks like a key on a scale.** Figures
+  sit under heavy bars and hairlines, with no boxes around them. Keys are filled and flat. A rule
+  never needs pressing and a key never needs explaining.
+- **Colour is a substance.** A hue means a food, water or an activity. A limit passed is the one
+  exception. Where a dish came from is told by pattern on the calendar, not by hue.
+- **Places and actions are apart.** Trends, Today, Kitchen and You are at the top on a phone, and in
+  a rail beside the page on a wide window. The dock holds Food, Activity and Water, the same size,
+  because the user asked for a walk to be as easy to log as a meal. Each key prints what the day
+  holds so far. This replaces the bar and its centre button (D21).
+- **A day is drawn as a tape** (`src/components/Tape.tsx`): each entry owns a length in proportion to
+  what it gave, joined by a ribbon to its row. The foods behind one nutrient are drawn the same way.
+- **Nothing is marked under a date** (D24). A row of marks with a gap in it reads as a broken chain,
+  and the user asked for none.
+- **Common lifts are picked from a wall of their drawings** (D27), which hold still.
+- **Dark until something is chosen.** Dark, Light and System are in You and kept on the device
+  (`src/lib/theme.ts`).
+
+**What did not change.** Route ids and the Back rules (D30), which the widgets depend on; the
+database schema; and the honesty rules. `≥` is partly measured, `—` is no data, an unknown is never
+0, and no single day is marked over or under.
+
+**Known limit.** Android colours the status bar's icons for the phone's theme, not the app's. Where
+the two differ, a mid-tone band stands behind the clock so it can be read. The proper fix is in
+`MainActivity`.
+

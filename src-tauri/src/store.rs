@@ -434,12 +434,9 @@ CREATE TABLE IF NOT EXISTS custom_foods (
   barcode          TEXT,
   photo_label       TEXT,
   photo_ingredients TEXT,
-  -- Set only by a bulk spreadsheet import: this row is a one-off container for
-  -- that row's numbers, never a food the user would search for or log a
-  -- second time. Excluded from search and from "My foods" (see idx_cf_live and
-  -- the four queries that filter on it in Rust) so hundreds of imported rows
-  -- do not swarm either list; NOT excluded from the path a day's own history
-  -- resolves through, for the same reason a soft-deleted food isn't either.
+  -- Spreadsheet rows and pasted estimates stay out of the pack library.
+  -- Estimates can be logged again via search and repeats (see estimated_dish).
+  -- History can still resolve every kind of imported food.
   import_only INTEGER NOT NULL DEFAULT 0,
   -- What the pack's percentages are percentages OF: the Daily Values of a
   -- current panel (2020 onward), or the older panel's 1993 reference amounts.
@@ -1155,6 +1152,11 @@ pub struct LogEntry {
     /// What was eaten, in grams. `None` for a supplement and for nothing else —
     /// a dose is counted, not weighed. Never read this as `0`.
     pub grams: Option<f64>,
+    /// The grams are the importer's placeholder ([`NOMINAL_G`]) and not a
+    /// weight: the spreadsheet row gave none. The sums run on them; no screen
+    /// may print them.
+    #[serde(default)]
+    pub nominal_g: bool,
     /// The dose taken, counted in the supplement's own unit noun. `Some` for a
     /// supplement and `None` for everything else.
     pub units: Option<f64>,
@@ -1519,7 +1521,7 @@ pub struct CustomFood {
     pub photo_label: Option<String>,
     pub photo_ingredients: Option<String>,
     pub nutrients: Vec<CustomNutrient>,
-    /// Set by `import_log_rows` — a bulk spreadsheet import, or a dish pasted
+    /// Set by `import_log_rows` or `log_home_dish` — a bulk spreadsheet import, or a dish pasted
     /// in from an estimate — see the `custom_foods` table comment. `#[serde(default)]` because the existing custom-food editor's
     /// frontend payload does not send this field and must keep deserializing
     /// exactly as it does today, defaulting to `false`.
@@ -3690,27 +3692,35 @@ pub fn check_origin(origin: Option<&str>) -> Result<(), String> {
     }
 }
 
-/// Where a thing came from when what it is already says so, and nothing is
-/// asked: a pack with a barcode was bought packaged, and a recipe or a pot was
-/// made at home. `None` for everything else, where the user's answer stands.
-pub fn implied_origin(source_kind: &str, barcoded: bool) -> Option<&'static str> {
+/// A home estimate carries its origin even on a repeat that sends no tags.
+/// A restaurant estimate leaves the choice of delivery or dining out open.
+fn implied_origin(source_kind: &str, barcoded: bool, home_estimate: bool) -> Option<&'static str> {
     match source_kind {
         "recipe" | "cook" => Some("home"),
+        "custom" if home_estimate => Some("home"),
         "custom" if barcoded => Some("packaged"),
         _ => None,
     }
 }
 
-/// Whether one of the user's own foods carries a barcode.
-fn custom_barcoded(conn: &Connection, id: &str) -> Result<bool, String> {
+/// Both flags must be false for a missing custom food in a history LEFT JOIN.
+fn custom_origin_columns() -> String {
+    format!(
+        "COALESCE(TRIM(cf.barcode), '') <> '', ({} AND COALESCE(TRIM(cf.brand), '') = '')",
+        home_estimate("cf")
+    )
+}
+
+fn source_origin(conn: &Connection, kind: &str, custom_id: Option<&str>) -> Result<Option<&'static str>, String> {
     use rusqlite::OptionalExtension;
+    let Some(id) = custom_id else { return Ok(implied_origin(kind, false, false)) };
     conn.query_row(
-        "SELECT COALESCE(TRIM(barcode), '') <> '' FROM custom_foods WHERE id = ?1",
+        &format!("SELECT {} FROM custom_foods cf WHERE cf.id = ?1", custom_origin_columns()),
         [id],
-        |r| r.get::<_, bool>(0),
+        |r| Ok(implied_origin(kind, r.get(0)?, r.get(1)?)),
     )
     .optional()
-    .map(|b| b.unwrap_or(false))
+    .map(Option::flatten)
     .map_err(|e| e.to_string())
 }
 
@@ -3794,15 +3804,6 @@ pub fn add(
         return Err("pieces counted do not come off a scale, so they cannot carry a tare".into());
     }
     check_origin(tags.origin.as_deref())?;
-    let barcoded = match source {
-        Source::Custom(id) => custom_barcoded(conn, id)?,
-        _ => false,
-    };
-    let origin = implied_origin(kind, barcoded).or(tags.origin.as_deref());
-    // A pack has no cuisine worth keeping: a can of Coke Zero is not "American".
-    let cuisine = if origin == Some("packaged") { None } else { opt_trim(tags.cuisine.as_ref()) };
-    let cuisine_key = cuisine.as_deref().map(folded);
-
     let (fdc_id, recipe_id, cook_id, custom_food_id, supplement_id, bottle_id) = match source {
         Source::Food(id) => (Some(id), None, None, None, None, None),
         Source::Recipe(id) => (None, Some(id), None, None, None, None),
@@ -3812,6 +3813,11 @@ pub fn add(
         Source::Water(id) => (None, None, None, None, None, Some(id)),
         Source::DirectWater => (None, None, None, None, None, None),
     };
+    let origin = source_origin(conn, kind, custom_food_id)?.or(tags.origin.as_deref());
+    // A pack has no cuisine worth keeping: a can of Coke Zero is not "American".
+    let cuisine = if origin == Some("packaged") { None } else { opt_trim(tags.cuisine.as_ref()) };
+    let cuisine_key = cuisine.as_deref().map(folded);
+
     // The gross/tare/net invariant is checked where the row is written, not
     // only in the UI: a caller that has already done the subtraction wrong must
     // not be able to store a net weight that disagrees with its own provenance.
@@ -5050,6 +5056,18 @@ pub fn save_custom_food(
     id: Option<&str>,
     f: &CustomFood,
 ) -> Result<String, String> {
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let food_id = save_custom_food_in(&tx, id, f)?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(food_id)
+}
+
+/// A pasted estimate and its first weighed entry must succeed together.
+pub(crate) fn save_custom_food_in(
+    tx: &rusqlite::Transaction<'_>,
+    id: Option<&str>,
+    f: &CustomFood,
+) -> Result<String, String> {
     if f.name.trim().is_empty() {
         return Err("a custom food needs a name".into());
     }
@@ -5125,8 +5143,7 @@ pub fn save_custom_food(
     let ingredients = opt_trim(f.ingredients.as_ref());
     let barcode = opt_trim(f.barcode.as_ref());
 
-    let tx = conn.transaction().map_err(|e| e.to_string())?;
-    let now = now_iso(&tx)?;
+    let now = now_iso(tx)?;
     let food_id = match id {
         Some(existing) => {
             let n = tx
@@ -5169,7 +5186,7 @@ pub fn save_custom_food(
             existing.to_string()
         }
         None => {
-            let new = new_id(&tx)?;
+            let new = new_id(tx)?;
             tx.execute(
                 "INSERT INTO custom_foods
                    (id, name, brand, overrides_fdc_id, serving_g, serving_label,
@@ -5201,7 +5218,7 @@ pub fn save_custom_food(
     };
 
     for n in &nutrients {
-        let nid = new_id(&tx)?;
+        let nid = new_id(tx)?;
         tx.execute(
             "INSERT INTO custom_food_nutrients
                (id, food_id, nutrient_id, kind, amount, upper, printed_pct, label_form)
@@ -5219,7 +5236,6 @@ pub fn save_custom_food(
         )
         .map_err(|e| e.to_string())?;
     }
-    tx.commit().map_err(|e| e.to_string())?;
     Ok(food_id)
 }
 
@@ -5377,15 +5393,13 @@ pub fn search_custom_foods(
         return Ok(Vec::new());
     }
 
-    // Restaurant dishes only where they are asked for: the Food screen's own
-    // search, where a dish is logged again. Never in an ingredient picker,
-    // where a whole restaurant portion has no business being weighed into a
-    // recipe or a pot, and where it would crowd out the reference foods.
+    // Estimates are offered only when logging a dish again. Keep both home
+    // and restaurant estimates out of the recipe ingredient picker.
     let sql = format!(
         "SELECT id, name, COALESCE(brand,''), COALESCE(barcode,''), {}
            FROM custom_foods f
           WHERE deleted_at IS NULL AND {}",
-        restaurant_dish("f"),
+        estimated_dish("f"),
         if dishes { offered_again("f") } else { "f.import_only = 0".to_string() },
     );
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
@@ -5403,10 +5417,10 @@ pub fn search_custom_foods(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
     // One dish per name and place, as the paste that stands for it (see
-    // `restaurant_dishes`): five pastes of one biryani would be noise, not
+    // `estimated_dishes`): five pastes of one biryani would be noise, not
     // choice, and a dish with no live entry left is not offered.
     let stands_for: std::collections::HashSet<String> = if dishes {
-        restaurant_dishes(conn)?.1.into_values().collect()
+        estimated_dishes(conn)?.1.into_values().collect()
     } else {
         Default::default()
     };
@@ -5607,11 +5621,9 @@ pub fn dates_with_existing_imports(
          JOIN custom_foods cf ON cf.id = le.custom_food_id
          WHERE le.source_kind = 'custom' AND le.deleted_at IS NULL
            AND cf.import_only = 1
-           -- A spreadsheet row's food has no pieces; a dish pasted in from an
-           -- estimate is counted by the portion, and is not an import to warn
-           -- of, however one of its entries was logged.
-           AND cf.serving_pieces IS NULL
-           AND le.logged_on IN ({placeholders})"
+           AND NOT {}
+           AND le.logged_on IN ({placeholders})",
+        estimated_dish("cf"),
     );
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let found = stmt
@@ -5738,19 +5750,20 @@ fn water_volume(
 
 pub fn day(conn: &Connection, logged_on: &str) -> Result<Vec<LogEntry>, String> {
     let mut stmt = conn
-        .prepare(
+        .prepare(&format!(
             "SELECT e.id, e.logged_on, e.meal, e.source_kind, e.fdc_id, e.recipe_id,
                     e.custom_food_id, e.description, e.grams, e.gross_g, e.tare_g, e.tare_note,
                     e.supplement_id, e.units, e.origin, e.cuisine, e.bottle_id, e.cook_id,
-                    b.empty_g, b.full_g, b.volume_ml, e.ml, e.pieces, e.piece_noun,
-                    COALESCE(TRIM(cf.barcode), '') <> ''
+                    b.empty_g, b.full_g, b.volume_ml, e.ml, e.pieces, e.piece_noun, {}, {}
              FROM log_entries e
              LEFT JOIN bottles b ON b.id = e.bottle_id
              LEFT JOIN custom_foods cf ON cf.id = e.custom_food_id
              WHERE e.logged_on = ?1 AND e.deleted_at IS NULL
              -- Arranged by hand first, in that order; then as logged.
              ORDER BY e.position IS NULL, e.position, e.created_at, e.rowid",
-        )
+            custom_origin_columns(),
+            nominal_weight("cf"),
+        ))
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map([logged_on], |r| {
@@ -5766,7 +5779,7 @@ pub fn day(conn: &Connection, logged_on: &str) -> Result<Vec<LogEntry>, String> 
                 water,
                 logged_on: r.get(1)?,
                 meal: r.get(2)?,
-                implied_origin: implied_origin(&source_kind, r.get(24)?).map(str::to_string),
+                implied_origin: implied_origin(&source_kind, r.get(24)?, r.get(25)?).map(str::to_string),
                 source_kind,
                 fdc_id: r.get(4)?,
                 recipe_id: r.get(5)?,
@@ -5777,6 +5790,7 @@ pub fn day(conn: &Connection, logged_on: &str) -> Result<Vec<LogEntry>, String> 
                 // As `f64` this would be an InvalidColumnType that fails the
                 // WHOLE day rather than the one entry.
                 grams: r.get(8)?,
+                nominal_g: r.get(26)?,
                 gross_g: r.get(9)?,
                 tare_g: r.get(10)?,
                 tare_note: r.get(11)?,
@@ -6035,7 +6049,8 @@ pub struct LoggedDay {
     /// Mass of FOOD logged. A supplement contributes none because it carries
     /// no mass at all, and water is subtracted out on purpose even though it
     /// does — a bottle is not a dish, so this stays the mass of what was
-    /// eaten, not of everything that was weighed.
+    /// eaten, not of everything that was weighed. An imported row with no
+    /// weight adds none, rather than its placeholder.
     pub grams: f64,
     /// Entries that were an actual dish: food, a recipe, or a custom food.
     /// Zero means the day holds only supplements and/or water, which is a
@@ -6090,17 +6105,18 @@ pub fn logged_days_between(
     to: &str,
 ) -> Result<Vec<LoggedDay>, String> {
     let mut stmt = conn
-        .prepare(
-            "SELECT logged_on,
+        .prepare(&format!(
+            "SELECT e.logged_on,
                     COUNT(*),
-                    COALESCE(SUM(CASE WHEN source_kind = 'water' THEN 0.0 ELSE grams END), 0.0),
-                    SUM(CASE WHEN source_kind IN ('supplement','water') THEN 0 ELSE 1 END),
-                    SUM(CASE WHEN source_kind = 'supplement' THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN source_kind = 'water' THEN 1 ELSE 0 END)
-             FROM log_entries
-             WHERE logged_on BETWEEN ?1 AND ?2 AND deleted_at IS NULL
-             GROUP BY logged_on ORDER BY logged_on",
-        )
+                    COALESCE(SUM(CASE WHEN e.source_kind = 'water' OR {} THEN 0.0 ELSE e.grams END), 0.0),
+                    SUM(CASE WHEN e.source_kind IN ('supplement','water') THEN 0 ELSE 1 END),
+                    SUM(CASE WHEN e.source_kind = 'supplement' THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN e.source_kind = 'water' THEN 1 ELSE 0 END)
+             FROM log_entries e LEFT JOIN custom_foods cf ON cf.id = e.custom_food_id
+             WHERE e.logged_on BETWEEN ?1 AND ?2 AND e.deleted_at IS NULL
+             GROUP BY e.logged_on ORDER BY e.logged_on",
+            nominal_weight("cf"),
+        ))
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map(rusqlite::params![from, to], |r| {
@@ -6431,18 +6447,40 @@ fn grouped(n: f64) -> String {
     out
 }
 
-/// Which of the user's own foods are offered again — in the one-tap lists and
-/// in search — as a predicate over `custom_foods` under the alias given.
-///
-/// Every transcribed pack, and a restaurant dish pasted in from an estimate:
-/// both are things a person orders or opens again. Never a spreadsheet row's
-/// one-off container, which `import_only` exists to keep out of sight. The two
-/// kinds of import-only food differ in how they were logged, and that is what
-/// tells them apart without a column of their own: a pasted dish is counted,
-/// one portion (`import_one_row` gives it `serving_pieces`), and a spreadsheet
-/// row is always a weighed 100 g with no pieces at all.
+/// Stable serving label for an import-only home estimate. A spreadsheet
+/// import leaves it NULL, and a restaurant estimate has a counted serving.
+pub(crate) const HOME_ESTIMATE: &str = "Home estimate";
+
+impl CustomFood {
+    pub(crate) fn is_home_estimate(&self) -> bool {
+        self.import_only && self.serving_pieces.is_none()
+            && self.serving_label.as_deref() == Some(HOME_ESTIMATE)
+    }
+}
+
+fn home_estimate(alias: &str) -> String {
+    // IS gives a definite false for NULL, including in the importer's NOT.
+    format!("({alias}.import_only IS 1 AND {alias}.serving_pieces IS NULL AND {alias}.serving_label IS '{HOME_ESTIMATE}')")
+}
+
+/// The mass a food is given when nobody said what it weighed, so that figures
+/// kept per 100 g come out as they were typed.
+pub(crate) const NOMINAL_G: f64 = 100.0;
+
+/// A spreadsheet row, whose mass is [`NOMINAL_G`] because the file gave none.
+/// A restaurant dish is counted by the portion and a home estimate is weighed,
+/// so neither is one. False for a missing food, as `IS` gives for NULL.
+fn nominal_weight(alias: &str) -> String {
+    format!("({alias}.import_only IS 1 AND {alias}.serving_pieces IS NULL AND {alias}.serving_label IS NULL AND {alias}.serving_g IS {NOMINAL_G:.1})")
+}
+
+fn estimated_dish(alias: &str) -> String {
+    format!("({} OR {})", restaurant_dish(alias), home_estimate(alias))
+}
+
+/// Only transcribed packs and pasted estimates belong in search and repeats.
 pub(crate) fn offered_again(alias: &str) -> String {
-    format!("({alias}.import_only = 0 OR {alias}.serving_pieces IS NOT NULL)")
+    format!("({alias}.import_only = 0 OR {})", estimated_dish(alias))
 }
 
 /// The same, for a restaurant dish alone: pasted in, counted by the portion.
@@ -6450,14 +6488,13 @@ pub(crate) fn restaurant_dish(alias: &str) -> String {
     format!("({alias}.import_only = 1 AND {alias}.serving_pieces IS NOT NULL)")
 }
 
-/// A restaurant dish's identity: its name and its place, folded. The same
-/// biryani from the same place, however many times it was pasted, is one dish;
-/// from somewhere else it is another.
-fn dish_key(name: &str, place: Option<&str>) -> String {
-    format!("{}\u{1}{}", folded(name), place.map(folded).unwrap_or_default())
+/// Even with no recorded restaurant name, its dish stays separate from
+/// the user's home estimate of the same name.
+fn dish_key(name: &str, place: Option<&str>, home: bool) -> String {
+    format!("{home}:{}\u{1}{}", folded(name), place.map(folded).unwrap_or_default())
 }
 
-/// Every restaurant dish, and which of its pastes stands for it.
+/// Every estimated dish, and which of its pastes stands for it.
 ///
 /// Each paste writes a food of its own, so one dish can be several foods. The
 /// one offered — on a one-tap row, in "Usually at", in search — is the paste
@@ -6468,19 +6505,20 @@ fn dish_key(name: &str, place: Option<&str>) -> String {
 ///
 /// Returns, for every undeleted dish food, its dish key; and for every dish
 /// with a live entry, the id of the paste that stands for it.
-fn restaurant_dishes(
+fn estimated_dishes(
     conn: &Connection,
 ) -> Result<(HashMap<String, String>, HashMap<String, String>), String> {
     let sql = format!(
-        "SELECT id, name, brand FROM custom_foods f WHERE deleted_at IS NULL AND {}",
-        restaurant_dish("f"),
+        "SELECT id, name, brand, serving_pieces IS NULL FROM custom_foods f
+         WHERE deleted_at IS NULL AND {}",
+        estimated_dish("f"),
     );
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let key_of: HashMap<String, String> = stmt
         .query_map([], |r| {
             let (id, name, brand): (String, String, Option<String>) =
                 (r.get(0)?, r.get(1)?, r.get(2)?);
-            Ok((id, dish_key(&name, brand.as_deref())))
+            Ok((id, dish_key(&name, brand.as_deref(), r.get(3)?)))
         })
         .map_err(|e| e.to_string())?
         .collect::<Result<_, _>>()
@@ -6493,7 +6531,7 @@ fn restaurant_dishes(
           WHERE e.deleted_at IS NULL AND e.source_kind = 'custom'
             AND f.deleted_at IS NULL AND {}
           ORDER BY e.logged_on DESC, e.created_at DESC, e.rowid DESC",
-        restaurant_dish("f"),
+        estimated_dish("f"),
     );
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let ids = stmt
@@ -6749,11 +6787,11 @@ fn sitting_tallies(
         .collect::<Result<_, _>>()
         .map_err(|e| e.to_string())?;
 
-    // Tallied here rather than grouped in SQL, because a restaurant dish is
+    // Tallied here rather than grouped in SQL, because a pasted dish is
     // several foods — one per paste — and its days count together: two
     // dinners with the same biryani is a habit even when each was a paste of
     // its own. Every other food is grouped by its id, exactly as before.
-    let (dish_of, stands_for) = restaurant_dishes(conn)?;
+    let (dish_of, stands_for) = estimated_dishes(conn)?;
     let mut tallies: HashMap<String, Tally> = HashMap::new();
     for (source_kind, fdc_id, custom_food_id, day, created, rowid, recipe_id, supplement_id, pot_recipe) in rows {
         let dish = custom_food_id.as_ref().and_then(|id| dish_of.get(id));
@@ -6922,9 +6960,7 @@ fn tally_row(conn: &Connection, t: &Tally, meal: Option<&str>) -> Result<Option<
             Ok(Some(row))
         }
         _ => {
-            // A dish is always one portion, and the paste that stands for it
-            // may not have been had at this sitting, so its helping is read
-            // unfiltered.
+            // The latest paste may have been logged at a different sitting.
             let at = if t.dish { None } else { meal };
             frequent_row(conn, t.source_kind.clone(), t.fdc_id, t.custom_food_id.clone(), at, None)
         }
@@ -7060,7 +7096,7 @@ pub fn recent_restaurant_dishes(
     since: &str,
     limit: u32,
 ) -> Result<Vec<FrequentFood>, String> {
-    let (dish_of, stands_for) = restaurant_dishes(conn)?;
+    let (dish_of, stands_for) = estimated_dishes(conn)?;
     let sql = format!(
         "SELECT e.custom_food_id
            FROM log_entries e
@@ -7072,6 +7108,52 @@ pub fn recent_restaurant_dishes(
             AND {}
           ORDER BY e.logged_on DESC, e.created_at DESC, e.rowid DESC",
         restaurant_dish("f"),
+    );
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let ids = stmt
+        .query_map([since], |r| r.get::<_, String>(0))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for id in ids {
+        if out.len() >= limit as usize {
+            break;
+        }
+        let Some(key) = dish_of.get(&id) else { continue };
+        if !seen.insert(key.clone()) {
+            continue;
+        }
+        let Some(rep) = stands_for.get(key) else { continue };
+        if let Some(row) = frequent_row(conn, "custom".into(), None, Some(rep.clone()), None, None)? {
+            out.push(row);
+        }
+    }
+    Ok(out)
+}
+
+/// The per-100 g AI/home-estimated dishes logged lately, most recent first and
+/// one per dish name/place. Mirrors `recent_restaurant_dishes` for `HOME_ESTIMATE`
+/// foods so saved dishes can be reused with bowls, plates, and ladles in two taps.
+pub fn recent_home_dishes(
+    conn: &Connection,
+    since: &str,
+    limit: u32,
+) -> Result<Vec<FrequentFood>, String> {
+    let (dish_of, stands_for) = estimated_dishes(conn)?;
+    let sql = format!(
+        "SELECT e.custom_food_id
+           FROM log_entries e
+           JOIN custom_foods f ON f.id = e.custom_food_id
+          WHERE e.deleted_at IS NULL
+            AND e.source_kind = 'custom'
+            AND e.logged_on >= ?1
+            AND f.deleted_at IS NULL
+            AND {}
+          ORDER BY e.logged_on DESC, e.created_at DESC, e.rowid DESC",
+        home_estimate("f"),
     );
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let ids = stmt
@@ -7114,11 +7196,7 @@ pub fn set_tags(conn: &Connection, id: &str, tags: &Tags) -> Result<(), String> 
         .optional()
         .map_err(|e| e.to_string())?
         .ok_or("that entry is not in the log")?;
-    let barcoded = match custom.as_deref() {
-        Some(c) => custom_barcoded(conn, c)?,
-        None => false,
-    };
-    let origin = implied_origin(&kind, barcoded).or(tags.origin.as_deref());
+    let origin = source_origin(conn, &kind, custom.as_deref())?.or(tags.origin.as_deref());
     let cuisine = if origin == Some("packaged") { None } else { opt_trim(tags.cuisine.as_ref()) };
     let cuisine_key = cuisine.as_deref().map(folded);
     let now = now_iso(conn)?;
@@ -8431,14 +8509,16 @@ pub fn entries_missing_snapshots(conn: &Connection) -> Result<Vec<String>, Strin
 /// can resolve, and a soft-deleted entry is still part of a past day's history.
 pub fn entry_by_id(conn: &Connection, id: &str) -> Result<LogEntry, String> {
     let mut stmt = conn
-        .prepare(
-            "SELECT id, logged_on, meal, source_kind, fdc_id, recipe_id, custom_food_id,
-                    description, grams, gross_g, tare_g, tare_note,
-                    supplement_id, units, origin, cuisine, bottle_id, cook_id, ml, pieces, piece_noun,
-                    COALESCE((SELECT TRIM(barcode) FROM custom_foods
-                               WHERE id = log_entries.custom_food_id), '') <> ''
-             FROM log_entries WHERE id = ?1",
-        )
+        .prepare(&format!(
+            "SELECT e.id, e.logged_on, e.meal, e.source_kind, e.fdc_id, e.recipe_id, e.custom_food_id,
+                    e.description, e.grams, e.gross_g, e.tare_g, e.tare_note,
+                    e.supplement_id, e.units, e.origin, e.cuisine, e.bottle_id, e.cook_id,
+                    e.ml, e.pieces, e.piece_noun, {}, {}
+             FROM log_entries e LEFT JOIN custom_foods cf ON cf.id = e.custom_food_id
+             WHERE e.id = ?1",
+            custom_origin_columns(),
+            nominal_weight("cf"),
+        ))
         .map_err(|e| e.to_string())?;
     stmt.query_row([id], |r| {
         Ok(LogEntry {
@@ -8456,6 +8536,7 @@ pub fn entry_by_id(conn: &Connection, id: &str) -> Result<LogEntry, String> {
             description: r.get(7)?,
             name: None,
             grams: r.get(8)?,
+            nominal_g: r.get(23)?,
             gross_g: r.get(9)?,
             tare_g: r.get(10)?,
             tare_note: r.get(11)?,
@@ -8466,7 +8547,7 @@ pub fn entry_by_id(conn: &Connection, id: &str) -> Result<LogEntry, String> {
             piece_noun: r.get(20)?,
             origin: r.get(14)?,
             cuisine: r.get(15)?,
-            implied_origin: implied_origin(&r.get::<_, String>(3)?, r.get(21)?)
+            implied_origin: implied_origin(&r.get::<_, String>(3)?, r.get(21)?, r.get(22)?)
                 .map(str::to_string),
             bottle_id: r.get(16)?,
             cook_id: r.get(17)?,
@@ -9069,6 +9150,14 @@ pub struct Applied {
     /// over a fridge that is missing a pot is the same failure as a nutrient bar
     /// drawn at zero because nobody measured it.
     pub still_held: usize,
+    /// What it wrote, as spans of OUR `row_version.seq`: after the first, up to
+    /// and including the second. The peer gave us these, so it has them.
+    pub given: Vec<(i64, i64)>,
+}
+
+/// Whether a row at `seq` is one a peer gave us. See [`Applied::given`].
+pub fn was_given(given: &[(i64, i64)], seq: i64) -> bool {
+    given.iter().any(|&(after, upto)| seq > after && seq <= upto)
 }
 
 impl Applied {
@@ -9083,6 +9172,7 @@ impl Applied {
         self.held += other.held;
         self.released += other.released;
         self.still_held = other.still_held;
+        self.given.extend_from_slice(&other.given);
     }
 }
 
@@ -9592,6 +9682,12 @@ pub fn apply_batch(
     tx.execute("UPDATE sync_control SET applying = 1", [])
         .map_err(|e| e.to_string())?;
 
+    let head = |tx: &Connection| -> Result<i64, String> {
+        tx.query_row("SELECT COALESCE(MAX(seq), 0) FROM row_version", [], |r| r.get(0))
+            .map_err(|e| e.to_string())
+    };
+    let before = head(&tx)?;
+
     let mut out = Applied::default();
     for r in rows {
         match take_one(&tx, r, false)? {
@@ -9608,6 +9704,10 @@ pub fn apply_batch(
     // local copy won rather than in the figure the screen calls "came back".
     out.kept += beaten;
     out.still_held = still;
+    let after = head(&tx)?;
+    if after > before {
+        out.given.push((before, after));
+    }
 
     let now = now_iso(&tx)?;
     tx.execute(
@@ -9641,10 +9741,35 @@ pub fn apply_batch(
 /// Monotonic: `acked_through = MAX(acked_through, ?2)`. An ack that went
 /// backwards would make `queued_for_peers` invent a backlog that has already
 /// been delivered.
-pub fn note_ack(conn: &Connection, peer_device_id: &str, acked_through: i64) -> Result<(), String> {
+///
+/// `given` is what the peer sent in the same session. Applying a row puts it at
+/// the head of our feed, past anything the peer could have acknowledged, so
+/// without this the changes it had just given us were counted as ones it was
+/// still waiting for. The mark moves over those rows and stops at the first it
+/// did not give. Nothing decides what to send by this mark, only what to count.
+pub fn note_ack(
+    conn: &Connection,
+    peer_device_id: &str,
+    acked_through: i64,
+    given: &[(i64, i64)],
+) -> Result<(), String> {
+    let mut reached = acked_through;
+    if !given.is_empty() {
+        let mut stmt = conn
+            .prepare("SELECT seq FROM row_version WHERE seq > ?1 ORDER BY seq")
+            .map_err(|e| e.to_string())?;
+        let mut rows = stmt.query([acked_through]).map_err(|e| e.to_string())?;
+        while let Some(r) = rows.next().map_err(|e| e.to_string())? {
+            let seq = r.get(0).map_err(|e| e.to_string())?;
+            if !was_given(given, seq) {
+                break;
+            }
+            reached = seq;
+        }
+    }
     conn.execute(
         "UPDATE peers SET acked_through = MAX(acked_through, ?2) WHERE device_id = ?1",
-        rusqlite::params![peer_device_id, acked_through],
+        rusqlite::params![peer_device_id, reached],
     )
     .map_err(|e| e.to_string())?;
     Ok(())
@@ -9758,6 +9883,8 @@ pub struct PeerDial {
     /// How far through THEIR feed this device has got, which is what a pull
     /// addressed to them has to carry.
     pub applied_through: i64,
+    /// How far through OUR feed they are known to have got.
+    pub acked_through: i64,
 }
 
 fn peer_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<PeerDial> {
@@ -9768,10 +9895,12 @@ fn peer_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<PeerDial> {
         last_addr: r.get(3)?,
         last_port: r.get::<_, Option<i64>>(4)?.map(|p| p as u16),
         applied_through: r.get(5)?,
+        acked_through: r.get(6)?,
     })
 }
 
-const PEER_DIAL_COLS: &str = "device_id, name, static_pk, last_addr, last_port, applied_through";
+const PEER_DIAL_COLS: &str =
+    "device_id, name, static_pk, last_addr, last_port, applied_through, acked_through";
 
 /// Every device this one should try to reach, in a stable order.
 ///
@@ -12531,13 +12660,36 @@ mod tests {
     }
 
     #[test]
-    fn a_recipe_or_a_pot_is_made_at_home_and_nothing_else_is_implied() {
-        assert_eq!(implied_origin("recipe", false), Some("home"));
-        assert_eq!(implied_origin("cook", false), Some("home"));
-        assert_eq!(implied_origin("custom", true), Some("packaged"));
-        assert_eq!(implied_origin("custom", false), None);
-        assert_eq!(implied_origin("food", false), None);
-        assert_eq!(implied_origin("supplement", false), None);
+    fn only_recipes_pots_home_estimates_and_barcoded_packs_have_implied_origins() {
+        assert_eq!(implied_origin("recipe", false, false), Some("home"));
+        assert_eq!(implied_origin("cook", false, false), Some("home"));
+        assert_eq!(implied_origin("custom", false, true), Some("home"));
+        assert_eq!(implied_origin("custom", true, false), Some("packaged"));
+        assert_eq!(implied_origin("custom", false, false), None);
+        assert_eq!(implied_origin("food", false, false), None);
+        assert_eq!(implied_origin("supplement", false, false), None);
+    }
+
+    #[test]
+    fn a_home_estimate_keeps_its_origin_on_a_snack_repeat_and_retag() {
+        let mut c = db();
+        let mut estimate = pack("Dal", 500.0, vec![measured(1008, 800.0)]);
+        estimate.import_only = true;
+        estimate.serving_label = Some(HOME_ESTIMATE.into());
+        let food = save_custom_food(&mut c, None, &estimate).unwrap();
+        let id = add(&c, "2026-10-08", Some("snack"), Source::Custom(&food),
+                     "Dal", Quantity::Grams(125.0), None, &Tags::default()).unwrap();
+        let entry = entry_by_id(&c, &id).unwrap();
+        assert_eq!(entry.origin.as_deref(), Some("home"));
+        assert_eq!(entry.implied_origin.as_deref(), Some("home"));
+        set_tags(&c, &id, &Tags {
+            origin: Some("ordered_in".into()),
+            cuisine: Some("Indian".into()),
+        }).unwrap();
+        let entry = &day(&c, "2026-10-08").unwrap()[0];
+        assert_eq!(entry.origin.as_deref(), Some("home"));
+        assert_eq!(entry.implied_origin.as_deref(), Some("home"));
+        assert_eq!(entry.cuisine.as_deref(), Some("Indian"));
     }
 
     #[test]
@@ -15244,14 +15396,30 @@ mod tests {
         let head: i64 = c
             .query_row("SELECT MAX(seq) FROM row_version", [], |r| r.get(0))
             .unwrap();
-        note_ack(&c, "phone-1", head).unwrap();
+        note_ack(&c, "phone-1", head, &[]).unwrap();
         assert_eq!(queued_for_peers(&c).unwrap(), 0);
-        note_ack(&c, "phone-1", 1).unwrap();
+        note_ack(&c, "phone-1", 1, &[]).unwrap();
         assert_eq!(
             queued_for_peers(&c).unwrap(),
             0,
             "an ack that went backwards would invent a delivered backlog"
         );
+    }
+
+    #[test]
+    fn a_change_made_here_during_a_sync_is_still_counted_as_waiting() {
+        let mut c = db();
+        pair_peer(&c, "phone-1", "Pixel", &key(7), None).unwrap();
+        kitchen(&mut c);
+        let sent: i64 = c
+            .query_row("SELECT MAX(seq) FROM row_version", [], |r| r.get(0))
+            .unwrap();
+        // One row the peer gave us, then one written here before the session
+        // ended: the first is theirs already, the second is not.
+        save_vessel(&c, None, "their katori", 42.0).unwrap();
+        save_vessel(&c, None, "our thali", 400.0).unwrap();
+        note_ack(&c, "phone-1", sent, &[(sent, sent + 1)]).unwrap();
+        assert_eq!(queued_for_peers(&c).unwrap(), 1);
     }
 
     // -----------------------------------------------------------------------

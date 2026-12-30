@@ -1,0 +1,55 @@
+.amount { display: flex; flex-direction: column; gap: 10px; }
+.amount__bar { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding-top: 9px; border-top: 5px solid var(--ink); }
+.amount__title { display: block; }
+.amount__name { display: block; }
+.amount__bar .amount__name { font-size: 24px; line-height: 1.08; font-stretch: 70%; font-weight: 700; }
+.amount__sub { display: block; margin-top: 2px; font-size: 13.5px; line-height: 1.3; font-stretch: 100%; font-weight: 400; color: var(--ink-3); }
+
+/* One line of keys, running off the edge rather than onto a second line. */
+.amount__slide {
+  display: flex; gap: 3px; margin-inline: calc(-1 * var(--edge)); padding-inline: var(--edge);
+  overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain;
+}
+.amount__slide::-webkit-scrollbar { display: none; }
+.amount__slide .keys__k { flex: none; }
+.amount__slide .keys__k:first-child { border-radius: var(--r-key) 0 0 var(--r-key); }
+.amount__slide .keys__k:last-child { border-radius: 0 var(--r-key) var(--r-key) 0; }
+.amount__slide .keys__k:only-child { border-radius: var(--r-key); }
+
+/* What it adds, and the day with it in. */
+.effect__words { min-height: 32px; font-size: 16px; color: var(--ink-2); }
+.effect__words .fig { font-size: 29px; line-height: 1; color: var(--ink); }
+.effect__day { position: relative; display: flex; height: 20px; margin-top: 3px; background: var(--well); }
+.effect__day i { flex: none; opacity: 0.42; transition: width 160ms ease-out; }
+.effect__day i.is-new { opacity: 1; box-shadow: 0 -4px 0 var(--ink), 0 4px 0 var(--ink); }
+.effect__line { position: absolute; inset: -5px auto -5px var(--x); z-index: 1; width: 2px; background: var(--ink); }
+.effect__sum { display: flex; justify-content: space-between; gap: 12px; margin-top: 8px; font-size: 13px; color: var(--ink-3); }
+
+.amount__call .field { flex: 1; width: auto; }
+.amount__under { display: flex; flex-direction: column; gap: 9px; }
+.amount__bowl { min-height: 38px; border-radius: var(--r-key); font-size: 14px; }
+.sum { display: grid; justify-items: end; gap: 1px; font-size: 14.5px; color: var(--ink-2); }
+.sum b { font-weight: 600; color: var(--over); }
+.amount__from { border-top: 1px solid var(--line); }
+.amount__foot { display: flex; flex-direction: column; gap: 10px; }
+
+/* Stays in reach while a long food scrolls under it. */
+.amount__action {
+  position: sticky; bottom: 0; z-index: 3; display: grid; gap: 8px;
+  margin: 0 calc(-1 * var(--edge)); padding: 8px var(--edge) 10px; border-top: 1px solid var(--line); background: var(--bg);
+}
+/* Down over the sheet's own foot padding, where what scrolls past would otherwise show under it. */
+.sheet .amount__action { bottom: -22px; margin-bottom: -22px; }
+
+.dose { display: grid; grid-template-columns: 74px minmax(0, 1fr) 74px; align-items: center; gap: 10px; min-height: 150px; }
+.dose__step { min-height: 74px; }
+.dose__n { display: grid; justify-items: center; }
+.dose__n .fig { font-size: 104px; line-height: 0.9; font-stretch: 62%; }
+.dose__u { font-size: 20px; font-stretch: 78%; font-weight: 600; color: var(--ink-2); }
+
+/* Under the keyboard's own reach on a short phone, the keys give way first. */
+@media (max-height: 720px) {
+  .amount .keypad__key { min-height: 42px; }
+  .amount .reading { min-height: 74px; }
+  .amount .reading__n { font-size: 80px; }
+}

@@ -39,6 +39,8 @@ const PATHS = {
   move: "M4 12h15M13.5 6.5 19 12l-5.5 5.5",
   bin: "M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12",
   pencil: "M5 19l1-4L16 5l3 3L9 18z",
+  /* Curly braces: pasted nutrition JSON. */
+  braces: "M9 5.5c-1.5 0-2 .8-2 2v2.5c0 1.2-.8 2-2 2 1.2 0 2 .8 2 2v2.5c0 1.2.5 2 2 2M15 5.5c1.5 0 2 .8 2 2v2.5c0 1.2.8 2 2 2-1.2 0-2 .8-2 2v2.5c0 1.2-.5 2-2 2",
   close: "M6 6l12 12M18 6 6 18",
   tick: "M5 12.5 9.5 17 19 7.5",
 } as const;

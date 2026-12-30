@@ -31,9 +31,12 @@ import {
   dayBreakdowns,
   dayEnergy,
   dayEntries,
+  dayMacro,
   dayMeals,
+  HOME_PER_100,
   localIso,
   localToday,
+  recentHomeEntries,
   waterRows,
   OWN_KCAL_100,
   OWN_PIECE,
@@ -57,6 +60,7 @@ import type {
   FoodHit,
   FrequentFood,
   GoalsView,
+  HomeDishInput,
   MacroRange,
   Meal,
   NutrientMeta,
@@ -202,9 +206,9 @@ function day(iso: string): DayView {
   const energy = dayEnergy(iso);
   const nothingEaten = energy.items_total === 0;
   const fromEntries = (t: NutrientTotal): NutrientTotal =>
-    t.id === 1008 || (nothingEaten && (t.id === 1003 || t.id === 1004 || t.id === 1005))
+    t.id === 1008 || (nothingEaten && [1003, 1004, 1005, 1079].includes(t.id))
       ? { ...t, total: energy }
-      : t;
+      : { ...t, total: ([1003, 1004, 1005, 1079].includes(t.id) ? dayMacro(iso, t.id) : null) ?? t.total };
   return {
     logged_on: iso,
     entries: dayEntries(iso),
@@ -356,9 +360,12 @@ function search(query: string, limit: number, flat: boolean): FoodHit[] {
     (h.note ?? "").toLowerCase().includes(q) ||
     (h.brand ?? "").toLowerCase().includes(q);
   // The user's own foods first, the same order the real backend returns.
-  const saved: FoodHit[] = CUSTOM.filter((f) => !OWN.some((h) => h.custom_food_id === f.id)).map((f) => ({
+  const homeIds = new Set(flat ? [] : recentHomeEntries().map((e) => e.custom_food_id));
+  const saved: FoodHit[] = CUSTOM.filter((f) =>
+    (!f.import_only || homeIds.has(f.id)) && !OWN.some((h) => h.custom_food_id === f.id)
+  ).map((f) => ({
     kind: "custom", fdc_id: null, custom_food_id: f.id, description: f.name, brand: f.brand,
-    data_type: "custom", note: null, matched_alias: false, name: null, forms: [],
+    data_type: "custom", note: homeIds.has(f.id) ? "Home estimate" : null, matched_alias: false, name: null, forms: [],
   }));
   // An alias match leads the reference foods, as it does in the backend.
   const family = mungo(q, flat);
@@ -511,7 +518,14 @@ const FREQUENT_AT: Record<Meal, [key: string, grams: number][]> = {
 };
 
 function frequent(limit: number, meal: Meal | null): FrequentFood[] {
-  if (meal === null) return FREQUENT.slice(0, limit);
+  if (meal === null) {
+    const home = recentHomeEntries().map<FrequentFood>((e) => ({
+      source_kind: "custom", key: `custom:${e.custom_food_id}`, fdc_id: null, custom_food_id: e.custom_food_id,
+      description: e.description, brand: null, last_grams: e.grams!, last_ml: null, last_pieces: null,
+      last_amount_label: `${e.grams} g`,
+    }));
+    return [...home, ...FREQUENT].slice(0, limit);
+  }
   return FREQUENT_AT[meal].slice(0, limit).flatMap(([key, grams]) => {
     const f = FREQUENT.find((x) => x.key === key);
     // `fmtAmount`'s way of writing a weight, which is the label's whole job.
@@ -549,6 +563,17 @@ const VESSELS: Vessel[] = [
   { id: "v3", name: "Small glass bowl", grams: 186, last_used_at: null },
   { id: "v4", name: "Melamine plate", grams: 240, last_used_at: "2026-09-01T20:00:00Z" },
 ];
+let vesselSeq = VESSELS.length;
+
+/** Keep the scale reading and the bowls that were actually underneath it. */
+function weighed(grossG: number, ids: string[]) {
+  const bowls = VESSELS.filter((v) => ids.includes(v.id));
+  if (bowls.length !== ids.length) throw new Error("Check the selected bowls and try again.");
+  const tareG = bowls.reduce((sum, v) => sum + v.grams, 0);
+  const grams = grossG - tareG;
+  if (!(grams > 0 && Number.isFinite(grams))) throw new Error("The scale reading must exceed the empty bowl weight.");
+  return { grossG, grams, tareG, tareNote: bowls.map((v) => v.name).join(" + ") };
+}
 
 /** Recipe edits and copies stay in this tab, like edits to the person's foods. */
 let recipeRevision = 1;
@@ -630,6 +655,32 @@ function saveOwn(food: CustomFood, id: string | null): string {
   return saved.id;
 }
 
+function logHomeDish(dish: HomeDishInput) {
+  const { basis_g, grams, gross_g, vessel_ids, nutrients } = dish;
+  if (!dish.name.trim() || !nutrients.length || !Number.isFinite(basis_g) || basis_g <= 0 ||
+      !Number.isFinite(grams) || grams <= 0 || nutrients.some((n) => !Number.isFinite(n.amount) || n.amount < 0)) {
+    throw new Error("Check the name, weights and nutrition values.");
+  }
+  const portion = gross_g === null ? { grams } : weighed(gross_g, vessel_ids);
+  if ((gross_g === null) !== (vessel_ids.length === 0) || Math.abs(portion.grams - grams) > 0.05) {
+    throw new Error("Check the bowl weights and try again.");
+  }
+  const name = dish.name.trim();
+  const brand = dish.place?.trim() || null;
+  const origin = dish.origin ?? "home";
+  const id = saveOwn({
+    id: "", name, brand, overrides_fdc_id: null, serving_g: basis_g, serving_ml: null,
+    serving_pieces: null, piece_noun: null, serving_label: "Home estimate", import_only: true,
+    ingredients: null, barcode: null, photo_label: null, photo_ingredients: null,
+    nutrients: nutrients.map((n) => ({ ...n, kind: "measured", upper: null })),
+  }, null);
+  HOME_PER_100.set(id, new Map(nutrients.map((n) => [n.nutrient_id, n.amount * 100 / basis_g])));
+  return DAY_TABLE.add_log_entry({
+    loggedOn: dish.logged_on, meal: dish.meal, description: name, customFoodId: id,
+    origin, cuisine: dish.cuisine, ...portion,
+  });
+}
+
 /** The pack's own lines per 100 of what it is measured in, and nothing borrowed. */
 function ownDetail(f: CustomFood): CustomFoodDetail {
   const per = 100 / f.serving_g;
@@ -647,6 +698,7 @@ function ownDetail(f: CustomFood): CustomFoodDetail {
   });
   return {
     food: f, nutrients, base_description: null,
+    came: HOME_PER_100.has(f.id) ? "from an estimate" : "off the pack",
     from_label: f.nutrients.length, from_base: 0, unknown: nutrients.length - f.nutrients.length,
   };
 }
@@ -1209,6 +1261,31 @@ const TABLE: Record<string, (a: Record<string, unknown>) => unknown> = {
     return foods.map((f) => atMeal.get(f.key) ?? f);
   },
   recent_restaurant_dishes: (a) => RESTAURANT_DISHES.slice(0, Number(a.limit ?? 4)),
+  recent_home_dishes: (a) => {
+    const limit = Number(a.limit ?? 8);
+    const out: FrequentFood[] = [];
+    for (const [id] of HOME_PER_100) {
+      if (out.length >= limit) break;
+      const f = CUSTOM.find((x) => x.id === id);
+      if (!f) continue;
+      out.push({
+        source_kind: "custom",
+        key: `custom:${f.id}`,
+        fdc_id: null,
+        custom_food_id: f.id,
+        description: f.name,
+        name: null,
+        brand: f.brand,
+        place: f.brand,
+        restaurant: false,
+        last_grams: f.serving_g,
+        last_ml: null,
+        last_pieces: null,
+        last_amount_label: `${Math.round(f.serving_g)} g`,
+      });
+    }
+    return out;
+  },
   logged_dates: (a) => {
     const since = String(a.since ?? "");
     const dates = loggedDates().filter((d) => d >= since);
@@ -1240,7 +1317,19 @@ const TABLE: Record<string, (a: Record<string, unknown>) => unknown> = {
   get_range: (a) => range(String(a.from ?? today()), String(a.to ?? today())),
   list_nutrients: () => meta(),
   get_goals: () => goals(),
-  list_vessels: () => VESSELS,
+  list_vessels: () => structuredClone(VESSELS),
+  save_vessel: (a) => {
+    const id = a.id == null ? `v${++vesselSeq}` : String(a.id);
+    const bowl = VESSELS.find((v) => v.id === id);
+    const data = { name: String(a.name).trim(), grams: Number(a.grams) };
+    if (bowl) Object.assign(bowl, data);
+    else VESSELS.push({ id, last_used_at: null, ...data });
+    return id;
+  },
+  delete_vessel: (a) => {
+    const at = VESSELS.findIndex((v) => v.id === a.id);
+    if (at >= 0) VESSELS.splice(at, 1);
+  },
   // As the backend lists them: a piece counted in ladles at what its ladle weighs now.
   list_measures: () => MEASURES.map((m) => {
     const l = m.ladle === null ? undefined : MEASURES.find((x) => x.food === "any" && x.noun === m.ladle);
@@ -1323,7 +1412,7 @@ const TABLE: Record<string, (a: Record<string, unknown>) => unknown> = {
     else SUPPLEMENTS.push(saved);
     return saved.id;
   },
-  list_custom_foods: () => structuredClone(CUSTOM),
+  list_custom_foods: () => structuredClone(CUSTOM.filter((f) => !f.import_only)),
   get_custom_food: (a) => ownFood(String(a.id)),
   get_custom_food_detail: (a) => ownDetail(ownFood(String(a.id))),
   save_custom_food: (a) => saveOwn(a.food as CustomFood, (a.id as string | null) ?? null),
@@ -1385,7 +1474,10 @@ const TABLE: Record<string, (a: Record<string, unknown>) => unknown> = {
     contains: null, lines: 14, trouble: null,
   }),
   list_cuisines: () => ["South Indian", "North Indian", "Gujarati", "Bengali"],
-  recall_tags: () => ({ origin: null, cuisine: null }),
+  recall_tags: (a) => {
+    const entry = recentHomeEntries().find((e) => e.custom_food_id === a.customFoodId);
+    return { origin: entry?.origin ?? null, cuisine: entry?.cuisine ?? null };
+  },
   set_entry_tags: () => undefined,
   save_profile: () => undefined,
   set_nutrient_target: () => undefined,
@@ -1474,13 +1566,13 @@ const TABLE: Record<string, (a: Record<string, unknown>) => unknown> = {
   // the corrections — which change the day `get_day` reads back.
   ...DAY_TABLE,
   ...ACTIVITY_TABLE,
+  log_home_dish: (a) => logHomeDish(a.dish as HomeDishInput),
   // A plate weighed with vessels under it is logged at what is left once they
   // come off, as the backend does, from the library here.
   add_log_entry: (a) => {
     if (a.grossG == null) return DAY_TABLE.add_log_entry(a);
     const ids = (a.vesselIds as string[] | null) ?? [];
-    const tare = VESSELS.filter((v) => ids.includes(v.id)).reduce((t, v) => t + v.grams, 0);
-    return DAY_TABLE.add_log_entry({ ...a, grams: Number(a.grossG) - tare, grossG: null });
+    return DAY_TABLE.add_log_entry({ ...a, ...weighed(Number(a.grossG), ids) });
   },
 };
 

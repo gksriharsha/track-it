@@ -1,0 +1,119 @@
+/* ── a period: which, how its days went, and what they came to ──────────── */
+
+.trends { gap: 24px; }
+.trends__when { display: flex; flex-direction: column; gap: 7px; }
+.periods .keys__k { padding-inline: 4px; }
+/* Three different units side by side, so each keeps its own. */
+.trends .lens__fig small { display: inline; margin-left: 2px; font-size: 14px; font-weight: 500; color: var(--ink-2); }
+.trends__days { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.trends__side, .trends__did { display: flex; flex-direction: column; gap: 26px; min-width: 0; }
+.trends__said { font-size: 14.5px; color: var(--ink-2); }
+.trends__said b { font-weight: 640; color: var(--ink); }
+.trends__did > .key, .trends__import { align-self: flex-start; }
+.sources__kind { margin-top: 20px; }
+.trends .panel__note + .nuts { margin-top: 16px; }
+.did { display: flex; flex-direction: column; gap: 6px; }
+.did > .panel--sub { margin-top: 14px; }
+
+/* A mark a day, on one scale: along the time, and gathered up at the edge. */
+.period { --gutter: 34px; --edge-w: 30px; display: flex; flex-direction: column; gap: 6px; }
+.period__read { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; font-size: 14.5px; line-height: 1.35; }
+.period__read b { font-weight: 680; }
+.period__plot { position: relative; height: 212px; margin-left: var(--gutter); border-bottom: 2px solid var(--ink-2); }
+.period__band { position: absolute; inset-inline: 0; background: var(--key); }
+.period__tick { position: absolute; left: calc(-1 * var(--gutter)); width: calc(100% + var(--gutter)); height: 0; font-size: 11px; font-stretch: 72%; line-height: 0; color: var(--ink-3); }
+.period__tick::after { content: ""; position: absolute; left: var(--gutter); right: 0; top: 0; border-top: 1px solid var(--line); }
+.period__tick.is-ref { z-index: 2; font-size: 13px; font-weight: 700; color: var(--ink); pointer-events: none; }
+.period__tick.is-ref::after { border-top: 2px solid var(--ink); }
+.period__time { position: absolute; inset: 0 calc(var(--edge-w) + 8px) 0 0; touch-action: pan-y; cursor: crosshair; }
+.period__time i {
+  position: absolute; bottom: 0; width: var(--w); transform: translateX(-50%); border-top: 3px solid var(--ink-of);
+  transition: left 520ms cubic-bezier(0.3, 0.8, 0.2, 1), height 320ms ease-out, width 320ms ease-out;
+}
+.period__time i::before { content: ""; position: absolute; inset: 0; background: var(--ink-of); opacity: 0.34; transition: opacity 260ms; }
+.period__time[data-folded] i { opacity: 0.62; }
+.period__time[data-folded] i::before { opacity: 0; }
+.period__time i.is-at::before { opacity: 0.9; }
+.period__time u { position: absolute; width: 12%; height: 5px; transform: translate(-50%, 50%); background: var(--ink); animation: fresh-in 420ms 240ms ease-out backwards; }
+@keyframes fresh-in { from { opacity: 0; } }
+.period__at { position: absolute; inset-block: -4px; width: 1.5px; margin-left: -0.75px; background: var(--ink); }
+.period__gathered { position: absolute; inset: 0 0 0 auto; width: var(--edge-w); border-left: 1px solid var(--line); }
+.period__gathered i { position: absolute; inset-inline: 3px 0; height: 3px; margin-bottom: -1.5px; background: var(--ink-of); opacity: 0.45; }
+.period__mid { position: absolute; inset-inline: 0; height: 2px; margin-bottom: -1px; background: repeating-linear-gradient(to right, var(--ink) 0 7px, transparent 7px 11px); pointer-events: none; }
+.period__x { position: relative; height: 17px; margin: 0 calc(var(--edge-w) + 8px) 0 var(--gutter); font-size: 12px; font-stretch: 84%; color: var(--ink-3); }
+.period__x span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+/* A month's name starts where the month does. */
+.period__x.is-months span { padding-left: 4px; border-left: 1.5px solid var(--rule); transform: none; }
+
+/* ── how many, as that many squares ─────────────────────────────────────── */
+
+.tallied { padding: 9px 0 11px; border-bottom: 1px solid var(--line); }
+.tallied__words { display: flex; align-items: center; gap: 10px; }
+.tallied__words .line__fig { margin-left: auto; }
+.tallied svg { width: 100%; max-width: 420px; margin-top: 8px; }
+
+/* ── weeks of activity ──────────────────────────────────────────────────── */
+
+.weekly { --gutter: 34px; }
+.weekly__plot { position: relative; display: flex; gap: 4px; height: 168px; margin: 6px 0 0 var(--gutter); border-bottom: 2px solid var(--ink-2); }
+.weekly__k { position: relative; z-index: 1; flex: 1 1 0; max-width: 92px; }
+.weekly__k i { position: absolute; inset: auto 0 0; height: var(--h); background: var(--act); }
+.weekly__k i.is-part { background: repeating-linear-gradient(135deg, var(--act) 0 3px, transparent 3px 7px); }
+.weekly__k[aria-pressed="true"]::after { content: ""; position: absolute; inset: auto 0 -7px; height: 5px; background: var(--ink); }
+.weekly__foot { display: flex; gap: 4px; min-height: 9px; margin: 8px 0 0 var(--gutter); }
+.weekly__foot span { flex: 1 1 0; max-width: 92px; display: flex; flex-wrap: wrap; gap: 2px; }
+.weekly__foot i { width: 7px; height: 7px; background: var(--ink-2); }
+.liftline { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; padding: 9px 0 13px; border-bottom: 1px solid var(--line); }
+.liftline .line__sub { grid-column: 1 / -1; }
+.liftline__plot { position: relative; grid-column: 1 / -1; height: 9px; margin: 7px 3px 0 0; background: var(--well); }
+.liftline__plot i { display: block; height: 100%; background: var(--act); }
+.liftline__plot b { position: absolute; inset-block: -3px; width: 3px; background: var(--ink); }
+
+/* ── a month, a key to a day ────────────────────────────────────────────── */
+
+.month { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px; }
+.month__name { font-size: 27px; line-height: 1.05; font-stretch: 70%; font-weight: 700; text-align: center; }
+.monthkeys { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.cal__wd { padding-bottom: 2px; font-size: 13px; text-align: center; color: var(--ink-3); }
+.cal__day {
+  position: relative; overflow: hidden; display: flex; flex-direction: column; justify-content: space-between; height: 62px;
+  padding: 7px 5px 4px 6px; border-radius: var(--r-key); background: var(--key);
+}
+.cal__day > * { position: relative; }
+.cal__day:active:not(:disabled) { background: var(--key-press); }
+.cal__day:disabled { background: none; opacity: 0.42; }
+.cal__day[aria-current="date"] { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--ink); }
+.cal__n { font-size: 19px; line-height: 1; }
+.cal__k { font-size: 13px; line-height: 1.1; font-stretch: 74%; font-weight: 560; }
+.cal__day > .cal__fill { position: absolute; inset: auto 0 0; height: var(--h); background: var(--rule); opacity: 0.5; }
+.cal__day > .cal__mix { position: absolute; inset: 26px 0 0; display: flex; }
+.cal__day > .cal__act { position: absolute; inset: 0 0 auto; }
+.cal__act { height: 5px; background: var(--act); }
+.cal__day > .cal__fast { position: absolute; right: 6px; top: 10px; }
+.cal__fast { width: 9px; height: 9px; border: 2px solid var(--ink); border-radius: 50%; }
+.cal__day > .cal__none { position: absolute; inset: auto 6px 8px; }
+.cal__none { height: 0; border-top: 2px dotted var(--ink-3); }
+.cal__key { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; font-size: 13.5px; color: var(--ink-2); }
+.cal__key > span { display: inline-flex; align-items: center; gap: 7px; }
+.cal__key :is(.cal__act, .cal__none) { width: 18px; }
+.cal__key .key { margin-left: auto; color: var(--ink); }
+
+/* Where a dish came from, told apart by pattern: a hue is only ever a food. */
+.from { --mark: var(--ink-2); }
+i.from { display: block; }
+.cal__key .from, .tallied .from { flex: none; width: 18px; height: 18px; }
+.from--home { background: var(--mark); }
+.from--ordered_in { background: repeating-linear-gradient(135deg, var(--mark) 0 2px, transparent 2px 5.6px); }
+.from--eaten_out { background: repeating-linear-gradient(to bottom, var(--mark) 0 2px, transparent 2px 6px); }
+.from--packaged { background: radial-gradient(circle, var(--mark) 1.3px, transparent 1.6px) 0 0 / 5px 5px; }
+.from--none { box-shadow: inset 0 0 0 1.5px var(--rule); }
+
+@media (hover: hover) { .cal__day:hover:not(:disabled) { background: var(--key-press); } }
+@media (min-width: 1180px) {
+  .trends { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto auto 1fr; gap: 26px 52px; align-items: start; }
+  .trends__when, .trends > .alert, .trends > .empty { grid-column: 1 / -1; }
+  .trends__when { max-width: 560px; }
+  .trends__side { grid-column: 2; grid-row: 2 / span 2; }
+  .trends__days, .trends__did { grid-column: 1; }
+  .cal__day { height: 72px; }
+}

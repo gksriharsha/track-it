@@ -17,6 +17,10 @@
  * The same check runs when focus moves to another field with the keyboard
  * already up. A search whose matches appear under it (`data-results-below`)
  * goes to the top of that room instead, so the matches have somewhere to be.
+ *
+ * A task's main key stands over the keyboard (`.foot`), so the room ends at its
+ * top. A field that opens more under itself puts `data-reveal` on the block
+ * they make together, and the whole of it is brought into view.
  */
 
 /** Air between the field and the keys, or the top of the visible box. */
@@ -64,10 +68,12 @@ function reveal(): void {
   const box = scrollerOf(el);
   if (box !== null && getComputedStyle(box).position === "fixed") return;
   const view = box ? box.getBoundingClientRect() : { top: px("--sys-top"), bottom: window.innerHeight };
+  // One left mounted behind another screen is hidden, and has no height.
+  const foot = box ? undefined : [...document.querySelectorAll<HTMLElement>(".foot")].find((f) => f.offsetHeight > 0);
   const top = view.top + MARGIN;
-  const bottom = Math.min(view.bottom, window.innerHeight - ime) - MARGIN;
+  const bottom = Math.min(view.bottom, window.innerHeight - ime, foot?.getBoundingClientRect().top ?? Infinity) - MARGIN;
 
-  const r = el.getBoundingClientRect();
+  const r = (el.closest("[data-reveal]") ?? el).getBoundingClientRect();
   let dy = 0;
   if (el.hasAttribute("data-results-below")) {
     // A search whose matches appear under it as they are typed: lifted to the

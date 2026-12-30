@@ -1,0 +1,123 @@
+/* Everything put on a scale once, or read off one: jars, bowls, ladles, bottles. */
+
+/* What is one amount but two things, never told apart: striped in the colour it would be. */
+.wt__area.is-withjar, .wt__level .is-withjar, .wt__days[data-status^="awaiting"] {
+  background: repeating-linear-gradient(115deg, var(--food) 0 3px, transparent 3px 7px);
+}
+
+/* Straight under the screen's own heavy rule, a second one would say nothing. */
+.wt__form > .top + .panel { border-top: 0; padding-top: 0; margin-top: -12px; }
+@media (max-width: 1179px) { .wt__foods > .panel:first-child { border-top: 0; padding-top: 0; margin-top: -12px; } }
+
+/* ── the jars, each on its side and filled to what is left ──────────────── */
+
+.wt__foods { display: grid; gap: 30px; align-items: start; }
+@media (min-width: 1180px) { .wt__foods { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 52px; } }
+.wt__jar { position: relative; }
+.wt__jar + .wt__jar { border-top: 1px solid var(--line); }
+.wt__open { display: block; width: 100%; padding: 11px 0 13px; }
+.wt__open:active { background: var(--key); }
+.wt__words { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; column-gap: 14px; }
+.wt__words .line__sub { grid-column: 1 / -1; }
+.wt__wait { color: var(--ink-2); }
+.wt__level { position: relative; display: block; height: 38px; margin: 9px 70px 0 0; border-radius: 3px 11px 11px 3px; overflow: hidden; background: var(--well); }
+.wt__unknown { display: flex; align-items: center; min-height: 38px; margin: 9px 70px 0 0; font-size: 13.5px; line-height: 1.36; color: var(--ink-2); }
+.wt__level i { position: absolute; inset: 0 auto 0 0; background: var(--food); border-right: 3px solid var(--ink); }
+.wt__level b { position: absolute; inset: 0 auto; width: 1.5px; background: var(--rule); }
+.wt__read { position: absolute; right: 0; bottom: 13px; width: 62px; }
+
+/* ── one jar: the level against the date, and its records on the same axis ─ */
+
+.wt__lead { display: flex; flex-direction: column; gap: 9px; }
+.wt__rate { display: flex; align-items: flex-end; gap: 9px; font-size: 19px; line-height: 1.2; font-stretch: 78%; font-weight: 600; }
+.wt__rate .fig { font-size: 74px; line-height: 0.82; font-stretch: 62%; }
+.wt__rate small { display: block; font-size: 13.5px; font-stretch: 100%; font-weight: 400; color: var(--ink-3); }
+/* The figures of the scale stand in a gutter the records' bars leave clear too. */
+.wt__chart, .wt__span { margin-right: 38px; }
+.wt__chart { margin-top: 10px; }
+.wt__plot { position: relative; height: 200px; border-bottom: 1.5px solid var(--ink-2); }
+.wt__plot > * { position: absolute; }
+.wt__tick, .wt__full { left: 0; right: 0; border-top: 1px solid var(--line); }
+.wt__full { border-top: 1.5px dashed var(--ink-3); }
+.wt__tick b, .wt__full b { position: absolute; left: 100%; top: -8px; padding-left: 6px; font-size: 12px; line-height: 16px; font-stretch: 74%; font-weight: 560; color: var(--ink-3); }
+.wt__area { inset: 0; background: var(--food); }
+.wt__edge { inset: 0; width: 100%; height: 100%; overflow: visible; fill: none; stroke: var(--ink); stroke-width: 2; }
+.wt__pour { top: 0; bottom: 0; border-left: 1.5px solid var(--ink-3); }
+.wt__pour b { position: absolute; top: 0; left: 6px; font-size: 13px; line-height: 1.2; font-stretch: 78%; font-weight: 600; white-space: nowrap; color: var(--ink-2); }
+.wt__pour.is-late b { left: auto; right: 7px; }
+.wt__mark { width: 9px; height: 9px; margin: -4.5px; background: var(--ink); }
+.wt__mark.is-spill { background: var(--bg); box-shadow: inset 0 0 0 2px var(--ink); }
+.wt__mark.is-picked { width: 15px; height: 15px; margin: -7.5px; }
+.wt__at { top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--ink); }
+.wt__dates { display: flex; justify-content: space-between; margin-top: 4px; font-size: 13px; color: var(--ink-3); }
+.wt__dates span:last-child { margin-left: auto; }
+.wt__record { margin-top: 16px; }
+
+.wt__records { margin-top: 8px; border-top: 1px solid var(--line); }
+.wt__rec { border-bottom: 1px solid var(--line); }
+.wt__rec > .wt__words { padding-top: 11px; }
+.wt__rec > .wt__span { margin-bottom: 13px; }
+/* A pack poured in is where one filling starts, so the line under it is the heavier one. */
+.wt__rec.is-pour:not(:last-child) { border-bottom: 2px solid var(--ink-2); }
+.wt__span { position: relative; display: block; height: 10px; margin-top: 8px; background: var(--well); }
+.wt__span i { position: absolute; inset: 0 auto; }
+.wt__refill { width: 1.5px; background: var(--ink-3); }
+.wt__days { min-width: 3px; background: var(--food); }
+.wt__days:is([data-status="spilled"], [data-status="inconsistent"]) { background: none; border: 1.5px solid var(--food); }
+.wt__days[data-status="open"] { background: none; border: 1.5px solid var(--ink-3); border-right: 0; }
+.wt__in { width: 9px; margin-left: -4px; background: var(--ink); clip-path: polygon(0 0, 100% 0, 50% 100%); }
+.wt__do { display: flex; align-items: center; gap: 7px; padding-bottom: 13px; }
+.wt__all { margin-top: 12px; }
+
+/* ── recording a reading ────────────────────────────────────────────────── */
+
+.wt__sheet { display: flex; flex-direction: column; gap: 12px; }
+.wt__says { min-height: 41px; margin: 0 auto 8px; text-align: center; }
+.wt__spill { display: flex; align-items: center; gap: 11px; min-height: 44px; font-size: 15px; }
+.wt__spill input { flex: none; width: 24px; height: 24px; margin: 0; appearance: none; -webkit-appearance: none; border-radius: 4px; background: var(--well); box-shadow: inset 0 0 0 1.5px var(--rule); }
+.wt__spill input:checked { background: var(--ink); box-shadow: none; }
+.wt__spill input:checked::after { content: ""; display: block; width: 7px; height: 13px; margin: 3px auto; border: solid var(--bg); border-width: 0 3px 3px 0; transform: rotate(45deg); }
+
+/* ── bowls, ladles and bottles, each as long as it is heavy ─────────────── */
+
+.panel .wt__things, .wt__key + .wt__things { margin-top: 10px; }
+.wt__ruler, .wt__thing { display: grid; grid-template-columns: minmax(0, 1fr) 62px; column-gap: 12px; }
+.wt__ruler { padding-bottom: 5px; border-bottom: 1px solid var(--rule); font-size: 12px; line-height: 16px; font-stretch: 78%; color: var(--ink-3); }
+.wt__ruler span { position: relative; height: 16px; }
+.wt__ruler b { position: absolute; font-weight: 560; transform: translateX(-50%); }
+.wt__ruler b:first-child { transform: none; }
+.wt__ruler small { font-size: 12px; text-align: right; }
+.wt__thing { row-gap: 7px; align-items: center; width: 100%; padding: 0 0 12px; border-bottom: 1px solid var(--line); }
+.wt__thing:active { background: var(--key); }
+.wt__thing.is-fresh { animation: fresh 900ms ease-out; }
+.wt__thing > :last-child { grid-column: 1 / -1; }
+.wt__draw { position: relative; display: block; height: 44px; }
+.wt__draw > b { position: absolute; inset: 0 auto; width: 1px; background: var(--line); }
+.wt__draw > i { position: absolute; left: 0; bottom: 0; }
+/* From the side: a flat rim over a round belly. */
+.wt__dish { height: 27px; border-top: 4px solid var(--ink); border-radius: 0 0 50% 50% / 0 0 100% 100%; background: var(--rule); }
+.wt__dish.is-ladle { height: 22px; }
+.wt__dish.is-ladle::before { content: ""; position: absolute; left: 0; bottom: 100%; width: 4px; height: 19px; background: var(--ink); }
+.wt__bottle { overflow: hidden; height: 32px; border-radius: 4px 11px 11px 4px; background: var(--water); }
+.wt__bottle > i { display: block; height: 100%; background: var(--rule); border-right: 2px solid var(--bg); }
+.wt__bottle.is-both, .wt__key .is-both { background: repeating-linear-gradient(115deg, var(--water) 0 4px, var(--rule) 4px 8px); }
+.wt__key { display: flex; flex-wrap: wrap; gap: 3px 14px; font-size: 13.5px; color: var(--ink-2); }
+.wt__key i { display: inline-block; width: 15px; height: 10px; margin-right: 6px; }
+.wt__key .is-empty { background: var(--rule); }
+.wt__key .is-water { background: var(--water); }
+.wt__made .wt__draw { height: 32px; margin-bottom: 6px; }
+
+/* ── a jar being described ──────────────────────────────────────────────── */
+
+.wt__form { padding-bottom: 20px; }
+.wt__within { display: block; width: 100%; }
+.wt__food { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.wt__food + .keys { margin-top: 7px; }
+.wt__food b { font-weight: 640; }
+.wt__hits { margin-top: 6px; }
+.wt__how { margin-top: 9px; }
+.wt__cups { width: 100%; }
+.wt__perml { font-size: 21px; }
+.wt__instead { margin: 10px 0; }
+.wt__packs { margin-top: 10px; }
+.wt__end { display: flex; flex-direction: column; gap: 10px; }

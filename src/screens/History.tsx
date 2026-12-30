@@ -1,81 +1,57 @@
 import { useEffect, useMemo, useState } from "react";
+import type { CSSProperties } from "react";
 import { getRange, humanDate, shiftIso, todayIso } from "../api";
 import { ACTIVITY_CHANGED, listActivityDays } from "../lib/activity";
-import Glyph from "../components/Glyph";
-import NutrientFoods from "../components/NutrientFoods";
-import NutrientRow from "../components/NutrientRow";
 import { FASTS, chosenFasts, fastsOn, saveChosenFasts } from "../lib/fasts";
-import { useHashSheet, useHashSheetValue } from "../lib/hashSheet";
-import Sheet from "../components/Sheet";
-import Info from "../components/Info";
-import type { DaySummary, NutrientTotal, RangeView, TagBreakdown } from "../types";
+import { useHashSheet } from "../lib/hashSheet";
+import { plural } from "../lib/nutrient";
+import type { DaySummary, GoalsView, RangeView } from "../types";
 import { ORIGIN_LABEL } from "../types";
-import { perDay, read } from "../lib/nutrient";
-import { BoardRow } from "../components/Board";
-import ScreenHead from "../components/ScreenHead";
-import DaysHeader from "../components/DaysHeader";
-import { isAndroid } from "../lib/desktop";
-
-const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-
-type Preset = "7" | "30" | "month" | "custom";
-type CalendarMetric = "energy" | "origin";
+import Info from "../components/Info";
+import { Field } from "../components/Label";
+import { Averages, PeriodKeys, Sources, readGoals } from "../components/Period";
+import Sheet from "../components/Sheet";
+import "./Trends.css";
 
 interface Props {
   onPickDate: (iso: string) => void;
-  /** Open the spreadsheet importer. Reached from here because this is the
-   * screen that already shows past days — the natural place to add to them. */
+  /** The spreadsheet importer. This is where past days are seen, so it is where they are added. */
   onImport: () => void;
-  /** Trends, which opens from here now that it has no slot in the bar. */
+  /** Trends, on the stretch just pressed. */
   onOpenTrends: () => void;
 }
 
+/** The ways a dish can come, in the order a day stacks them: the two ways of not cooking stand together. */
+const ORIGINS = ["home", "ordered_in", "eaten_out", "packaged"] as const;
+
+/**
+ * Any month, a key to a day, each filled as high as the day's energy or divided
+ * by where its dishes came from. Under it, the month read as a period, or any
+ * dates at all.
+ */
 export default function History({ onPickDate, onImport, onOpenTrends }: Props) {
-  const [metric, setMetric] = useState<CalendarMetric | null>(() => isAndroid() ? "energy" : null);
   const today = todayIso();
-  const [month, setMonth] = useState(() => today.slice(0, 7)); // YYYY-MM
-  const [preset, setPreset] = useState<Preset>("30");
-  const [from, setFrom] = useState(shiftIso(today, -29));
-  const [to, setTo] = useState(today);
-  const [data, setData] = useState<RangeView | null>(null);
+  const thisMonth = today.slice(0, 7);
+  const [month, setMonth] = useState(thisMonth);
+  const [by, setBy] = useState<"energy" | "origin">("energy");
   const [monthData, setMonthData] = useState<RangeView | null>(null);
   const [activeDays, setActiveDays] = useState<ReadonlySet<string>>(new Set());
-  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const foods = useHashSheetValue("nutrient");
+  const [goals, setGoals] = useState<GoalsView | null>(null);
+  /** Dates of the person's own choosing, in place of the month. */
+  const [own, setOwn] = useState<{ from: string; to: string } | null>(null);
+  const [ownData, setOwnData] = useState<RangeView | null>(null);
   const fastSheet = useHashSheet("sheet", "fasts");
   const [fasts, setFasts] = useState(chosenFasts);
-  function toggleFast(id: string) {
-    const next = fasts.includes(id) ? fasts.filter((f) => f !== id) : [...fasts, id];
-    saveChosenFasts(next);
-    setFasts(next);
-  }
 
-  // The range the averages cover, derived from the preset.
-  const range = useMemo(() => {
-    if (preset === "7") return { from: shiftIso(today, -6), to: today };
-    if (preset === "30") return { from: shiftIso(today, -29), to: today };
-    if (preset === "month") return { from: `${month}-01`, to: lastDayOf(month) };
-    return { from, to };
-  }, [preset, month, from, to, today]);
+  useEffect(() => { let live = true; void readGoals().then((g) => { if (live) setGoals(g); }); return () => { live = false; }; }, []);
 
-  useEffect(() => {
-    let live = true;
-    setLoading(true);
-    getRange(range.from, range.to)
-      .then((r) => { if (live) { setData(r); setError(null); } })
-      .catch((e) => { if (live) setError(String(e)); })
-      .finally(() => { if (live) setLoading(false); });
-    return () => { live = false; };
-  }, [range.from, range.to]);
-
-  // A session can be undone from the bar after navigating here. Activity
-  // marks are independent of the food days used for the averages.
-  const [calendarError, setCalendarError] = useState<string | null>(null);
+  // Read again when a session changes: one can be undone from the bar after coming here.
   useEffect(() => {
     let request = 0;
     const start = `${month}-01`;
-    const end = lastDayOf(month);
+    // This month is read as far as it has gone.
+    const end = month === thisMonth ? today : lastDayOf(month);
     const load = async () => {
       const mine = ++request;
       try {
@@ -83,9 +59,9 @@ export default function History({ onPickDate, onImport, onOpenTrends }: Props) {
         if (mine !== request) return;
         setMonthData(m);
         setActiveDays(new Set(active));
-        setCalendarError(null);
+        setError(null);
       } catch (e) {
-        if (mine === request) setCalendarError(String(e));
+        if (mine === request) setError(String(e));
       }
     };
     setMonthData(null);
@@ -96,159 +72,106 @@ export default function History({ onPickDate, onImport, onOpenTrends }: Props) {
       request++;
       window.removeEventListener(ACTIVITY_CHANGED, load);
     };
-  }, [month]);
+  }, [month, thisMonth, today]);
 
-  const byDate = useMemo(() => {
-    const m = new Map<string, DaySummary>();
-    for (const d of monthData?.days ?? []) m.set(d.date, d);
-    return m;
-  }, [monthData]);
+  useEffect(() => {
+    if (own === null) return;
+    let live = true;
+    getRange(own.from, own.to)
+      .then((r) => { if (live) { setOwnData(r); setError(null); } })
+      .catch((e) => { if (live) setError(String(e)); });
+    return () => { live = false; };
+  }, [own]);
 
-  const cells = useMemo(() => monthGrid(month), [month]);
-  const maxKcal = Math.max(1, ...(monthData?.days ?? []).map((d) => d.kcal ?? 0));
+  const days = useMemo(() => new Map((monthData?.days ?? []).map((d) => [d.date, d])), [monthData]);
+  const most = Math.max(1, ...(monthData?.days ?? []).map((d) => d.kcal ?? 0));
+  const data = own === null ? monthData : ownData;
+  const noFood = [...days.values()].some(isNoFood);
+  const month_ = monthName(month, thisMonth);
 
-  const daysLogged = data?.days_logged ?? 0;
-  const averaged: NutrientTotal[] = useMemo(
-    () => (data && daysLogged > 0 ? data.totals.map((t) => perDay(t, daysLogged)) : []),
-    [data, daysLogged],
-  );
-
-  const worst = useMemo(
-    () =>
-      averaged
-        .map((t) => ({ t, r: read(t) }))
-        .filter((x) => x.r.state === "measured" && x.r.pct !== null && !x.t.is_limit && x.r.pct! < 70)
-        .sort((a, b) => a.r.pct! - b.r.pct!)
-        .slice(0, 6),
-    [averaged],
-  );
+  function toggleFast(id: string) {
+    const next = fasts.includes(id) ? fasts.filter((f) => f !== id) : [...fasts, id];
+    saveChosenFasts(next);
+    setFasts(next);
+  }
+  function setDate(end: "from" | "to", v: string) {
+    if (own === null || !isIsoDate(v)) return;
+    const next = { ...own, [end]: v };
+    if (next.from <= next.to && next.to <= today) setOwn(next);
+  }
 
   return (
-    <div className="screen">
-      {metric !== null
-        ? <DaysHeader view="calendar" onSwitch={onOpenTrends} onImport={onImport} />
-        : <ScreenHead title="Days" action={<button className="btn btn--quiet" onClick={onImport}>Import data</button>} />}
-
+    <div className="screen screen--wide trends">
+      <div className="trends__when">
+        <PeriodKeys on="calendar" onSpan={onOpenTrends} onCalendar={() => {}} />
+      </div>
       {error && <p className="alert" role="alert">{error}</p>}
 
-      {metric === null && <div className="tiles">
-        <BoardRow glyph="repeat" tone="ref" title="Trends" sub="How the last few weeks have gone" onClick={onOpenTrends} />
-      </div>}
-
-      {/* ── Calendar ─────────────────────────────────────────── */}
-      <section className="card calendar">
-        {/* Drawn arrows in bounded buttons, not bare “‹” and “›” glyphs.
-
-            A lone chevron reads as Back — that is what it means everywhere
-            else on a phone — and Today's own date row was replaced for exactly
-            that reason. Here the control is genuinely a stepper rather than a
-            way out, so it keeps its arrows and says so with its shape: two
-            segments bounded together, the month between them. */}
-        <div className="card__head monthnav">
-          <div className="stepper stepper--sm">
-            <button className="stepper__seg" onClick={() => setMonth(shiftMonth(month, -1))}
-              aria-label="Previous month">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                <path d="M14 6l-6 6 6 6" />
-              </svg>
-            </button>
-            <h2 className="stepper__mid monthnav__label">{monthLabel(month)}</h2>
-            <button
-              className="stepper__seg"
-              onClick={() => setMonth(shiftMonth(month, 1))}
-              disabled={month >= today.slice(0, 7)}
-              aria-label="Next month"
-            >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                <path d="M10 6l6 6-6 6" />
-              </svg>
-            </button>
-          </div>
+      <section className="trends__days">
+        <div className="month">
+          <button type="button" className="key key--icon" onClick={() => setMonth(shiftMonth(month, -1))} aria-label="Previous month">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" aria-hidden><path d="M15 5l-7 7 7 7" /></svg>
+          </button>
+          <h2 className="month__name">{month_}</h2>
+          <button type="button" className="key key--icon" onClick={() => setMonth(shiftMonth(month, 1))} disabled={month >= thisMonth} aria-label="Next month">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" aria-hidden><path d="M9 5l7 7-7 7" /></svg>
+          </button>
         </div>
-
-        {/* Under the month rather than beside it. As a `.card__note` with
-            `margin-left: auto` this sentence and the stepper were two flex
-            items competing for one row, and the sentence won — on a 390pt
-            screen it squeezed the month nav down to the width of its own
-            border. */}
-        {calendarError && <p className="alert" role="alert">{calendarError}</p>}
-        {monthData && (
-          <p className="monthnav__note">
-            {monthData.days_logged} day{monthData.days_logged === 1 ? "" : "s"} of food
-            {monthData.days_with_supplements > 0 &&
-              `, ${monthData.days_with_supplements} with a supplement`}
-            {monthData.days_with_water > 0 &&
-              `, ${monthData.days_with_water} with water logged`}
-            {activeDays.size > 0 && `, ${activeDays.size} with activity`}
-          </p>
-        )}
-
-        {metric !== null && (
-          <div className="calendar-metric" role="group" aria-label="Show on calendar">
-            <button aria-pressed={metric === "energy"} onClick={() => setMetric("energy")}>Energy (kcal)</button>
-            <button aria-pressed={metric === "origin"} onClick={() => setMetric("origin")}>Food source</button>
-          </div>
-        )}
-
-        <div className={activeDays.size ? "cal cal--active" : "cal"}>
-          {WEEKDAYS.map((w) => (
-            <div className="cal__wd" key={w}>{w}</div>
-          ))}
-          {cells.map((iso, i) =>
-            iso === null ? (
-              <div key={`pad-${i}`} />
-            ) : (
-              <CalendarCell
-                key={iso}
-                iso={iso}
-                today={today}
-                day={byDate.get(iso) ?? null}
-                metric={metric}
-                active={activeDays.has(iso)}
-                fasts={fastsOn(iso, fasts)}
-                maxKcal={maxKcal}
-                onPick={onPickDate}
-              />
-            ),
-          )}
+        <div className="keys" role="group" aria-label="Show on the calendar">
+          <button type="button" className="keys__k" aria-pressed={by === "energy"} onClick={() => setBy("energy")}>Energy</button>
+          <button type="button" className="keys__k" aria-pressed={by === "origin"} onClick={() => setBy("origin")}>Where it came from</button>
         </div>
-
-        <div className="callegend">
-          {metric !== "energy" && ORIGIN_KEYS.map((o) => (
-            <span className="callegend__item" key={o}>
-              <span className={`callegend__sw is-${o}`} aria-hidden />
-              {ORIGIN_LABEL[o]}
-            </span>
+        <div className="monthkeys">
+          {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((w) => <span key={w} className="cal__wd">{w}</span>)}
+          {monthGrid(month).map((iso, i) => (iso === null ? <span key={`pad-${i}`} /> : (
+            <Day key={iso} iso={iso} today={today} day={days.get(iso) ?? null} by={by} most={most}
+              active={activeDays.has(iso)} fasts={fastsOn(iso, fasts)} onPick={onPickDate} />
+          )))}
+        </div>
+        <div className="cal__key">
+          {by === "origin" && [...ORIGINS, "none" as const].map((o) => (
+            <span key={o}><i className={`from from--${o}`} aria-hidden />{o === "none" ? "Not recorded" : ORIGIN_LABEL[o]}</span>
           ))}
-          {metric !== "energy" && <span className="callegend__item">
-            <span className="callegend__sw is-untagged" aria-hidden />
-            not recorded
-          </span>}
-          <span className="callegend__item">
-            <span className="callegend__sw is-supplement" aria-hidden />
-            water or supplements without food
-          </span>
-          {activeDays.size > 0 && (
-            <span className="callegend__item">
-              <span className="cal__activity"><Glyph name="walk" size={16} /></span>
-              activity
-            </span>
-          )}
-          {fasts.length > 0 && (
-            <span className="callegend__item">
-              <span className="cal__fast cal__fast--key" aria-hidden />
-              fasting day
-            </span>
-          )}
-          <button className="link" onClick={fastSheet.show} aria-haspopup="dialog">Fasting days</button>
+          {activeDays.size > 0 && <span><i className="cal__act" aria-hidden />Activity</span>}
+          {noFood && <span><i className="cal__none" aria-hidden />Water or supplements, no food</span>}
+          {fasts.length > 0 && <span><i className="cal__fast" aria-hidden />Fasting day</span>}
+          <button type="button" className="key key--text" onClick={fastSheet.show} aria-haspopup="dialog">Fasting days</button>
         </div>
       </section>
 
+      <div className="trends__side">
+        <div>
+          <div className="keys" role="group" aria-label="Which dates to read">
+            <button type="button" className="keys__k" aria-pressed={own === null} onClick={() => setOwn(null)}>{month_}</button>
+            <button type="button" className="keys__k" aria-pressed={own !== null}
+              onClick={() => setOwn((o) => o ?? { from: shiftIso(today, -29), to: today })}>Other dates</button>
+          </div>
+          {own !== null && (
+            <div className="fields">
+              <Field label="From"><input className="field" type="date" value={own.from} max={own.to} onChange={(e) => setDate("from", e.target.value)} /></Field>
+              <Field label="To"><input className="field" type="date" value={own.to} min={own.from} max={today} onChange={(e) => setDate("to", e.target.value)} /></Field>
+            </div>
+          )}
+          {data && data.days_logged > 0 && <p className="muted small daypart__note">{covers(data, own === null ? activeDays.size : 0)}</p>}
+        </div>
+        {data === null && !error && <div aria-busy="true"><div className="skel" /><div className="skel" /></div>}
+        {data !== null && (data.days_logged === 0 ? (
+          <div className="empty">
+            <h3>No food logged {own === null ? `in ${month_}` : "in these dates"}</h3>
+            <p>Averages need at least one day with food.</p>
+          </div>
+        ) : (
+          <>
+            <Averages data={data} goals={goals} />
+            <Sources data={data} keyed={by === "origin"} />
+          </>
+        ))}
+        <button type="button" className="key key--sm trends__import" onClick={onImport}>Import a log kept elsewhere</button>
+      </div>
+
       <Sheet open={fastSheet.open} onClose={fastSheet.hide} title="Fasting days">
-        <div className="info__body">
-          <p>
+        <div className="sheet__stack">
+          <p className="note">
             Mark the days you keep on the calendar and on the day itself.{" "}
             <Info title="How the days are worked out">
               <p>
@@ -258,316 +181,84 @@ export default function History({ onPickDate, onImport, onOpenTrends }: Props) {
               </p>
             </Info>
           </p>
-          <div className="chips">
+          <div className="keys keys--wrap">
             {FASTS.map((f) => (
-              <button key={f.id} className="chip" aria-pressed={fasts.includes(f.id)} onClick={() => toggleFast(f.id)}>
-                {f.name}
-              </button>
+              <button key={f.id} type="button" className="keys__k" aria-pressed={fasts.includes(f.id)} onClick={() => toggleFast(f.id)}>{f.name}</button>
             ))}
           </div>
         </div>
       </Sheet>
-
-      {/* ── Where it came from, and what it was ──────────────── */}
-      <section className="card">
-        <div className="card__head">
-          <h2>Cuisine and origin</h2>
-          <span className="card__note">
-            {humanDate(range.from)} – {humanDate(range.to)}
-          </span>
-        </div>
-
-        {loading ? (
-          [0, 1, 2, 3].map((i) => (
-            <div className="skel skel--row" key={i} style={{ width: `${88 - i * 12}%` }} />
-          ))
-        ) : (data?.cuisines.length ?? 0) === 0 && (data?.origins.length ?? 0) === 0 ? (
-          <div className="empty" style={{ padding: "var(--s5) 0" }}>
-            <h3>Nothing tagged in this period</h3>
-            <p>
-              Tag a dish as you log it — or open one on the day it was logged and say where it
-              came from — and this becomes a picture of how much you cook.
-            </p>
-          </div>
-        ) : (
-          <>
-            <div className="group__name">Where it came from</div>
-            <TagBars rows={data?.origins ?? []} label={(k) => ORIGIN_LABEL[k as never] ?? k} />
-
-            <div className="group__name" style={{ marginTop: "var(--s5)" }}>
-              Cuisine
-            </div>
-            <TagBars rows={data?.cuisines ?? []} />
-
-            <div className="card__foot">
-              Counted by dish, over the {countOf(data)} dish
-              {countOf(data) === 1 ? "" : "es"} you logged in this period. Supplements are not
-              dishes and are left out. “Not recorded” is shown rather than hidden — how much you
-              have not said is part of the picture.
-            </div>
-          </>
-        )}
-      </section>
-
-      {/* ── Period averages ──────────────────────────────────── */}
-      <section className="card">
-        <div className="card__head">
-          <h2>Average per day</h2>
-          <span className="card__note">
-            {loading ? "…" : `${daysLogged} day${daysLogged === 1 ? "" : "s"} with food`}
-          </span>
-        </div>
-
-        <div className="chips" style={{ marginBottom: "var(--s3)" }}>
-          {([["7", "Last 7 days"], ["30", "Last 30 days"], ["month", "This month"], ["custom", "Custom"]] as const).map(
-            ([id, label]) => (
-              <button key={id} className="chip" aria-pressed={preset === id} onClick={() => setPreset(id)}>
-                {label}
-              </button>
-            ),
-          )}
-        </div>
-
-        {preset === "custom" && (
-          <div className="daterange">
-            <label>
-              <span className="group__name">From</span>
-              <input className="field" type="date" value={from} max={to} onChange={(e) => setFrom(e.target.value)} />
-            </label>
-            <label>
-              <span className="group__name">To</span>
-              <input className="field" type="date" value={to} min={from} max={today} onChange={(e) => setTo(e.target.value)} />
-            </label>
-          </div>
-        )}
-
-        {loading ? (
-          [0, 1, 2, 3, 4].map((i) => <div className="skel skel--row" key={i} style={{ width: `${92 - i * 8}%` }} />)
-        ) : daysLogged === 0 ? (
-          <div className="empty" style={{ padding: "var(--s6) 0" }}>
-            <h3>No food logged in this period</h3>
-            <p>Averages need at least one day with food. Pick a different range or log a meal.</p>
-          </div>
-        ) : (
-          <>
-            <p className="rangenote">
-              Averages include the <strong>{daysLogged}</strong> day{daysLogged === 1 ? "" : "s"} with food
-              between {humanDate(range.from)} and {humanDate(range.to)}. Select a nutrient to see its sources.
-            </p>
-
-            {worst.length > 0 && (
-              <>
-                <div className="group__name" style={{ marginTop: "var(--s4)" }}>
-                  Furthest from their reference figure
-                </div>
-                <div className="rows">
-                  {worst.map(({ t }) => <NutrientRow key={t.id} t={t} onOpen={() => foods.show(String(t.id))} />)}
-                </div>
-              </>
-            )}
-
-            <div className="group__name" style={{ marginTop: "var(--s5)" }}>All nutrients</div>
-            <div className="rows">
-              {averaged.map((t) => <NutrientRow key={t.id} t={t} onOpen={() => foods.show(String(t.id))} />)}
-            </div>
-          </>
-        )}
-      </section>
-
-      <NutrientFoods t={averaged.find((t) => String(t.id) === foods.value) ?? null}
-        from={range.from} to={range.to} days={daysLogged} onClose={foods.hide} />
     </div>
   );
 }
 
-/**
- * The origins, in the order the calendar strip and the legend both use.
- * Ordering matters: "ordered in" and "ate out" sit next to each other so the
- * two ways of not cooking read as one block at a glance, without the data
- * having collapsed them.
- */
-const ORIGIN_KEYS = ["home", "ordered_in", "eaten_out", "packaged"] as const;
+/** A day that held only water or a tablet. It is not a day of almost no food, and is never drawn as one. */
+const isNoFood = (d: DaySummary) => d.food_items === 0 && (d.supplement_items > 0 || d.water_items > 0);
 
-/**
- * One day in the month grid.
- *
- * Date, activity, food energy and dish origins should be legible at 44 px.
- * Activity has its own icon above the energy bar and the origin strip.
- *
- * A day with nothing on it stays blank — never a zero-height bar, which would
- * read as "you ate almost nothing" rather than "you did not log". A day
- * holding only a supplement and/or water gets its own mark for the same
- * reason: it has no food energy, and drawing it at minimum opacity would say
- * something false about what was eaten.
- */
-function CalendarCell({
-  iso,
-  today,
-  day,
-  metric,
-  active,
-  fasts,
-  maxKcal,
-  onPick,
-}: {
+/** One day as a key. With nothing logged it is empty, never a zero. */
+function Day(p: {
   iso: string;
   today: string;
   day: DaySummary | null;
-  /** A single, explicitly selected metric on Android. */
-  metric: CalendarMetric | null;
+  by: "energy" | "origin";
+  /** The month's highest day, which fills its key. */
+  most: number;
   active: boolean;
-  /** The fasts the user keeps that fall on this day, by name. */
+  /** The fasts the person keeps that fall on this day, by name. */
   fasts: string[];
-  maxKcal: number;
   onPick: (iso: string) => void;
 }) {
-  const noFoodOnly =
-    day !== null && day.food_items === 0 && (day.supplement_items > 0 || day.water_items > 0);
-  const hasFood = day !== null && day.food_items > 0;
-
-  const details: string[] = [];
-  if (day) {
-    details.push(noFoodOnly ? describeNoFood(day) : `${day.items} ${day.items === 1 ? "item" : "items"}${describeMix(day)}`);
-    if (metric === "energy" && hasFood) {
-      details.push(day.kcal === null ? "energy unmeasured" : `${Math.round(day.kcal)} kcal`);
-    }
+  const { iso, day, by } = p;
+  const food = day !== null && day.food_items > 0;
+  const none = day !== null && isNoFood(day);
+  const said: string[] = [];
+  if (day && none) said.push(noFoodWords(day));
+  else if (day) {
+    said.push(plural(day.items, "item"), by === "energy" ? (day.kcal === null ? "energy unmeasured" : `${Math.round(day.kcal)} kcal`) : mixWords(day));
   }
-  if (active) details.push("activity logged");
-  const label = `${humanDate(iso)}, ${details.join(", ") || "nothing logged"}`;
+  if (p.active) said.push("activity logged");
+  if (said.length === 0) said.push("nothing logged");
 
   return (
-    <button
-      className={`cal__day${iso === today ? " is-today" : ""}${day || active ? " has-data" : ""}`}
-      onClick={() => onPick(iso)}
-      disabled={iso > today}
-      aria-label={fasts.length > 0 ? `${label}, ${fasts.join(", ")}` : label}
-    >
-      {fasts.length > 0 && <span className="cal__fast" aria-hidden />}
-      <span className="cal__n tnum">{Number(iso.slice(8))}</span>
-      {active && <span className="cal__activity"><Glyph name="walk" size={16} /></span>}
-      {day && (
-        <>
-          {(metric === null || (metric === "energy" && hasFood)) && (
-            <span className="cal__k tnum">
-              {day.kcal !== null ? Math.round(day.kcal) : noFoodOnly ? "+" : "—"}
-            </span>
-          )}
-          {hasFood ? (
-            <>
-              {metric === null && <span
-                className="cal__bar"
-                style={{ opacity: 0.25 + 0.75 * ((day.kcal ?? 0) / maxKcal) }}
-              />}
-              {metric !== "energy" && <span className="cal__mix" aria-hidden>
-                {ORIGIN_KEYS.filter((k) => day.origins.some((o) => o.key === k)).map((k) => (
-                  <span
-                    key={k}
-                    className={`cal__seg is-${k}`}
-                    style={{ flexGrow: day.origins.find((o) => o.key === k)!.entries }}
-                  />
-                ))}
-                {day.untagged_origin > 0 && (
-                  <span className="cal__seg is-untagged" style={{ flexGrow: day.untagged_origin }} />
-                )}
-              </span>}
-            </>
-          ) : (
-            /* No food, so no energy bar and no origin strip — there is nothing
-               for either to be about. */
-            <span className="cal__pill" aria-hidden />
-          )}
-        </>
+    <button type="button" className="cal__day" onClick={() => p.onPick(iso)} disabled={iso > p.today}
+      aria-current={iso === p.today ? "date" : undefined} aria-label={[humanDate(iso), ...said, ...p.fasts].join(", ")}>
+      {food && by === "energy" && day.kcal !== null && <span className="cal__fill" style={{ "--h": `${(day.kcal / p.most) * 100}%` } as CSSProperties} />}
+      {food && by === "origin" && (
+        <span className="cal__mix">
+          {[...ORIGINS.map((k) => ({ k: k as string, n: day.origins.find((o) => o.key === k)?.entries ?? 0 })), { k: "none", n: day.untagged_origin }]
+            .filter((x) => x.n > 0).map((x) => <i key={x.k} className={`from from--${x.k}`} style={{ flexGrow: x.n }} />)}
+        </span>
       )}
+      {p.active && <span className="cal__act" />}
+      {p.fasts.length > 0 && <span className="cal__fast" />}
+      {none && <span className="cal__none" />}
+      <span className="cal__n fig">{Number(iso.slice(8))}</span>
+      {food && by === "energy" && <span className="cal__k tnum">{day.kcal === null ? "—" : Math.round(day.kcal).toLocaleString()}</span>}
     </button>
   );
 }
 
-/** What a food-free day held, for the cell's accessible name. */
-function describeNoFood(day: DaySummary): string {
-  const bits: string[] = [];
-  if (day.supplement_items > 0) bits.push("a supplement");
-  if (day.water_items > 0) bits.push("water");
-  return `${bits.join(" and ")}, no food`;
+function noFoodWords(d: DaySummary): string {
+  return `${[d.supplement_items > 0 && "a supplement", d.water_items > 0 && "water"].filter(Boolean).join(" and ")}, no food`;
 }
 
-/** The day's mix, for the cell's accessible name. */
-function describeMix(day: DaySummary): string {
-  const bits = day.origins.map((o) => `${o.entries} ${ORIGIN_LABEL[o.key as never] ?? o.key}`);
-  if (day.untagged_origin > 0) bits.push(`${day.untagged_origin} not recorded`);
-  return bits.length > 0 ? `, ${bits.join(", ")}` : "";
+function mixWords(d: DaySummary): string {
+  const bits = d.origins.map((o) => `${o.entries} ${ORIGIN_LABEL[o.key as keyof typeof ORIGIN_LABEL] ?? o.key}`);
+  if (d.untagged_origin > 0) bits.push(`${d.untagged_origin} not recorded`);
+  return bits.join(", ");
 }
 
-/**
- * A frequency chart, as bars proportional to the largest row.
- *
- * Counted by DISH rather than by day or by meal: a dish is the unit the user
- * actually tagged, and it is the only count that needs no rule for what a mixed
- * day or a mixed meal should be called.
- *
- * The untagged row is rendered like any other and never folded away. "Other",
- * typed by the user, is a positive claim; "not recorded" is the absence of one,
- * and collapsing the second into the first would be the same mistake as
- * rendering an unmeasured nutrient as zero.
- */
-function TagBars({
-  rows,
-  label,
-}: {
-  rows: TagBreakdown[];
-  label?: (key: string) => string;
-}) {
-  if (rows.length === 0) {
-    return (
-      <p className="t-sm" style={{ color: "var(--ink-3)", margin: "var(--s2) 0" }}>
-        Nothing tagged in this period.
-      </p>
-    );
-  }
-  const max = Math.max(...rows.map((r) => r.entries), 1);
-  const total = rows.reduce((a, r) => a + r.entries, 0);
-
-  return (
-    <div className="rows">
-      {rows.map((r) => {
-        const name =
-          r.key === null
-            ? "Not recorded"
-            : label
-              ? label(r.key)
-              : r.label ?? r.key;
-        return (
-          <div className={`row nrow${r.key === null ? " is-untagged" : ""}`} key={r.key ?? "__none"}>
-            <span className="row__main">
-              <span className="row__title">{name}</span>
-              <span className="row__sub">
-                on {r.days} day{r.days === 1 ? "" : "s"}
-              </span>
-            </span>
-            <span className="track">
-              <span
-                className={`track__fill${r.key === null ? " track__fill--muted" : ""}`}
-                style={{ width: `${(r.entries / max) * 100}%` }}
-              />
-            </span>
-            <span className="nval">
-              <span className="nval__amt tnum">{r.entries}</span>
-              <span className="nval__pct tnum">
-                {total > 0 ? `${Math.round((r.entries / total) * 100)}%` : ""}
-              </span>
-            </span>
-          </div>
-        );
-      })}
-    </div>
-  );
+/** "26 days of food, 3 with a supplement, 20 with water, 12 with activity." */
+function covers(r: RangeView, active: number): string {
+  return `${[
+    `${plural(r.days_logged, "day")} of food`,
+    r.days_with_supplements > 0 && `${r.days_with_supplements} with a supplement`,
+    r.days_with_water > 0 && `${r.days_with_water} with water`,
+    active > 0 && `${active} with activity`,
+  ].filter(Boolean).join(", ")}.`;
 }
 
-/** How many dishes the period's tagging covers. */
-function countOf(data: RangeView | null): number {
-  return (data?.origins ?? []).reduce((a, r) => a + r.entries, 0);
-}
-
-/* ── date helpers (local calendar, never UTC) ────────────────── */
+/* ── dates, in the device's own calendar and never in UTC ──────────────── */
 
 function lastDayOf(month: string): string {
   const [y, m] = month.split("-").map(Number);
@@ -580,20 +271,25 @@ function shiftMonth(month: string, by: number): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 }
 
-function monthLabel(month: string): string {
-  const [y, m] = month.split("-").map(Number);
-  return new Date(y, m - 1, 1).toLocaleDateString(undefined, { month: "long", year: "numeric" });
+function isIsoDate(s: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const [y, m, d] = s.split("-").map(Number);
+  const dt = new Date(y, m - 1, d);
+  return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
 }
 
-/** Week starts Monday, with leading blanks so columns line up. */
+/** "December", with the year when it is not this one. */
+function monthName(month: string, now: string): string {
+  const [y, m] = month.split("-").map(Number);
+  return new Date(y, m - 1, 1).toLocaleDateString(undefined, { month: "long", ...(month.slice(0, 4) === now.slice(0, 4) ? {} : { year: "numeric" }) });
+}
+
+/** Weeks start on Monday, with blanks before the first so the columns line up. */
 function monthGrid(month: string): (string | null)[] {
   const [y, m] = month.split("-").map(Number);
-  const first = new Date(y, m - 1, 1);
-  const lead = (first.getDay() + 6) % 7;
-  const days = new Date(y, m, 0).getDate();
-  const cells: (string | null)[] = Array(lead).fill(null);
-  for (let d = 1; d <= days; d++) {
-    cells.push(`${month}-${String(d).padStart(2, "0")}`);
-  }
-  return cells;
+  const lead = (new Date(y, m - 1, 1).getDay() + 6) % 7;
+  return [
+    ...Array<null>(lead).fill(null),
+    ...Array.from({ length: new Date(y, m, 0).getDate() }, (_, i) => `${month}-${String(i + 1).padStart(2, "0")}`),
+  ];
 }

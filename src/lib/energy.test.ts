@@ -12,9 +12,9 @@
  * reads a day with no food on it as "—", not as the pills' few calories, and
  * a sitting's subtotal follows the day's rule rather than a row's.
  */
-import { dayFigure, energyShares, mealFigure, plateProgress, rowFigure } from "./energy.ts";
+import { dayFigure, mealFigure, partsTotal, rowFigure } from "./energy.ts";
 import { read } from "./nutrient.ts";
-import type { DailyTotal, NutrientTotal } from "../types.ts";
+import type { DailyTotal, EntryPartView, NutrientTotal, NutrientValue } from "../types.ts";
 
 let failed = 0;
 let held = 0;
@@ -95,17 +95,26 @@ is("a day of nothing but water is a dash, not 0", dayFigure(total({
   lower: 0, upper: 0, coverage: null, items_total: 0, items_covered: 0,
 })), "—");
 
-console.log("the plate's target rings");
-const banana = total({ lower: 72, upper: 72 });
-check("one banana without a target leaves a neutral track", plateProgress(banana, null) === null);
-check("a zero target has no percentage", plateProgress(banana, 0) === null);
-check("a set target is the denominator", plateProgress(banana, 1800) === 4);
-check("a partial reading fills only the known amount", plateProgress(partial, 2000) === 10.4);
-check("the ring stops at the target while the label keeps the full value",
-  plateProgress(measured, 200) === 100 && dayFigure(measured) === "228");
-check("unmeasured and tablet-only days have no progress",
-  [unknown, softgel, undefined].every((t) => plateProgress(t, 100) === null));
-check("measured zero remains distinct from unmeasured", plateProgress(total({ lower: 0 }), 100) === 0);
+console.log("one nutrient of an entry, from the parts it was recorded with");
+const part = (grams: number | null, value: NutrientValue | null, servings: number | null = null): EntryPartView => ({
+  ordinal: 0, description: "", fdc_id: null, grams, servings, has_data: value !== null,
+  values: value === null ? [] : [{ nutrient_id: 1003, value }],
+});
+const protein = (...parts: EntryPartView[]) => rowFigure(partsTotal(parts, 1003));
+is("a weighed food is its figure per 100 g, at its weight", protein(part(200, { kind: "measured", amount: 9 })), "18");
+is("a food with no figure is a dash, never 0", protein(part(200, null)), "—");
+is("a food the source gives as none is 0", protein(part(200, { kind: "assumed_zero" })), "0");
+is("a zero with nothing behind it is not a zero", protein(part(200, { kind: "zero_unknown" })), "—");
+is("a dish with half its weight unmeasured says at least",
+  protein(part(100, { kind: "measured", amount: 20 }), part(100, null)), "≥20");
+is("a dish with a tenth of it unmeasured is still a figure",
+  protein(part(180, { kind: "measured", amount: 10 }), part(20, null)), "18");
+is("a dose counts by the serving, not by weight", protein(part(null, { kind: "measured", amount: 5 }, 2)), "10");
+is("a tablet that states none prints nothing", protein(part(null, null, 1)), "");
+const zero = partsTotal([part(50, { kind: "label_zero", upper: 0.5 })], 1003);
+check("a label's rounded zero keeps the most it could be", zero?.lower === 0 && zero.upper === 0.25);
+check("one part with no ceiling leaves the whole without one",
+  partsTotal([part(50, { kind: "measured", amount: 4 }), part(5, null)], 1003)?.upper === null);
 
 console.log("a sitting's subtotal, by the day's rule");
 is("a meal of food reads like the day", String(mealFigure(measured)), "228");
@@ -121,23 +130,6 @@ const withSoftgel = total({
   from_supplements: { lower: 10, upper: 10, doses_total: 1, doses_covered: 1 },
 });
 is("food with a softgel counts the softgel's calories", String(mealFigure(withSoftgel)), "238");
-
-console.log("\nwhere the day's energy came from");
-// 74 g protein, 262 g carbohydrate, 78 g fat: 296, 1,048 and 702 kcal of 2,046.
-const shares = energyShares(total({ lower: 74, upper: 80 }), total({ lower: 262, upper: 262 }), total({ lower: 78, upper: 90 }));
-check("the split is in whole percents that add up to 100",
-  shares !== null && shares.protein + shares.carbs + shares.fat === 100, JSON.stringify(shares));
-// 14.47, 51.22 and 34.31 per cent: the point left over goes to the largest
-// remainder, protein's.
-check("it weighs fat at 9 kcal a gram and the other two at 4",
-  shares?.protein === 15 && shares?.carbs === 51 && shares?.fat === 34, JSON.stringify(shares));
-check("it is read over what is accounted for, never the upper bound",
-  JSON.stringify(energyShares(total({ lower: 10, upper: 90 }), total({ lower: 10, upper: 10 }), total({ lower: 0, upper: 0 }))) ===
-    JSON.stringify({ protein: 50, carbs: 50, fat: 0 }));
-check("with one of the three unmeasured there is no split, rather than a split of the other two",
-  energyShares(total({ lower: 74 }), unknown, total({ lower: 78 })) === null);
-check("a day with nothing of any of them has no split", energyShares(total({ lower: 0, upper: 0 }), total({ lower: 0, upper: 0 }), total({ lower: 0, upper: 0 })) === null);
-check("nor does a day of nothing but a tablet", energyShares(softgel, softgel, softgel) === null);
 
 console.log(failed === 0 ? `\nall ${held} claims held` : `\n${failed} of ${held + failed} claims FAILED`);
 if (failed > 0) throw new Error(`${failed} claim(s) failed`);

@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
-import { deleteVessel, humanDate, listVessels, saveVessel, todayIso } from "../api";
+import { deleteVessel, dayWord, listVessels, saveVessel, todayIso } from "../api";
 import type { Vessel } from "../types";
 import Info from "../components/Info";
-import Ladles from "../components/Ladles";
-import { AddRow, BoardRow, useFresh } from "../components/Board";
+import { Field, useFresh } from "../components/Label";
+import Ladles, { Weighed, Weights } from "../components/Ladles";
 import ScreenHead from "../components/ScreenHead";
 import Sheet from "../components/Sheet";
 import { useHashSheetValue } from "../lib/hashSheet";
+import "./Pantry.css";
 
 interface Props {
   /**
@@ -18,9 +19,10 @@ interface Props {
 }
 
 /**
- * The vessel library: every plate, bowl, katori and pot with a known empty weight.
+ * The vessel library: every plate, bowl, katori and pot with a known empty
+ * weight, drawn to that weight.
  *
- * A row is one physical object, not a type of object. Two steel katoris off the same
+ * Each is one physical object, not a type of object. Two steel katoris off the same
  * shelf differ by three or four grams, so a weight keyed by "katori" would put back
  * the error the tare exists to remove.
  */
@@ -33,6 +35,7 @@ export default function Vessels(p: Props) {
   /** Set while re-weighing or renaming an existing row: the same two fields serve both. */
   const [editing, setEditing] = useState<Vessel | null>(null);
   const [saving, setSaving] = useState(false);
+  const [wrong, setWrong] = useState<{ at: "name" | "grams"; say: string } | null>(null);
 
   const back = p.onBack;
   /** The form's sheet: "new", or the id of the row being re-weighed. In the hash, so Back closes it. */
@@ -52,11 +55,32 @@ export default function Vessels(p: Props) {
 
   useEffect(() => { load(); }, [load]);
 
+  useEffect(() => {
+    if (form.value === null || form.value === "new") {
+      if (editing !== null) {
+        setEditing(null);
+        setName("");
+        setGrams("");
+      }
+      return;
+    }
+    if (editing?.id === form.value) return;
+    const match = vessels.find((v) => v.id === form.value);
+    if (match) {
+      setEditing(match);
+      setName(match.name);
+      setGrams(String(match.grams));
+      setError(null);
+      setWrong(null);
+    }
+  }, [form.value, vessels, editing]);
+
   function edit(v: Vessel) {
     setEditing(v);
     setName(v.name);
     setGrams(String(v.grams));
     setError(null);
+    setWrong(null);
   }
 
   function cancelEdit() {
@@ -64,14 +88,16 @@ export default function Vessels(p: Props) {
     setName("");
     setGrams("");
     setError(null);
+    setWrong(null);
   }
 
   async function save() {
     setError(null);
-    if (!name.trim()) return setError("Give the vessel a name.");
+    setWrong(null);
+    if (!name.trim()) return setWrong({ at: "name", say: "Give the vessel a name." });
     const g = Number(grams);
     if (!grams.trim() || !Number.isFinite(g) || g <= 0) {
-      return setError("Enter the empty weight in grams, greater than zero.");
+      return setWrong({ at: "grams", say: "Enter the empty weight in grams, greater than zero." });
     }
     setSaving(true);
     try {
@@ -102,98 +128,96 @@ export default function Vessels(p: Props) {
     }
   }
 
+  const most = Math.max(0, ...vessels.map((x) => x.grams));
+
   return (
     <div className="screen">
-      <ScreenHead title="Bowls and ladles" onBack={back} />
+      <ScreenHead title="Bowls and ladles" onBack={back}
+        action={vessels.length > 0 && (
+          <button type="button" className="key key--sm" onClick={() => { cancelEdit(); form.show("new"); }}>Weigh a new one</button>
+        )} />
 
       {error && form.value === null && <p className="alert" role="alert">{error}</p>}
 
       {loading ? (
-        <div className="tiles">
-          {[0, 1, 2].map((i) => <div className="tile" key={i}><div className="skel skel--row" style={{ width: `${80 - i * 12}%` }} /></div>)}
+        <div>
+          {[0, 1, 2].map((i) => <div className="skel" key={i} style={{ width: `${80 - i * 12}%` }} />)}
         </div>
       ) : (
         <>
-          {vessels.length === 0 && (
+          {vessels.length === 0 ? (!error && (
             <div className="empty">
               <h3>Nothing weighed yet</h3>
-          <p>Weigh a bowl empty once, then weigh food in it.</p>
+              <p>Weigh a bowl empty once, then weigh food in it.</p>
+              <button type="button" className="key key--main" onClick={() => { cancelEdit(); form.show("new"); }}>
+                Weigh a bowl or plate
+              </button>
             </div>
+          )) : (
+            // Most recently used first, as the list comes.
+            <Weights most={most}>
+              {(ticks) => vessels.map((x) => (
+                <Weighed key={x.id} fresh={fresh.has(`${x.id}:${x.name}:${x.grams}`)}
+                  name={x.name} sub={usedOn(x.last_used_at)} grams={x.grams} ticks={ticks}
+                  shape={<i className="wt__dish" style={{ width: `${(x.grams / most) * 100}%` }} />}
+                  onClick={() => { edit(x); form.show(x.id); }} />
+              ))}
+            </Weights>
           )}
-          {/* Most recently used first, as the list comes. */}
-          <div className="tiles">
-            {vessels.map((v) => (
-              <BoardRow key={v.id} glyph="bowl" fresh={fresh.has(`${v.id}:${v.name}:${v.grams}`)}
-                title={v.name}
-                sub={v.last_used_at ? `Last used ${humanDate(localDay(v.last_used_at)).toLowerCase()}` : "Not used yet"}
-                figure={fmt(v.grams)} unit="g"
-                onClick={() => { edit(v); form.show(v.id); }} />
-            ))}
-            <AddRow label="Weigh a new bowl or plate" onClick={() => { cancelEdit(); form.show("new"); }} />
-          </div>
-          <Ladles />
+          <Ladles most={most} />
         </>
       )}
 
       <Sheet open={form.value !== null} onClose={form.hide}
-        title={editing ? `Re-weigh ${editing.name}` : "Weigh a new bowl or plate"}>
-        {error && <p className="alert" role="alert">{error}</p>}
-        <div className="bform">
-          <label className="vform__cell">
-            <span className="group__name">Name</span>
-            <input
-              className="field"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Small blue bowl"
-              aria-label="Vessel name"
-            />
-          </label>
-          <label className="vform__cell vform__cell--g">
-            <span className="group__name">Empty weight</span>
-            <input
-              className="field tnum"
-              type="number"
-              min="1"
-              inputMode="decimal"
-              value={grams}
-              onChange={(e) => setGrams(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && save()}
-              placeholder="86"
-              aria-label="Empty weight in grams"
-            />
-          </label>
-        </div>
-        <div className="commit">
-          {editing && <button className="btn btn--danger" onClick={() => remove(editing)}>Delete</button>}
-          <Info title="Weighing a bowl or plate">
-            <p>
-              Each row here is one physical object, weighed empty once — not a kind of vessel. Two
-              bowls off the same shelf differ by a few grams, and naming them apart (“blue bowl,
-              chipped rim”) is what keeps the subtraction honest.
-            </p>
-            <p>
-              Where your scale has a tare button, use it — zeroing the empty vessel is exact. This
-              is for the plate that is already served, and for the day a bowl is sitting on a
-              plate and both of them have to come off.
-            </p>
-          </Info>
-          <button className="btn" style={{ marginLeft: "auto" }} onClick={save} disabled={saving}>
-            {saving ? "Saving…" : editing ? "Update" : "Save"}
-          </button>
+        title={editing ? `Weigh ${editing.name} again` : "Weigh a new bowl or plate"}>
+        <div className="sheet__stack">
+          {error && <p className="alert" role="alert">{error}</p>}
+          <p className="note">
+            Weighing a bowl or plate{" "}
+            <Info title="Weighing a bowl or plate">
+              <p>
+                Each line here is one physical object, weighed empty once — not a kind of vessel. Two
+                bowls off the same shelf differ by a few grams, and naming them apart (“blue bowl,
+                chipped rim”) is what keeps the subtraction honest.
+              </p>
+              <p>
+                Where your scale has a tare button, use it — zeroing the empty vessel is exact. This
+                is for the plate that is already served, and for the day a bowl is sitting on a
+                plate and both of them have to come off.
+              </p>
+            </Info>
+          </p>
+          <div className="fields">
+            <Field label="Name" error={wrong?.at === "name" ? wrong.say : null}>
+              <input className="field" value={name} onChange={(e) => setName(e.target.value)}
+                placeholder="Small blue bowl" aria-label="Vessel name" aria-invalid={wrong?.at === "name"} />
+            </Field>
+            <Field label="Empty weight" unit="g" error={wrong?.at === "grams" ? wrong.say : null}>
+              <input className="field tnum" type="number" min="1" inputMode="decimal" value={grams}
+                onChange={(e) => setGrams(e.target.value)} onKeyDown={(e) => e.key === "Enter" && save()}
+                aria-label="Empty weight in grams" aria-invalid={wrong?.at === "grams"} />
+            </Field>
+          </div>
+          <div className="acts">
+            <button type="button" className="key key--main acts__main" onClick={save} disabled={saving}>
+              {saving ? "Saving…" : "Save weight"}
+            </button>
+            {editing && <button type="button" className="key key--danger" onClick={() => remove(editing)}>Delete</button>}
+          </div>
         </div>
       </Sheet>
     </div>
   );
 }
 
-/** One decimal at most. A scale that reads tenths is worth keeping; two are noise. */
-const fmt = (n: number) => (Math.round(n * 10) / 10).toLocaleString();
-
 /**
- * `last_used_at` is a UTC instant, and `humanDate` compares against the local
+ * `last_used_at` is a UTC instant, and `dayWord` compares against the local
  * calendar day — so the string cannot simply be sliced. West of UTC an evening
  * meal is already tomorrow in UTC, and the row would read "thu, sep 4" for a
  * vessel used minutes ago.
  */
 const localDay = (instant: string) => todayIso(new Date(instant));
+
+function usedOn(instant: string | null): string {
+  return instant === null ? "Not used yet" : `Last used ${dayWord(localDay(instant))}`;
+}

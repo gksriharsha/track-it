@@ -11,6 +11,15 @@ import { fmtAmount } from "./nutrient";
 
 const ENERGY = 1008;
 
+/** A reference figure and the words for it: which system it is from, and whether it is a ceiling. */
+export interface Against {
+  value: number;
+  /** For a line of a list: "RDA 84 g". */
+  text: string;
+  /** For a sentence: "84 g, the RDA". */
+  said: string;
+}
+
 /** The three macronutrients' names, as a range's (i) lists them. */
 const MACRO_NAME: Record<number, string> = { 1003: "protein", 1005: "carbohydrate", 1004: "fat" };
 
@@ -22,33 +31,23 @@ const MACRO_NAME: Record<number, string> = { 1003: "protein", 1005: "carbohydrat
  * Energy reads the day's own figure — the one set in About you, or estimated
  * from it — rather than the generic one the panel would otherwise carry.
  */
-export function referenceFor(t: NutrientTotal, energy: EnergyTarget | null): string | null {
+export function against(t: NutrientTotal, energy: EnergyTarget | null): Against | null {
   if (t.id === ENERGY && energy !== null) {
-    const kcal = Math.round(energy.kcal).toLocaleString();
-    return energy.basis === "estimated" ? `estimated need ${kcal} kcal` : `set by you ${kcal} kcal`;
+    const kcal = `${Math.round(energy.kcal).toLocaleString()} kcal`;
+    return energy.basis === "estimated"
+      ? { value: energy.kcal, text: `estimated need ${kcal}`, said: `${kcal}, your estimated need` }
+      : { value: energy.kcal, text: `set by you ${kcal}`, said: `${kcal}, set by you` };
   }
-  if (t.target === null || t.target_basis === null) return null;
+  if (t.target === null || t.target_basis === null || !(t.target > 0)) return null;
+  const [name, said] = {
+    rda: ["RDA", "the RDA"],
+    ai: ["adequate intake", "an adequate intake"],
+    daily_value: ["Daily Value", "the Daily Value"],
+    user_set: ["set by you", "set by you"],
+  }[t.target_basis];
   const amount = fmtAmount(t.target, t.magnitude);
   const limit = t.is_limit ? ", a limit" : "";
-  switch (t.target_basis) {
-    case "rda": return `RDA ${amount}${limit}`;
-    case "ai": return `adequate intake ${amount}${limit}`;
-    case "daily_value": return `Daily Value ${amount}${limit}`;
-    case "user_set": return `set by you ${amount}${limit}`;
-  }
-}
-
-/**
- * A macronutrient's acceptable range, in grams for this person: "acceptable
- * 252–364 g". A range and not a point — there is no single right amount of
- * fat, and the midpoint of 20–35% is not a figure to reach. The share of
- * energy each range is drawn from is method, and is in the sheet's (i)
- * (`rangeShares`): on a phone it wrapped the row to three lines.
- */
-export function rangeFor(t: NutrientTotal, ranges: MacroRange[]): string | null {
-  const r = ranges.find((m) => m.nutrient_id === t.id);
-  if (!r) return null;
-  return `acceptable ${Math.round(r.low_g)}–${Math.round(r.high_g)} g`;
+  return { value: t.target, text: `${name} ${amount}${limit}`, said: `${amount}, ${said}${limit}` };
 }
 
 /** "protein 10–35%, carbohydrate 45–65% and fat 20–35%", or null for none. */
@@ -75,9 +74,9 @@ export function sharedCoverage(totals: NutrientTotal[], measured: (t: NutrientTo
   const counts = new Map<number, number>();
   for (const t of totals) {
     const c = t.total.coverage;
-    if (!measured(t) || c === null || c >= 1) continue;
+    if (!measured(t) || c === null) continue;
     const pct = Math.round(c * 100);
-    counts.set(pct, (counts.get(pct) ?? 0) + 1);
+    if (pct < 100) counts.set(pct, (counts.get(pct) ?? 0) + 1);
   }
   let best: number | null = null;
   let most = 2;

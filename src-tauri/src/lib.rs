@@ -12,6 +12,7 @@ mod family;
 mod family_choice_tests;
 #[cfg(test)]
 mod family_tests;
+mod home_dish;
 mod keystore;
 mod contributors;
 mod kitchen;
@@ -422,6 +423,9 @@ fn merge_hits_shaped(
     let mut hits: Vec<db::FoodHit> = own
         .into_iter()
         .map(|f| {
+            if f.is_home_estimate() {
+                return custom_hit(f.id, f.name, None, Some(store::HOME_ESTIMATE.into()));
+            }
             // A restaurant dish pasted in from an estimate: found like a pack,
             // shown as what it is. See `store::restaurant_dish`.
             if f.import_only && f.serving_pieces.is_some() {
@@ -1668,6 +1672,18 @@ fn recent_restaurant_dishes(
     store::recent_restaurant_dishes(&conn, &since, limit.unwrap_or(4))
 }
 
+/// The per-100 g estimated dishes logged lately, most recent first and one per
+/// dish: lets the Food screen surface saved AI/JSON dishes for one-tap reuse.
+#[tauri::command]
+fn recent_home_dishes(
+    limit: Option<u32>,
+    user: State<'_, store::Store>,
+) -> Result<Vec<store::FrequentFood>, String> {
+    let conn = user.0.lock().map_err(|e| e.to_string())?;
+    let since = store::days_ago_iso(&conn, store::FREQUENT_WINDOW_DAYS)?;
+    store::recent_home_dishes(&conn, &since, limit.unwrap_or(8))
+}
+
 /// A sitting to narrow the quick-add list to, checked against the four before
 /// it reaches SQL — so a misspelt one is a sentence rather than a list that is
 /// silently empty and reads as "you never have anything at lunch".
@@ -1906,6 +1922,43 @@ pub(crate) fn valid_iso_date(s: &str) -> bool {
     (1..=days_in_month).contains(&day)
 }
 
+/// Figures from a spreadsheet or an estimate cover the specified weight.
+/// Only supplied nutrients are recorded. A typed zero counts as a real zero.
+fn imported_food(
+    name: &str,
+    grams: f64,
+    nutrients: &[ImportNutrientInput],
+) -> store::CustomFood {
+    store::CustomFood {
+        id: String::new(),
+        name: name.into(),
+        brand: None,
+        overrides_fdc_id: None,
+        serving_g: grams,
+        serving_ml: None,
+        serving_pieces: None,
+        piece_noun: None,
+        serving_label: None,
+        ingredients: None,
+        barcode: None,
+        photo_label: None,
+        photo_ingredients: None,
+        nutrients: nutrients
+            .iter()
+            .map(|n| store::CustomNutrient {
+                nutrient_id: n.nutrient_id,
+                kind: "measured".into(),
+                amount: Some(n.amount),
+                upper: None,
+                printed_pct: None,
+                label_form: None,
+            })
+            .collect(),
+        import_only: true,
+        dv_basis: "current".into(),
+    }
+}
+
 /// Import one already-parsed row — a spreadsheet row, or a dish pasted in
 /// from an estimate — into exactly what a transcribed pack already is in this
 /// app: one `custom_foods` row plus one `log_entries` row pointing at it via
@@ -1915,8 +1968,9 @@ pub(crate) fn valid_iso_date(s: &str) -> bool {
 /// serving that scaling is the identity, and the number typed or pasted is
 /// exactly the number that lands in the day's total.
 ///
-/// A spreadsheet row is a weighed `serving_g: 100.0`, logged as 100 g: a
-/// nominal placeholder mass, not a claim about how much food that was. A
+/// A spreadsheet row is a `serving_g` of `store::NOMINAL_G`, logged as that: a
+/// placeholder mass, not a claim about how much food that was, and no screen
+/// prints it (see `LogEntry::nominal_g`). A
 /// pasted dish is one counted portion of a serving as heavy as its estimate
 /// said, or the same nominal 100 g without one, so its day shows "1 portion".
 fn import_one_row(
@@ -1953,7 +2007,7 @@ fn import_one_row(
     };
 
     let grams = match row.grams {
-        None => 100.0,
+        None => store::NOMINAL_G,
         Some(g) if g.is_finite() && g > 0.0 => g,
         Some(_) => return Err("the dish's weight must be a positive number of grams".into()),
     };
@@ -1965,37 +2019,10 @@ fn import_one_row(
     };
 
     let food = store::CustomFood {
-        id: String::new(),
-        name: description.clone(),
         brand: row.place.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(String::from),
-        overrides_fdc_id: None,
-        serving_g: grams,
-        serving_ml: None,
         serving_pieces: piece_noun.as_ref().map(|_| 1.0),
         piece_noun: piece_noun.clone(),
-        serving_label: None,
-        ingredients: None,
-        barcode: None,
-        photo_label: None,
-        photo_ingredients: None,
-        // A typed 0 on a personal tracking spreadsheet is an asserted zero,
-        // not a manufacturer's rounding threshold, so it becomes a plain
-        // "measured" amount rather than being run through label::to_value —
-        // that reasoning is specific to a printed label and does not apply
-        // to someone typing their own numbers into their own tracker.
-        nutrients: row
-            .nutrients
-            .iter()
-            .map(|n| store::CustomNutrient {
-                nutrient_id: n.nutrient_id,
-                kind: "measured".into(),
-                amount: Some(n.amount),
-                upper: None,
-                printed_pct: None, label_form: None,
-            })
-            .collect(),
-        import_only: true,
-        dv_basis: "current".into(),
+        ..imported_food(&description, grams, &row.nutrients)
     };
 
     let food_id = store::save_custom_food(conn, None, &food)?;
@@ -2171,13 +2198,15 @@ fn provenance_line(panel: &ResolvedPanel, food: &store::CustomFood) -> String {
 
 /// Where one of the user's own foods got its figures, as the provenance line
 /// says it. Only a transcribed pack has a pack: a dish pasted in from an
-/// assistant's estimate (one counted portion) and a spreadsheet row have none,
+/// assistant's estimate and a spreadsheet row have none,
 /// and saying "off the pack" of either would claim a label nobody read.
 fn values_came(food: &store::CustomFood) -> &'static str {
-    match (food.import_only, food.serving_pieces.is_some()) {
-        (false, _) => "off the pack",
-        (true, true) => "from an estimate",
-        (true, false) => "from your import",
+    if !food.import_only {
+        "off the pack"
+    } else if food.serving_pieces.is_some() || food.is_home_estimate() {
+        "from an estimate"
+    } else {
+        "from your import"
     }
 }
 
@@ -3651,6 +3680,8 @@ pub struct EntrySnapshotView {
     pub corrected_at: Option<String>,
     /// The entry's own amount, which is what a correction to "how much" changes.
     pub grams: Option<f64>,
+    /// The grams are a placeholder: see `LogEntry::nominal_g`.
+    pub nominal_g: bool,
     pub units: Option<f64>,
     /// Set where the amount was measured in millilitres, which is then the
     /// figure a correction changes; `grams` beside it moves with it.
@@ -3705,6 +3736,7 @@ fn get_entry_snapshot(
         frozen_at: snap.frozen_at.clone(),
         corrected_at: snap.corrected_at.clone(),
         grams: entry.grams,
+        nominal_g: entry.nominal_g,
         units: entry.units,
         ml: entry.ml,
         pieces: entry.pieces,
@@ -5964,6 +5996,7 @@ pub fn run() {
             kitchen::finish_kitchen_food,
             frequent_foods,
             recent_restaurant_dishes,
+            recent_home_dishes,
             list_custom_foods,
             get_custom_food,
             save_custom_food,
@@ -5990,6 +6023,7 @@ pub fn run() {
             list_cuisines,
             list_nutrients,
             import_log_rows,
+            home_dish::log_home_dish,
             export::export_log,
             export::save_exported_file,
             get_entry_snapshot,

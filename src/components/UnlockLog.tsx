@@ -2,6 +2,9 @@ import { useEffect, useState } from "react";
 import { backupStatus, restoreBackup, unlockLog } from "../api";
 import type { BackupStatus } from "../types";
 import { isAndroid } from "../lib/desktop";
+import { fileSize } from "../lib/fileSize";
+import { Line } from "./Label";
+import "../screens/Data.css";
 
 interface Props {
   /** Called once the log is open, so the app can draw itself. */
@@ -100,63 +103,59 @@ export default function UnlockLog(p: Props) {
     p.onOpened();
   }
 
+  const bytes = s.sealed_bytes;
   return (
-    <div className="screen">
-      <header className="head">
-        <div className="head__row">
-          <div className="head__text">
-            <h1 className="head__title">{locked ? "The log is locked" : "There is a backup for this phone"}</h1>
-            <p className="head__sub">
-              {locked ? "your recovery passphrase opens it" : "sealed on a phone, carried here by Google"}
-            </p>
-          </div>
+    <form className="gate" onSubmit={(e) => { e.preventDefault(); if (!busy) void go(); }}>
+      <h1 className="gate__title">{locked ? "The log is locked" : "There is a backup for this phone"}</h1>
+
+      <p className="gate__say">
+        {locked
+          ? s.locked_note ??
+            "This phone's keystore is no longer holding the key to the log. Your recovery passphrase still opens it."
+          : "Nothing is logged on this phone yet, and there is a sealed copy of a log here that " +
+            "Google's backup service delivered. Your recovery passphrase opens it. Nothing is " +
+            "replaced until you ask."}
+      </p>
+
+      {!locked && (
+        <div className="lines">
+          <Line name="On this phone" figure="Nothing logged" />
+          <Line name="The sealed copy" sub={s.sealed_at === null ? undefined : `Sealed ${sealedOn(s.sealed_at)}`}
+            figure={bytes === null ? undefined : fileSize(bytes)} />
         </div>
-      </header>
+      )}
+
+      <label className="gate__ask">
+        <span>Recovery passphrase</span>
+        <input className="field" type="password" autoComplete="current-password" enterKeyHint="go"
+          value={pass} onChange={(e) => setPass(e.target.value)} />
+      </label>
 
       {error && <p className="alert" role="alert">{error}</p>}
 
-      <section className="card">
-        {locked ? (
-          <p className="note">
-            {s.locked_note ??
-              "This phone's keystore is no longer holding the key to the log. Your recovery passphrase still opens it."}
-          </p>
-        ) : (
-          <p className="note">
-            Nothing is logged on this phone yet, and there is a sealed copy of a log here that
-            Google's backup service delivered. Your recovery passphrase opens it. Nothing is
-            replaced until you ask.
-          </p>
+      <div className="gate__keys">
+        <button type="submit" className="key key--main" disabled={busy}>
+          {busy
+            ? locked ? "Opening…" : "Restoring…"
+            : locked ? "Open the log" : "Restore the log"}
+        </button>
+        {!locked && (
+          <button type="button" className="key" disabled={busy} onClick={skip}>Start fresh instead</button>
         )}
+      </div>
 
-        <div className="formgrid">
-          <label>
-            <span className="group__name">Recovery passphrase</span>
-            <input className="field" type="password" autoComplete="current-password"
-              value={pass} onChange={(e) => setPass(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Enter" && !busy) go(); }} />
-          </label>
-        </div>
-
-        <div className="commit">
-          <button className="btn" disabled={busy} onClick={go}>
-            {busy
-              ? locked ? "Opening…" : "Restoring…"
-              : locked ? "Open the log" : "Restore the log"}
-          </button>
-          {!locked && (
-            <button className="btn btn--quiet" disabled={busy} onClick={skip}>
-              Start fresh instead
-            </button>
-          )}
-        </div>
-
-        <p className="note">
-          {locked
-            ? "This takes a moment on purpose. The passphrase is run through a deliberately slow calculation, which is what makes guessing it expensive."
-            : "Starting fresh leaves the sealed copy where it is. You can restore it later from the Backup screen."}
-        </p>
-      </section>
-    </div>
+      <p className="note">
+        {locked
+          ? "This takes a moment on purpose. The passphrase is run through a deliberately slow calculation, which is what makes guessing it expensive."
+          : "Starting fresh leaves the sealed copy where it is. You can restore it later from the Backup screen."}
+      </p>
+    </form>
   );
+}
+
+function sealedOn(iso: string): string {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString(undefined, {
+    day: "numeric", month: "long", hour: "2-digit", minute: "2-digit",
+  });
 }

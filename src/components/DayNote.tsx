@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getDayNote, getReaction, humanDate, setDayNote, setReaction } from "../api";
 import Info from "./Info";
+import { Panel } from "./Label";
+import { useAnnounce } from "./UndoBar";
 
 /**
  * The day in the user's own words.
@@ -32,10 +34,18 @@ export default function DayNote({ date }: { date: string }) {
   const [draft, setDraft] = useState<string | null>(null);
   const [status, setStatus] = useState<"idle" | "saving" | "kept">("idle");
   const [error, setError] = useState<string | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [reload, setReload] = useState(0);
   /** The field, opened by "Add a note" on a day with none yet. */
   const [writing, setWriting] = useState(false);
   /** Marked as a day with a reaction; null until read. What happened goes in the note. */
   const [reaction, setHad] = useState<boolean | null>(null);
+  const announce = useAnnounce();
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   useEffect(() => {
     let live = true;
@@ -86,17 +96,23 @@ export default function DayNote({ date }: { date: string }) {
       setStatus("kept");
       setError(null);
     } catch (e) {
-      if (stored.current?.date !== at.date) return;
+      const msg = `Couldn’t save note for ${humanDate(at.date)}: ${String(e)}`;
+      if (!mounted.current || stored.current?.date !== at.date) {
+        announce({ message: msg });
+        if (mounted.current) setError(msg);
+        return;
+      }
       setStatus("idle");
       setError(String(e));
     }
-  }, []);
+  }, [announce]);
 
   /* Read the day arrived at, and write the day being left. */
   useEffect(() => {
     let live = true;
     setStatus("idle");
     setError(null);
+    setLoadFailed(false);
     setWriting(false);
     getDayNote(date)
       .then((body) => {
@@ -107,13 +123,17 @@ export default function DayNote({ date }: { date: string }) {
         // losing it would silently delete a sentence.
         setDraft((d) => (d === null ? body ?? "" : d));
       })
-      .catch((e) => { if (live) setError(String(e)); });
+      .catch((e) => {
+        if (!live) return;
+        setLoadFailed(true);
+        setError(String(e));
+      });
     return () => {
       live = false;
       void flush();
       setDraft(null);
     };
-  }, [date, flush]);
+  }, [date, reload, flush]);
 
   /*
     A pause is a save. Long enough that it is not a write per keystroke, short
@@ -132,9 +152,9 @@ export default function DayNote({ date }: { date: string }) {
   const open = writing || (draft !== null && draft !== "");
 
   return (
-    <section className="day-sec day-note" aria-label="Note">
-      <div className="day-sec__head">
-        <h2>Note</h2>
+    <Panel title="Note" action={(
+      <>
+        {status !== "idle" && <span className="small muted">{status === "saving" ? "Saving…" : "Saved"} </span>}
         <Info title="What the note is for">
           <p>
             Yours, and not part of the arithmetic. Nothing in a note is read as food, and nothing
@@ -147,21 +167,11 @@ export default function DayNote({ date }: { date: string }) {
             Write what happened here.
           </p>
         </Info>
-        {reaction !== null && (
-          <button className="chip chip--sm" aria-pressed={reaction} onClick={toggleReaction}>
-            Had a reaction
-          </button>
-        )}
-        {status !== "idle" ? (
-          <span className="day-sec__aside">{status === "saving" ? "Saving…" : "Saved"}</span>
-        ) : !open && draft !== null ? (
-          <button className="link day-sec__aside" onClick={() => setWriting(true)}>Add a note</button>
-        ) : null}
-      </div>
-
+      </>
+    )}>
       {open && (
         <textarea
-          className="field day-note__field"
+          className="field daypart__note"
           rows={3}
           maxLength={2000}
           // Pressing "Add a note" is asking to write, so the keys come up; a
@@ -175,8 +185,19 @@ export default function DayNote({ date }: { date: string }) {
           onBlur={() => void flush()}
         />
       )}
+      <div className="key-row daypart__keys">
+        {!open && loadFailed && (
+          <button type="button" className="key key--sm" onClick={() => setReload((n) => n + 1)}>Try again</button>
+        )}
+        {!open && !loadFailed && draft !== null && (
+          <button type="button" className="key key--sm" onClick={() => setWriting(true)}>Write something down</button>
+        )}
+        {reaction !== null && (
+          <button type="button" className="keys__k daypart__mark" aria-pressed={reaction} onClick={toggleReaction}>Had a reaction</button>
+        )}
+      </div>
 
       {error && <p className="alert" role="alert">{error}</p>}
-    </section>
+    </Panel>
   );
 }

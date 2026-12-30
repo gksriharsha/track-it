@@ -72,12 +72,22 @@ fn take_frame<K: Kitchen>(
 /// it has committed it. `more` is decided from what the database actually
 /// returned rather than from a second count, so a row written mid-session
 /// cannot fall through the gap between the two.
+///
+/// Also returns how many of the rows were news to the peer, for the sentence on
+/// the screen. Its own rows go back to it once, because applying them put them
+/// at the head of our feed, and those are not changes that "went over": they
+/// are the ones it has acknowledged, or gave us in this session (`given`).
 fn stream_rows<S: Read + Write, K: Kitchen>(
     io: &mut S,
     t: &mut snow::TransportState,
     db: &K,
     since: i64,
+    acked_through: i64,
+    given: &[(i64, i64)],
 ) -> Result<(i64, usize), String> {
+    let news = |frame: &[Envelope]| {
+        frame.iter().filter(|r| r.seq > acked_through && !store::was_given(given, r.seq)).count()
+    };
     let mut cursor = since;
     let mut sent = 0usize;
     loop {
@@ -116,7 +126,7 @@ fn stream_rows<S: Read + Write, K: Kitchen>(
             let size = serde_json::to_string(&env).map_err(|e| e.to_string())?.len();
             if !frame.is_empty() && bytes + size > FRAME_BYTES {
                 let upto = frame[frame.len() - 1].seq;
-                sent += frame.len();
+                sent += news(&frame);
                 wire::send(io, t, &Msg::Rows { upto, more: true, rows: std::mem::take(&mut frame) })?;
                 bytes = 0;
             }
@@ -124,7 +134,7 @@ fn stream_rows<S: Read + Write, K: Kitchen>(
             frame.push(env);
             if i == last {
                 let upto = frame[frame.len() - 1].seq;
-                sent += frame.len();
+                sent += news(&frame);
                 wire::send(
                     io,
                     t,
@@ -218,11 +228,12 @@ pub fn run<S: Read + Write, K: Kitchen>(
                     ))
                 }
             };
-            let (_upto, sent) = stream_rows(io, t, db, since)?;
+            let (_upto, sent) = stream_rows(io, t, db, since, peer.acked_through, &applied.given)?;
             match wire::recv(io, t)? {
                 Msg::Ack { applied_through } => {
-                    let id = peer.device_id.clone();
-                    db.with(move |conn| store::note_ack(conn, &id, applied_through))?;
+                    db.with(|conn| {
+                        store::note_ack(conn, &peer.device_id, applied_through, &applied.given)
+                    })?;
                 }
                 Msg::Error { detail } => return Err(detail),
                 other => {
@@ -243,14 +254,15 @@ pub fn run<S: Read + Write, K: Kitchen>(
                     ))
                 }
             };
-            let (_upto, sent) = stream_rows(io, t, db, since)?;
+            let (_upto, sent) = stream_rows(io, t, db, since, peer.acked_through, &[])?;
             wire::send(io, t, &Msg::Pull { since: peer.applied_through })?;
             let (applied, reached) = take_rows(io, t, db, peer, seen)?;
             wire::send(io, t, &Msg::Ack { applied_through: reached })?;
             match wire::recv(io, t)? {
                 Msg::Ack { applied_through } => {
-                    let id = peer.device_id.clone();
-                    db.with(move |conn| store::note_ack(conn, &id, applied_through))?;
+                    db.with(|conn| {
+                        store::note_ack(conn, &peer.device_id, applied_through, &applied.given)
+                    })?;
                 }
                 Msg::Error { detail } => return Err(detail),
                 other => {

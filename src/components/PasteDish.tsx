@@ -4,8 +4,11 @@ import type { Meal, Origin } from "../types";
 import { LABEL_NUTRIENTS } from "../types";
 import type { PastedNutrient } from "../lib/pastedDish";
 import { DISH_PROMPT, parsePastedDishes } from "../lib/pastedDish";
-import TagPicker from "./TagPicker";
+import { copyText } from "../lib/copyText";
 import Info from "./Info";
+import { Field } from "./Label";
+import TagPicker from "./TagPicker";
+import "./Entry.css";
 
 /**
  * A dish someone else cooked, logged from an assistant's estimate.
@@ -27,6 +30,7 @@ export default function PasteDish(p: {
   date: string;
   meal: Meal;
   onLogged: () => void;
+  onChanged?: () => void;
 }) {
   const [raw, setRaw] = useState("");
   const parsed = useMemo(() => parsePastedDishes(raw), [raw]);
@@ -55,6 +59,7 @@ export default function PasteDish(p: {
   const [copied, setCopied] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [partial, setPartial] = useState(0);
 
   async function copyPrompt() {
     setError(null);
@@ -65,6 +70,7 @@ export default function PasteDish(p: {
   async function add() {
     setSaving(true);
     setError(null);
+    setPartial(0);
     try {
       const summary = await importLogRows(
         dishes.map((d, i) => ({
@@ -81,9 +87,17 @@ export default function PasteDish(p: {
         })),
       );
       if (summary.failed.length > 0) {
-        setError(summary.failed.map((f) => f.reason).join(" "));
-        // Some may have landed; the day has to show those either way.
-        if (summary.imported > 0) p.onLogged();
+        const details = summary.failed.map((f) => f.reason).join(" ");
+        if (summary.imported > 0) {
+          setPartial(summary.imported);
+          setError(
+            `${summary.imported} ${summary.imported === 1 ? "dish" : "dishes"} added, ` +
+              `but ${summary.failed.length} could not be added: ${details}`,
+          );
+          p.onChanged?.();
+        } else {
+          setError(details);
+        }
         return;
       }
       setRaw("");
@@ -94,148 +108,119 @@ export default function PasteDish(p: {
       setCuisine(null);
       p.onLogged();
     } catch (e) {
-      setError(String(e));
+      setError(e instanceof Error ? e.message : String(e));
     } finally {
       setSaving(false);
     }
   }
 
   return (
-    <div className="paste">
-      <div className="paste__head">
-        <button className="link" onClick={copyPrompt}>{copied ? "Prompt copied" : "Copy the prompt"}</button>
-        <Info title="Logging a dish from an estimate">
-          <p>
-            Copy the prompt, add the dish to it in any AI assistant, and paste the JSON it gives
-            back here. The figures are its estimate for the whole portion; a nutrient it leaves out
-            stays unknown rather than counting as zero.
-          </p>
-          <p>
-            The dish is logged as one portion. Next time it is one tap under From restaurants, and
-            search finds it, but it never joins the foods you added from packs.
-          </p>
-        </Info>
+    <>
+      <div className="entry-paste">
+        <div className="entry-paste__head">
+          <button type="button" className="key" onClick={copyPrompt}>{copied ? "Prompt copied" : "Copy the prompt"}</button>
+          <Info title="Logging a dish from an estimate">
+            <p>
+              Copy the prompt, add the dish to it in any AI assistant, and paste the JSON it gives
+              back here. The figures are its estimate for the whole portion; a nutrient it leaves out
+              stays unknown rather than counting as zero.
+            </p>
+            <p>
+              The dish is logged as one portion. Next time it is one tap under From restaurants, and
+              search finds it, but it never joins the foods you added from packs.
+            </p>
+          </Info>
+        </div>
+        <textarea
+          className={`field entry-paste__text${dishes.length > 0 ? " entry-paste__text--short" : ""}`}
+          value={raw}
+          onChange={(e) => { setRaw(e.target.value); setNames({}); setPlaceTyped(null); setPlacesTyped({}); setError(null); setPartial(0); }}
+          placeholder={'{"name": "Paneer tikka", "calories": 540, …}'}
+          aria-label="The dish's nutrition, as JSON"
+          aria-invalid={!parsed.ok && parsed.error !== ""}
+          spellCheck={false}
+          autoCapitalize="off"
+          autoCorrect="off"
+          rows={5}
+        />
+        {!parsed.ok && parsed.error !== "" && <p className="note" role="status">{parsed.error}</p>}
+        {parsed.ok && parsed.skipped.length > 0 && (
+          <p className="panel__note">Left out: {parsed.skipped.join(", ")}, the sum of the others</p>
+        )}
       </div>
 
-      <textarea
-        className={`field paste__text${dishes.length > 0 ? " is-read" : ""}`}
-        value={raw}
-        onChange={(e) => { setRaw(e.target.value); setNames({}); setPlaceTyped(null); setPlacesTyped({}); setError(null); }}
-        placeholder={'{"name": "Paneer tikka", "calories": 540, …}'}
-        aria-label="The dish's nutrition, as JSON"
-        spellCheck={false}
-        autoCapitalize="off"
-        autoCorrect="off"
-        rows={5}
-      />
-
-      {!parsed.ok && parsed.error !== "" && <p className="paste__note">{parsed.error}</p>}
-      {parsed.ok && parsed.skipped.length > 0 && (
-        <p className="paste__note">Left out: {parsed.skipped.join(", ")}, the sum of the others</p>
-      )}
-
-      {dishes.map((d, i) => (
-        <div className="paste__dish" key={i}>
-          <input className="field" value={names[i] ?? d.name}
-            aria-label={dishes.length > 1 ? `Dish ${i + 1} name` : "Dish name"}
-            onChange={(e) => setNames({ ...names, [i]: e.target.value })} />
-          <p className="paste__line tnum">
-            {[d.grams !== null ? `about\u00a0${Math.round(d.grams).toLocaleString()}\u00a0g` : null,
-              ...d.nutrients.map(figure)]
-              .filter(Boolean).join(" · ")}
-          </p>
-          {d.ignored.length > 0 && <p className="paste__note">Left out: {d.ignored.join(", ")}</p>}
-          {!shared && (
-            <label className="paste__place">
-              <span className="group__name">Restaurant</span>
-              <input className="field" value={placeFor(i)} placeholder="If you know it"
-                aria-label={`Restaurant for ${names[i] ?? d.name}`} autoCapitalize="words"
-                onChange={(e) => setPlacesTyped({ ...placesTyped, [i]: e.target.value })} />
-            </label>
-          )}
-        </div>
-      ))}
-
-      {dishes.length > 0 && shared && (
-        /* The same dish differs from one place to the next, so the place is
-           part of which dish this is: a biryani from here and one from there
-           come back as two, each with its own estimate. Called "Restaurant"
-           rather than "Where from", which read as the question below it. */
-        <label className="paste__place">
-          <span className="group__name">Restaurant</span>
-          <input className="field" value={place} placeholder="If you know it"
-            onChange={(e) => setPlaceTyped(e.target.value)} autoCapitalize="words" />
-        </label>
-      )}
+      {dishes.map((d, i) => {
+        const kcal = d.nutrients.find((n) => n.nutrient_id === ENERGY);
+        return (
+          <section className="panel" key={i}>
+            <input className="field entry-dish__name" value={names[i] ?? d.name}
+              aria-label={dishes.length > 1 ? `Dish ${i + 1} name` : "Dish name"}
+              onChange={(e) => setNames({ ...names, [i]: e.target.value })} />
+            <p className="entry-dish__lead">
+              <span className="entry-order__kcal fig">{kcal ? <>{shownAmount(kcal)}<small>kcal</small></> : "—"}</span>
+              {!kcal && <span className="small">no energy figure in it</span>}
+              {d.grams !== null && <span className="small tnum">about {Math.round(d.grams).toLocaleString()} g</span>}
+            </p>
+            <dl className="entry-dish__facts">
+              {d.nutrients.filter((n) => n !== kcal).map((n) => (
+                <div key={n.nutrient_id}>
+                  <dt>{SHORT[n.nutrient_id] ?? n.label}</dt>
+                  <dd className="fig">{shownAmount(n)} <small>{LABEL_NUTRIENTS.find((l) => l.id === n.nutrient_id)?.unit ?? ""}</small></dd>
+                </div>
+              ))}
+            </dl>
+            {d.ignored.length > 0 && <p className="panel__note">Left out: {d.ignored.join(", ")}</p>}
+            {!shared && (
+              <div className="fields">
+                <Field label="Restaurant">
+                  <input className="field" value={placeFor(i)} placeholder="If you know it"
+                    aria-label={`Restaurant for ${names[i] ?? d.name}`} autoCapitalize="words"
+                    onChange={(e) => setPlacesTyped({ ...placesTyped, [i]: e.target.value })} />
+                </Field>
+              </div>
+            )}
+          </section>
+        );
+      })}
 
       {dishes.length > 0 && (
-        <TagPicker origin={origin} cuisine={cuisine} origins={RESTAURANT}
-          onChange={(o, c) => { setOrigin(o); setCuisine(c); }} />
+        <div className="entry-paste__about">
+          {/* The same dish differs from one place to the next, so the place is
+              part of which dish this is: a biryani from here and one from there
+              come back as two, each with its own estimate. */}
+          {shared && (
+            <div className="fields">
+              <Field label="Restaurant">
+                <input className="field" value={place} placeholder="If you know it"
+                  onChange={(e) => setPlaceTyped(e.target.value)} autoCapitalize="words" />
+              </Field>
+            </div>
+          )}
+          <TagPicker origin={origin} cuisine={cuisine} origins={RESTAURANT}
+            onChange={(o, c) => { setOrigin(o); setCuisine(c); }} />
+        </div>
       )}
 
-      {error && <p className="alert" role="alert">{error}</p>}
-
-      <div className="commit">
-        <button className="btn" style={{ marginLeft: "auto" }} onClick={add}
-          disabled={saving || dishes.length === 0}>
-          {saving ? "Adding…" : `Add to ${p.meal}`}
+      <div className="entry-foot">
+        {error && <p className="alert" role="alert">{error}</p>}
+        <button type="button" className="key key--main key--wide" onClick={add} disabled={saving || dishes.length === 0}>
+          {saving ? "Adding…" : `Add ${dishes.length > 1 ? `${dishes.length} dishes ` : ""}to ${p.meal}`}
         </button>
+        {partial > 0 && <button type="button" className="key key--wide" onClick={p.onLogged}>Done</button>}
       </div>
-    </div>
+    </>
   );
 }
+
+const ENERGY = 1008;
 
 /** A restaurant's dish was either brought to the door or eaten there. */
 const RESTAURANT: Origin[] = ["ordered_in", "eaten_out"];
 
-/** The label's long names, cut to what fits a line: "Total carbohydrate" is carbs. */
+/** The label's long names, cut to what fits half a line: "Total carbohydrate" is carbs. */
 const SHORT: Record<number, string> = {
-  1004: "fat", 1258: "sat fat", 1257: "trans fat", 1005: "carbs", 1079: "fiber", 2000: "sugars",
-  1235: "added sugars", 1114: "vitamin D",
+  1004: "Fat", 1258: "Sat fat", 1257: "Trans fat", 1005: "Carbs", 1079: "Fiber", 2000: "Sugars",
 };
 
-/**
- * "32 g protein", "780 kcal", "1,350 mg sodium". Held together with no-break
- * spaces, so a line wraps between figures and never inside one ("4 / g fiber").
- */
-function figure(n: PastedNutrient): string {
-  const amount = (n.amount >= 10 ? Math.round(n.amount) : Math.round(n.amount * 10) / 10).toLocaleString();
-  if (n.nutrient_id === 1008) return `${amount}\u00a0kcal`;
-  const unit = LABEL_NUTRIENTS.find((l) => l.id === n.nutrient_id)?.unit ?? "";
-  return `${amount}\u00a0${unit}\u00a0${(SHORT[n.nutrient_id] ?? n.label.toLowerCase()).replace(/ /g, "\u00a0")}`;
-}
-
-/**
- * Put text on the clipboard, from the tap that asked for it.
- *
- * Android's WebView refuses the Clipboard API outright ("Write permission
- * denied"), even inside a tap, while the old copy command still reaches the
- * system clipboard from a selected, off-screen field. So the API first, where
- * a browser or the Mac grants it, and the copy command after. Focus goes back
- * where it was, so the keyboard does not spring up or move.
- */
-async function copyText(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    const was = document.activeElement as HTMLElement | null;
-    const box = document.createElement("textarea");
-    box.value = text;
-    box.readOnly = true;
-    box.setAttribute("aria-hidden", "true");
-    box.style.cssText = "position:fixed;top:0;left:-9999px;opacity:0;";
-    document.body.appendChild(box);
-    box.select();
-    box.setSelectionRange(0, text.length);
-    let ok = false;
-    try {
-      ok = document.execCommand("copy");
-    } catch {
-      ok = false;
-    }
-    box.remove();
-    was?.focus?.();
-    return ok;
-  }
-}
+const shownAmount = (n: PastedNutrient) =>
+  (n.amount >= 10 ? Math.round(n.amount) : Math.round(n.amount * 10) / 10).toLocaleString();

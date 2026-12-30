@@ -1,23 +1,26 @@
 import { useEffect, useRef, useState } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { getFoodDetail, importLogRows } from "../api";
 import type { Meal, Origin } from "../types";
-import { MENUS, orderOf } from "../lib/menus";
+import { foodColours } from "../lib/foodColour";
 import { estimated, likeOf } from "../lib/menuLike";
-import type { MenuDish, MenuItem } from "../lib/menus";
+import { MENUS, orderOf } from "../lib/menus";
+import type { MenuDish, MenuItem, MenuStep } from "../lib/menus";
+import Info from "./Info";
+import { Line, Panel } from "./Label";
 import PasteDish from "./PasteDish";
 import TagPicker from "./TagPicker";
-import Info from "./Info";
-import Flap from "./Flap";
+import "./Entry.css";
 
 /**
  * Restaurant food: a chain's vegetarian menu built in taps, or, for anywhere
  * else, an estimate pasted in (`PasteDish`).
  *
- * Chosen from rendered options (December 2026): the place is a tile, the dish
- * a menu with its parts along the top and every option a row with its own
- * energy in the right-hand column. The order's energy and the one button stay
- * at the foot of the sheet. The order is written the way a pasted dish is, so
- * it comes back in one tap under "From restaurants".
+ * The place, then the dish, then its parts, each taking the last one's room.
+ * What has been picked stands at the foot as one strip, a length for each
+ * part, over the order's energy and the key that logs it. The order is written
+ * the way a pasted dish is, so it comes back in one tap under "From
+ * restaurants".
  */
 export default function MenuPicker(p: {
   date: string;
@@ -47,6 +50,8 @@ export default function MenuPicker(p: {
     setPicks([]);
     setTab(0);
     setError(null);
+    // The next question starts at its top, not wherever the last was pressed.
+    root.current?.closest(".sheet__body")?.scrollTo(0, 0);
   }
 
   function toggle(step: number, item: number, one: boolean) {
@@ -75,7 +80,7 @@ export default function MenuPicker(p: {
 
   // The tab in use stays in view along the strip.
   useEffect(() => {
-    root.current?.querySelector('.menu__tabs [aria-current="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    root.current?.querySelector('.entry-steps [aria-current="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [tab]);
 
   async function add() {
@@ -111,53 +116,51 @@ export default function MenuPicker(p: {
       start(at, null);
       p.onLogged();
     } catch (e) {
-      setError(String(e));
+      setError(e instanceof Error ? e.message : String(e));
     } finally {
       setSaving(false);
     }
   }
 
-  // Choosing: the places as tiles and, under the one chosen, what it serves.
-  if (!dish && at !== null) {
+  if (at === undefined) {
     return (
-      <div className="menu" ref={root}>
-        <div className="menu__places" role="group" aria-label="Restaurant">
+      <div className="sheet__stack" ref={root}>
+        <div className="entry-places" role="group" aria-label="Restaurant">
           {MENUS.map((m, i) => (
-            <button key={m.place} className="menu__place" aria-pressed={at === i} onClick={() => start(i, null)}>
-              <PlaceMark place={m.place} />
-              {m.place}
+            <button key={m.place} type="button" className="key entry-place" onClick={() => start(i, null)}>
+              <PlaceMark place={m.place} />{m.place}
             </button>
           ))}
-          <button className="menu__place" onClick={() => start(null, null)}>
-            <PlaceMark place="" />
-            Somewhere else
-          </button>
         </div>
-        {menu && (
-          <div>
-            <div className="group__name">Vegetarian at {menu.place}</div>
-            <div className="menu__rows">
-              {menu.dishes.map((d, i) => (
-                <button key={d.name} className="menu__row menu__row--plain" onClick={() => start(at, i)}>
-                  {d.name}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
+        <button type="button" className="key key--wide" onClick={() => start(null, null)}>Somewhere else</button>
       </div>
     );
   }
 
-  if (!menu || !dish || !order) {
+  if (!menu) {
     return (
-      <div className="menu" ref={root}>
-        <div className="menu__where">
-          <PlaceMark place="" />
-          <span className="menu__name">Somewhere else</span>
-          <button className="link" onClick={() => start(undefined, null)}>Change</button>
-        </div>
+      <div className="sheet__stack" ref={root}>
+        <Where name="Somewhere else" change="Change restaurant" onChange={() => start(undefined, null)} />
         <PasteDish date={p.date} meal={p.meal} onLogged={p.onLogged} />
+      </div>
+    );
+  }
+
+  if (!dish || !order) {
+    return (
+      <div className="sheet__stack" ref={root}>
+        <Where place={menu.place} name={menu.place} change="Change restaurant" onChange={() => start(undefined, null)} />
+        <Panel title={`Vegetarian at ${menu.place}`}>
+          <div className="lines">
+            {menu.dishes.map((d, i) => {
+              const whole = d.steps.length === 0 && !d.sizes ? d.base?.v[0] : null;
+              return (
+                <Line key={d.name} name={d.name} sub={holds(d)} onClick={() => start(at, i)}
+                  figure={whole ?? undefined} unit={whole != null ? "kcal" : undefined} />
+              );
+            })}
+          </div>
+        </Panel>
       </div>
     );
   }
@@ -183,15 +186,13 @@ export default function MenuPicker(p: {
     setTab(i);
     root.current?.querySelector(`[data-sec="${i}"]`)?.scrollIntoView({ block: "start", behavior: "smooth" });
   };
+  const colours = foodColours(order.parts.map((x) => x.name));
+  // One scale for every key of the dish, so a sauce can be compared with a bread.
+  const most = Math.max(1, ...dish.steps.flatMap((s) => s.items.map((it) => energyOf(dish, it, size) ?? 0)));
 
   return (
-    <div className="menu" ref={root}>
-      <div className="menu__where">
-        <PlaceMark place={menu.place} />
-        <span className="menu__name">
-          {menu.place}
-          <span className="menu__dish">{dish.name}, vegetarian</span>
-        </span>
+    <div className="sheet__stack" ref={root}>
+      <Where place={menu.place} name={dish.name} sub={`${menu.place}, vegetarian`} change="Change dish" onChange={() => start(at, null)}>
         <Info title={`${menu.place}'s figures`}>
           <p>{menu.note}</p>
           <p>
@@ -204,44 +205,54 @@ export default function MenuPicker(p: {
           </p>
           <p>From: {menu.source}.</p>
         </Info>
-        <button className="link" onClick={() => start(at, null)}>Change</button>
-      </div>
+      </Where>
 
       {sections.length > 1 && (
-        <div className="menu__tabs" role="group" aria-label="Parts of the order">
+        <div className="entry-steps" role="group" aria-label="Parts of the order">
           {sections.map((s, i) => (
-            <button key={s.name} aria-current={tab === i} onClick={() => go(i)}>
-              {s.name}{s.done && <i aria-label="chosen" />}
+            <button key={s.name} type="button" className="entry-steps__k" aria-current={tab === i} onClick={() => go(i)}>
+              {s.name}{s.done && <i role="img" aria-label="chosen" />}
             </button>
           ))}
         </div>
       )}
 
       {dish.sizes && (
-        <section data-sec={0}>
-          <div className="group__name">Size</div>
-          <div className="menu__rows">
-            {dish.sizes.map((z, i) => (
-              <Row key={z.name} name={z.name} on={size === i} onClick={() => setSize(i)} />
-            ))}
-          </div>
+        <section data-sec={0} className="entry-sec">
+          <Panel title="Size">
+            <div className="keys entry-sizes" role="group" aria-label="Size">
+              {dish.sizes.map((z, i) => (
+                <button key={z.name} type="button" className="keys__k" aria-pressed={size === i} onClick={() => setSize(i)}>{z.name}</button>
+              ))}
+            </div>
+          </Panel>
         </section>
       )}
 
       {dish.steps.map((step, si) => (
-        <section key={step.name} data-sec={si + off}>
-          <div className="group__name">{step.name === "Which" ? dish.name : step.name}</div>
-          <div className="menu__rows" role="group" aria-label={step.name}>
-            {step.items.map((it, ii) => (
-              <Row key={it.name} name={it.name} many={step.pick === "many"} fig={energyOf(dish, it, size)}
-                on={(picks[si] ?? []).includes(ii)} onClick={() => toggle(si, ii, step.pick === "one")} />
-            ))}
-          </div>
+        <section key={step.name} data-sec={si + off} className="entry-sec">
+          <Panel title={step.name === "Which" ? dish.name : step.name} note={rule(step)}>
+            <div className="entry-opts" role="group" aria-label={step.name === "Which" ? dish.name : step.name}>
+              {step.items.map((it, ii) => {
+                const k = energyOf(dish, it, size);
+                const on = (picks[si] ?? []).includes(ii);
+                const colour = colours[order.parts.findIndex((x) => x.name === it.name)];
+                return (
+                  <button key={it.name} type="button" className="entry-opt" aria-pressed={on}
+                    onClick={() => toggle(si, ii, step.pick === "one")}
+                    style={{ "--level": `${((k ?? 0) / most) * 100}%`, "--food": on ? colour : undefined } as CSSProperties}>
+                    <span className="entry-opt__name">{it.name}</span>
+                    <span className="entry-opt__kcal tnum">{k === null ? "no energy figure" : `${k.toLocaleString()} kcal`}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </Panel>
         </section>
       ))}
 
       {order.maybe.length > 0 && (
-        <p className="paste__note">May not be vegetarian: {order.maybe.join(", ")}</p>
+        <p className="note">May not be vegetarian: {order.maybe.join(", ")}</p>
       )}
 
       {shown && p.meal !== "snack" && (
@@ -249,21 +260,20 @@ export default function MenuPicker(p: {
           onChange={(o, c) => { setOrigin(o); setCuisine(c); }} />
       )}
 
-      {error && <p className="alert" role="alert">{error}</p>}
-
-      <div className="menu__dock">
-        <div className="menu__total" aria-live="polite">
-          {shown && (
-            <span className="menu__kcal tnum">
-              <Flap value={Math.round(kcal).toLocaleString()} />
-              <span className="menu__unit">kcal</span>
-            </span>
-          )}
-          <span className="menu__beside tnum">{shown ? beside : waiting}</span>
+      <div className="entry-foot">
+        <div className="entry-order__strip" aria-hidden>
+          {order.parts.map((x, i) => (x.kcal ? <i key={`${i}-${x.name}`} style={{ flexGrow: x.kcal, background: colours[i] }} /> : null))}
         </div>
-        <button className="btn" onClick={add} disabled={saving || !shown}>
-          {saving ? "Adding…" : `Add to ${p.meal}`}
-        </button>
+        {error && <p className="alert" role="alert">{error}</p>}
+        <div className="entry-order">
+          <p className="entry-order__sum" aria-live="polite">
+            {shown && <span className="entry-order__kcal fig">{Math.round(kcal).toLocaleString()}<small>kcal</small></span>}
+            <span className="small tnum">{shown ? beside : waiting}</span>
+          </p>
+          <button type="button" className="key key--main" onClick={add} disabled={saving || !shown}>
+            {saving ? "Adding…" : `Add to ${p.meal}`}
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -272,57 +282,49 @@ export default function MenuPicker(p: {
 /** A restaurant's dish was either brought to the door or eaten there. */
 const RESTAURANT: Origin[] = ["ordered_in", "eaten_out"];
 
-/** One part's own energy at this size, as its row prints it. */
-function energyOf(dish: MenuDish, it: MenuItem, size: number): string {
+/** One part's own energy at this size, or null where the chain prints none. */
+function energyOf(dish: MenuDish, it: MenuItem, size: number): number | null {
   const v = (it.by?.[size] ?? it.v)[0];
-  if (v === null || v === undefined) return "";
-  return Math.round(v * (it.by ? 1 : dish.sizes?.[size]?.times ?? 1)).toLocaleString();
+  if (v === null || v === undefined) return null;
+  return Math.round(v * (it.by ? 1 : dish.sizes?.[size]?.times ?? 1));
 }
 
-function Row(p: { name: string; on: boolean; many?: boolean; fig?: string; onClick: () => void }) {
+/** What there is to choose in a dish, in a line: its versions, or its parts. */
+function holds(d: MenuDish): string | undefined {
+  const [first] = d.steps;
+  if (!first) return d.base?.name;
+  if (d.steps.length === 1 || first.name === "Which") {
+    const names = first.items.map((it) => it.name);
+    return names.length <= 3 ? names.join(", ") : `${names.slice(0, 2).join(", ")} and ${names.length - 2} more`;
+  }
+  const parts = d.steps.map((s) => s.name.toLowerCase()).join(", ");
+  return parts.charAt(0).toUpperCase() + parts.slice(1);
+}
+
+function rule(s: MenuStep): string {
+  if (s.pick === "one") return s.need ? "Pick one" : "One, or none";
+  return `${s.need ? "Pick at least one" : "Any number, or none"}${s.split ? ". Several share one portion between them" : ""}`;
+}
+
+/** Where the order is from so far, and the way back a step. */
+function Where(p: { place?: string; name: string; sub?: string; change: string; onChange: () => void; children?: ReactNode }) {
   return (
-    <button className="menu__row" aria-pressed={p.on} onClick={p.onClick}>
-      <span className={p.many ? "menu__mark menu__mark--many" : "menu__mark"} aria-hidden>
-        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2.2"
-          strokeLinecap="round" strokeLinejoin="round"><path d="M2.5 6.5l2.5 2.5 4.5-5.5" /></svg>
-      </span>
-      <span>{p.name}</span>
-      <span className="menu__fig tnum">{p.fig}</span>
-    </button>
+    <div className="entry-where">
+      {p.place && <PlaceMark place={p.place} />}
+      <span className="entry-where__name">{p.name}{p.sub && <small>{p.sub}</small>}</span>
+      {p.children}
+      <button type="button" className="key key--sm" aria-label={p.change} onClick={p.onChange}>Change</button>
+    </div>
   );
 }
 
-/*
-  A place's picture on its tile. A chain's own logo is its trademark and is not
-  carried in the app: each gets a drawing of what it sells, on its colour.
-  A logo file the user puts in src/assets/places/ (subway.svg, taco-bell.png)
-  takes the drawing's place.
-*/
+/** Logo files the user put in src/assets/places/ (subway.svg, taco-bell.png). A place without one shows its initial. */
 const LOGOS = import.meta.glob<string>("../assets/places/*.{svg,png,webp}", { eager: true, query: "?url", import: "default" });
-const MARKS: Record<string, { bg: string; ink: string; d: string }> = {
-  Subway: { bg: "#f7c52d", ink: "#0b5d32", d: "M3.5 12a4 4 0 0 1 4-4h9a4 4 0 0 1 4 4zM3.5 14.6c1.4-1 2.8 1 4.2 0s2.8 1 4.3 0 2.8 1 4.2 0 2.9 1 4.3 0M4.5 17.2h15v.3a1.5 1.5 0 0 1-1.5 1.5H6a1.5 1.5 0 0 1-1.5-1.5z" },
-  Cava: { bg: "#2a2622", ink: "#f4c95d", d: "M3.5 12h17a8.5 8.5 0 0 1-17 0zM7.5 8.8c1-1.6 3-1.6 4 0M12.5 8.4c1-1.4 2.8-1.4 3.8 0" },
-  Chipotle: { bg: "#8f2412", ink: "#ffffff", d: "M5.5 8.5H16a3.5 3.5 0 0 1 0 7H5.5a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2zM10.5 8.5v7M13.5 8.5c1.2 2.2 1.2 4.8 0 7" },
-  Panera: { bg: "#5b6f2e", ink: "#ffffff", d: "M5 18.5V11a4 4 0 0 1 4-4h6a4 4 0 0 1 4 4v7.5zM9.5 10.5l1.5 2.2M13 10.5l1.5 2.2" },
-  "Taco Bell": { bg: "#5f2a86", ink: "#ffffff", d: "M3.5 17.5a8.5 8.5 0 0 1 17 0zM7 17.5a5 5 0 0 1 10 0M9 7.6l.6 1.2M12 6.5v1.4M15 7.6l-.6 1.2" },
-  "Burger King": { bg: "#f5ebdc", ink: "#d62300", d: "M4 11a8 5 0 0 1 16 0zM3.5 13.5h17M4 16h16a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3z" },
-  "Chick-fil-A": { bg: "#dd0031", ink: "#ffffff", d: "M12 4.5l1.6 3.2-1.6 3.2-1.6-3.2zM4.5 12l3.2-1.6 3.2 1.6-3.2 1.6zM19.5 12l-3.2 1.6-3.2-1.6 3.2-1.6zM12 19.5l-1.6-3.2 1.6-3.2 1.6 3.2z" },
-  "Einstein Bros": { bg: "#f2e6d0", ink: "#3b2a1a", d: "M12 4.5a7.5 7.5 0 1 0 0 15 7.5 7.5 0 0 0 0-15zM12 9.8a2.2 2.2 0 1 0 0 4.4 2.2 2.2 0 0 0 0-4.4z" },
-  Qdoba: { bg: "#7a1f2b", ink: "#ffffff", d: "M12 5a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM14.5 15.5l4 4" },
-  Choolaah: { bg: "#e8742a", ink: "#ffffff", d: "M5 9h14l-1.5 9.5h-11zM8 9c0-2.5 1.5-4 4-4s4 1.5 4 4M10 12.5c1.3 1 2.7 1 4 0" },
-  Starbucks: { bg: "#0b6b4a", ink: "#ffffff", d: "M7 9h10l-1.2 10.5H8.2zM6 9h12M8.6 9l.8-3h5.2l.8 3M7.6 13.2h8.8" },
-};
-const BAG = "M6 8.5h12l-1 11H7zM9.2 8.5V7a2.8 2.8 0 0 1 5.6 0v1.5";
 
 function PlaceMark({ place }: { place: string }) {
   const slug = place.toLowerCase().replace(/\s+/g, "-");
   const logo = Object.entries(LOGOS).find(([path]) => path.split("/").pop()!.split(".")[0] === slug)?.[1];
-  if (logo) return <img className="menu__mk" src={logo} alt="" />;
-  const m = MARKS[place];
-  return (
-    <span className="menu__mk" style={m ? { background: m.bg, color: m.ink } : undefined} aria-hidden>
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"
-        strokeLinecap="round" strokeLinejoin="round"><path d={m?.d ?? BAG} /></svg>
-    </span>
-  );
+  return logo
+    ? <span className="entry-mark"><img src={logo} alt="" /></span>
+    : <span className="entry-mark entry-mark--none fig" aria-hidden>{place.charAt(0)}</span>;
 }

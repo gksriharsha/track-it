@@ -1,262 +1,151 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { getRange, humanDate, shiftIso, todayIso } from "../api";
-import type { NutrientTotal, RangeView, TagBreakdown, TargetBasis } from "../types";
-import { BASIS_LABEL, describeVolume } from "../types";
-import { fmtAmount, perDay, plural, read } from "../lib/nutrient";
-import ScreenHead from "../components/ScreenHead";
-import Spread from "../components/Spread";
+import { useEffect, useMemo, useState } from "react";
+import { getRange, shiftIso, todayIso } from "../api";
+import type { DaySummary, GoalsView, RangeView } from "../types";
+import { perDay, plural } from "../lib/nutrient";
+import { against } from "../lib/reference";
+import { ENOUGH_FOR_SPREAD, summarise } from "../lib/spread";
 import ActivityTrends from "../components/ActivityTrends";
-import DaysHeader from "../components/DaysHeader";
-import Glyph from "../components/Glyph";
-import { isAndroid } from "../lib/desktop";
+import { Averages, PeriodKeys, Sources, lastSpan, readGoals } from "../components/Period";
+import type { Span } from "../components/Period";
+import PeriodChart from "../components/PeriodChart";
+import "./Trends.css";
 
 interface Props {
   onOpenCalendar: () => void;
+  /** A day read off the chart, opened on Today. */
+  onPickDate: (iso: string) => void;
   onImport: () => void;
-  onBack?: () => void;
   /** About you, from the activity section's comparison with its level. */
-  onOpenProfile?: () => void;
-  /** Add food, from the first-run invitation to log a few days. */
+  onOpenProfile: () => void;
   onAddFood: () => void;
 }
 
-/** How far back to look. Kept short — three answers, not a date picker. */
-const SPANS = [
-  { days: 7, label: "7 days" },
-  { days: 30, label: "30 days" },
-  { days: 90, label: "90 days" },
-] as const;
-
-/** Nutrient 1008, energy. Named because two places need to agree about it. */
 const ENERGY = 1008;
 
+/** What a day of the period can be measured by. A day without a figure is left out, never read as none. */
+const MEASURES: {
+  id: string;
+  name: string;
+  /** Its name with room for it. */
+  full: string;
+  unit: string;
+  colour: string;
+  of: (d: DaySummary) => number | null;
+  figure: (n: number) => string;
+}[] = [
+  {
+    id: "kcal", name: "Energy", full: "Energy", unit: "kcal", colour: "var(--ink-2)",
+    of: (d) => (d.food_items > 0 ? d.kcal : null), figure: (n) => Math.round(n).toLocaleString(),
+  },
+  {
+    id: "grams", name: "Weight", full: "Food by weight", unit: "g", colour: "var(--ink-2)",
+    of: (d) => (d.food_items > 0 && d.grams > 0 ? d.grams : null), figure: (n) => Math.round(n).toLocaleString(),
+  },
+  // Water has no meal, and is kept on days with no food. A day with none logged does not establish a zero.
+  { id: "water", name: "Water", full: "Water drunk", unit: "L", colour: "var(--water)", of: (d) => d.water_ml || null, figure: (n) => (n / 1000).toFixed(1) },
+];
+
 /**
- * How you have been eating, over weeks rather than today.
+ * How the weeks have gone.
  *
- * The premise: one day tells you almost nothing. Intake is noisy — a festival,
- * a travel day, an ordinary Tuesday — and the trustworthy figure is where the
- * middle of that noise sits and how wide it is. So everything here is built on
- * spread rather than score: a middle day, the range most days fall in, and the
- * reference figure as a mark you can see yourself against.
- *
- * Deliberately not a scoreboard. No streak, no run of days, no badge, and no
- * percentage as the headline — this records what happened and leaves the
- * reading of it to the person who ate it.
+ * One day says almost nothing: intake is noisy, and the figure to trust is
+ * where the middle of the noise sits and how wide it is. So this leads with a
+ * middle day and the days themselves, and nothing here is a score. No streak,
+ * no run of days, no badge.
  */
 export default function Statistics(p: Props) {
-  const [span, setSpan] = useState<number>(30);
-  const [data, setData] = useState<RangeView | null>(null);
+  const [span, setSpan] = useState<Span>(lastSpan);
+  const [by, setBy] = useState(MEASURES[0].id);
+  const [data, setData] = useState<{ span: Span; view: RangeView } | null>(null);
+  const [goals, setGoals] = useState<GoalsView | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
 
-  const to = todayIso();
-  const from = shiftIso(to, -(span - 1));
+  useEffect(() => { let live = true; void readGoals().then((g) => { if (live) setGoals(g); }); return () => { live = false; }; }, []);
+  useEffect(() => {
+    let live = true;
+    const to = todayIso();
+    getRange(shiftIso(to, 1 - span), to)
+      .then((view) => { if (live) { setData({ span, view }); setError(null); } })
+      // Not left standing: it is the last period's, under the key of the one just chosen.
+      .catch((e) => { if (live) { setData(null); setError(String(e)); } });
+    return () => { live = false; };
+  }, [span]);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      setData(await getRange(from, to));
-      setError(null);
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setLoading(false);
-    }
-  }, [from, to]);
-
-  useEffect(() => { load(); }, [load]);
-
-  const logged = data?.days_logged ?? 0;
-
-  /** Days that had food, with the figure this strip plots. */
-  const kcalDays = useMemo(
-    () => (data?.days ?? []).filter((d) => d.food_items > 0 && d.kcal !== null).map((d) => d.kcal as number),
-    [data],
-  );
-  const gramDays = useMemo(
-    () => (data?.days ?? []).filter((d) => d.food_items > 0 && d.grams > 0).map((d) => d.grams),
-    [data],
-  );
-  // A day without logged water does not establish a zero.
-  const waterDays = useMemo(
-    () => (data?.days ?? []).map((d) => d.water_ml).filter((ml): ml is number => ml !== null && ml > 0),
-    [data],
-  );
-
-  const averages = useMemo(
-    () => (data && logged > 0 ? data.totals.map((t) => perDay(t, logged)) : []),
-    [data, logged],
-  );
-
-  const energyTarget = useMemo(
-    () => averages.find((t) => t.id === ENERGY)?.target ?? null,
-    [averages],
-  );
+  const view = data?.view ?? null;
+  const read = useMemo(() => MEASURES.map((m) => {
+    const days = (view?.days ?? []).flatMap((d) => { const value = m.of(d); return value === null ? [] : [{ iso: d.date, value }]; });
+    return { ...m, days, spread: summarise(days.map((d) => d.value)) };
+  }), [view]);
+  const m = read.find((x) => x.id === by) ?? read[0];
+  const logged = view?.days_logged ?? 0;
+  const energy = view?.totals.find((t) => t.id === ENERGY);
+  // The person's own figure, as Today reads a day against, where the period's totals carry only the Daily Value.
+  const reference = m.id === "kcal" && energy && logged > 0 ? against(perDay(energy, logged), goals?.energy_target ?? null) : null;
+  const anything = read.some((x) => x.days.length > 0);
 
   return (
-    <div className="screen">
-      {isAndroid()
-        ? <DaysHeader view="trends" onSwitch={p.onOpenCalendar} onImport={p.onImport} />
-        : <ScreenHead title="Trends" onBack={p.onBack} />}
-
-      {error && <p className="alert" role="alert">{error}</p>}
-
-      <div className="chips stats__spans">
-        {SPANS.map((s) => (
-          <button
-            key={s.days}
-            className="chip"
-            aria-pressed={span === s.days}
-            onClick={() => setSpan(s.days)}
-          >
-            {s.label}
-          </button>
-        ))}
+    <div className="screen screen--wide trends">
+      <div className="trends__when">
+        <PeriodKeys on={span} onSpan={setSpan} onCalendar={p.onOpenCalendar} />
+        {data && <p className="muted small">Food logged on {logged} of the last {data.span} days.</p>}
       </div>
+      {error && <p className="alert" role="alert">{error}</p>}
+      {view === null && !error && <div aria-busy="true">{[70, 90, 90, 40].map((w, i) => <div key={i} className="skel" style={{ width: `${w}%` }} />)}</div>}
 
-      {/*
-        What the record actually covers, before anything is read off it. A
-        companion is straight about this: every figure below describes the days
-        that were logged, and saying which days those were is the difference
-        between an average and a guess.
-      */}
-      {loading ? (
-        <p className="stats__basis">Reading the period…</p>
-      ) : logged === 0 ? (
-        <div className="empty trends-empty">
-          {isAndroid() && <span className="trends-empty__icon"><Glyph name="pot" size={32} /></span>}
+      {data && !anything && (
+        <div className="empty">
           <h3>No food logged in this period</h3>
           <p>
-            {isAndroid()
-              ? "Log a few meals to see how your daily intake varies and where your food comes from."
-              : "Log a few days and this fills in: how much you usually eat, how much that varies from day to day, and where your food has been coming from."}
+            Log a few days and this fills in: how much you usually eat, how much that varies from day to
+            day, and where your food has been coming from.
           </p>
-          <button className="btn" onClick={p.onAddFood}>
-            {isAndroid() ? "Add food" : "Add your first food"}
-          </button>
+          <button type="button" className="key key--main" onClick={p.onAddFood}>Add food</button>
         </div>
-      ) : (
-        <p className="stats__basis">
-          You logged food on {logged} of the last {span} days, from {humanDate(from)}.
-        </p>
       )}
 
-      {logged > 0 && (
-        <>
-          <Spread
-            label="Energy"
-            values={kcalDays}
-            unit="kcal"
-            /*
-              Named for what it is, not claimed as yours. A published estimate
-              labelled "your target" turns a description of how you eat into a
-              scatter around a goal — on the one screen in the app that was
-              already doing what this redesign is for.
-            */
-            reference={energyTarget === null ? null : { value: energyTarget, label: "for reference" }}
-          />
-
-          <Spread
-            label="Food weighed"
-            values={gramDays}
-            unit="g"
-            reference={null}
-          />
-        </>
-      )}
-
-      {/* Water is recorded independently of meals, including on days with no food. */}
-      {!loading && (logged > 0 || waterDays.length > 0) && (
-        <Spread label="Water drunk" tone="water" values={waterDays} unit="ml" reference={null} format={describeVolume} />
-      )}
-
-      {logged > 0 && (
-        <>
-          <section className="stats__block">
-            <h2 className="stats__h">A day on average</h2>
-            <p className="stats__note">
-              The period’s totals divided by the {plural(logged, "day")} you logged — not by
-              all {span}, which would divide your intake by days you never recorded. Reference
-              figures are printed beside each amount rather than as a score. Energy is above
-              instead, where it can be shown as a spread.
-            </p>
-            <dl className="stats__list">
-              {averages
-                .filter((t) => t.tier === "core" && t.id !== ENERGY)
-                .map((t) => <Average key={t.id} total={t} />)}
-            </dl>
-          </section>
-
-          {data && (
-            <section className="stats__block">
-              <h2 className="stats__h">Where your food came from</h2>
-              <Tags rows={data.origins} />
-              <h3 className="stats__h3">What kind of food</h3>
-              <Tags rows={data.cuisines} />
-              <p className="stats__note">
-                Counted by dish. Supplements are not dishes and are left out. “Not recorded” is
-                shown rather than hidden — how much you have not said is part of the picture.
-              </p>
-            </section>
+      {data && anything && (
+        <section className="trends__days">
+          <div className="lens" role="group" aria-label="Measure the days by">
+            {read.map((x) => (
+              <button key={x.id} type="button" className="lens__k" aria-pressed={x.id === by} onClick={() => setBy(x.id)}>
+                <span className="lens__name">{x.id === by ? x.full : x.name}</span>
+                <span className="lens__fig fig">
+                  {x.spread ? <>{x.figure(x.spread.median)}<small>{x.unit}</small></> : x.days.length === 0 ? "—" : ""}
+                </span>
+              </button>
+            ))}
+          </div>
+          <p className="trends__said">
+            {m.spread ? (
+              <>
+                On a middle day. Half your days were between <b className="tnum">{m.figure(m.spread.q1)}</b> and{" "}
+                <b className="tnum">{m.figure(m.spread.q3)} {m.unit}</b>.
+                {reference && <> The solid line is <b className="tnum">{reference.said}</b>.</>}
+              </>
+            ) : m.days.length === 0 ? `None logged in these ${data.span} days.`
+              : `${plural(m.days.length, "day")} measured this. ${ENOUGH_FOR_SPREAD} would be enough to show how much it varies.`}
+          </p>
+          {m.days.length > 0 && (
+            <PeriodChart key={m.id} name={m.full} from={data.view.from} span={data.span} days={m.days} colour={m.colour}
+              reference={reference} figure={m.figure} unit={m.unit} onOpen={p.onPickDate} />
           )}
-        </>
+        </section>
       )}
 
-      {/* Outside the food gate: a period with no food logged in it can still
-          have had walks in it, and the empty state above says nothing about
-          them. Last, because this screen is about eating first (D26). */}
-      {!loading && <ActivityTrends from={from} to={to} onOpenProfile={p.onOpenProfile} />}
-    </div>
-  );
-}
-
-/** One nutrient's daily average, with its reference figure beside it. */
-function Average({ total }: { total: NutrientTotal }) {
-  const r = read(total);
-  return (
-    <div className="stats__row">
-      <dt className="stats__name">{total.name}</dt>
-      <dd className={r.over ? "stats__amt stats__amt--over num" : "stats__amt num"}>{r.amount}</dd>
-      <dd className="stats__ref">
-        {total.target === null
-          ? ""
-          : `${total.is_limit ? "limit" : basisWord(r.basis)} ${fmtAmount(total.target, total.magnitude)}`}
-      </dd>
-    </div>
-  );
-}
-
-/**
- * What a reference figure is, in the fewest words that stay true.
- *
- * An RDA and an Adequate Intake support very different conclusions from the
- * same shortfall, so they are never blurred into "target" — the same reason
- * the figure travels with its basis everywhere else in the app.
- *
- * Reads `BASIS_LABEL` rather than keeping its own list. The list it used to
- * keep had two cases — "user" and "dv" — that are not members of `TargetBasis`
- * at all, so a figure the user set themselves and an FDA Daily Value both fell
- * through to the word "reference": the one distinction this app exists to
- * preserve, quietly dropped on the screen that shows it most often.
- */
-function basisWord(basis: TargetBasis | null): string {
-  return basis === null ? "reference" : BASIS_LABEL[basis];
-}
-
-function Tags({ rows }: { rows: TagBreakdown[] }) {
-  const total = rows.reduce((n, r) => n + r.entries, 0);
-  if (total === 0) return <p className="stats__note">No dishes tagged in this period.</p>;
-  return (
-    <dl className="stats__list">
-      {rows.map((r) => (
-        <div className="stats__row" key={r.key ?? "untagged"}>
-          <dt className="stats__name">{r.label ?? "Not recorded"}</dt>
-          <dd className="stats__amt num">{r.entries}</dd>
-          <dd className="stats__ref">
-            {Math.round((r.entries / total) * 100)}% of dishes
-          </dd>
+      {view && logged > 0 && (
+        <div className="trends__side">
+          <Averages data={view} goals={goals} />
+          <Sources data={view} />
         </div>
-      ))}
-    </dl>
+      )}
+
+      {/* Not behind the food: a period with none logged can still have walks in it (D26). */}
+      {view && (
+        <div className="trends__did">
+          <ActivityTrends from={view.from} to={view.to} onOpenProfile={p.onOpenProfile} />
+          <button type="button" className="key key--sm" onClick={p.onImport}>Import a log kept elsewhere</button>
+        </div>
+      )}
+    </div>
   );
 }

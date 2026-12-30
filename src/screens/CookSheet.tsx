@@ -1,22 +1,37 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { draftCook, getCook, listVessels, saveCook, searchFoods } from "../api";
+import { Plus } from "../components/Dock";
 import FormChips from "../components/FormChips";
-import IngredientDial from "../components/IngredientDial";
+import Info from "../components/Info";
+import IngredientDial, {
+  driftText, fmtG, ingredientColours, PlanBar, roundHalf, shownG, Strip,
+} from "../components/IngredientDial";
+import { Field, Line, Panel } from "../components/Label";
+import ScreenHead from "../components/ScreenHead";
+import Sheet from "../components/Sheet";
 import TagPicker from "../components/TagPicker";
 import WeightField, { type Weighed } from "../components/WeightField";
+import { pasted, press } from "../lib/amount";
+import type { Key } from "../lib/amount";
 import { useKeepAwake } from "../lib/awake";
+import { useMedia } from "../lib/desktop";
+import { foodColour } from "../lib/foodColour";
 import { displayName, ingredientOf, rawFirst } from "../lib/foodForms";
+import { useHashSheetValue } from "../lib/hashSheet";
 import { pct, plural } from "../lib/nutrient";
 import type { Cook, CookIngredient, FoodForm, FoodHit, Origin, Vessel } from "../types";
-import ScreenHead from "../components/ScreenHead";
+import "./Cooking.css";
 
 /**
  * The cook sheet: what actually went in the pot.
  *
  * A recipe is what the dish should be. This is the one screen where an
  * ingredient amount is a *measurement* — scaled for how many are eating,
- * dialled up or down line by line, with what you skipped recorded as a skip and
+ * moved up or down line by line, with what you skipped recorded as a skip and
  * what you swapped recorded as a swap.
+ *
+ * Two jobs, hours apart: what goes in, then what the pot weighs. On a phone
+ * one is shown at a time, each a press from the other.
  *
  * Every line is a RAW weight, because that is the one state an ingredient can
  * be put on a scale in — once it is cooked it is part of one mixed dish. The
@@ -43,7 +58,7 @@ interface Props {
   onManageVessels: () => void;
 }
 
-/** The batch multipliers worth one tap. Anything else is typed. */
+/** The batch multipliers worth one tap. */
 const SCALES = [0.5, 1, 1.5, 2, 3];
 
 /**
@@ -102,16 +117,25 @@ export default function CookSheet(p: Props) {
   const [notes, setNotes] = useState("");
   /** The pot's weight: a scale reading with vessels, or a figure typed in. */
   const [yieldG, setYieldG] = useState("");
+  const [snagged, setSnagged] = useState(false);
   const [weighed, setWeighed] = useState<Weighed | null>(null);
   const [vessels, setVessels] = useState<Vessel[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  /** Which row's "swap" search is open, by ingredient id or position key. */
-  const [swapping, setSwapping] = useState<number | null>(null);
+  /** The line whose amount is open, by its place in the list, or "add" for one the recipe never had. */
+  const sheet = useHashSheetValue("line");
+  const at = sheet.value === null || sheet.value === "add" ? null : Number(sheet.value);
+  /** The open line is being swapped for something else. */
+  const [swapping, setSwapping] = useState(false);
+  const [job, setJob] = useState<"in" | "out">("in");
+  const wide = useMedia("(min-width: 1180px)");
   const [restored, setRestored] = useState(false);
+  const [rawDrafts, setRawDrafts] = useState<Record<number, string>>({});
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<FoodHit[]>([]);
+  /** The search `hits` answers, so an empty answer is told from one still being read. */
+  const [asked, setAsked] = useState("");
   const seq = useRef(0);
 
   /** Which pot this sheet is on, for keying the draft. */
@@ -136,6 +160,7 @@ export default function CookSheet(p: Props) {
       setCook(d?.base && !p.cookId ? { ...c, ...d.base } : c);
       setRestored(!!d);
       setWeighed(null);
+      setRawDrafts({});
       if (d) {
         setRows(d.rows);
         setScale(d.scale);
@@ -198,7 +223,7 @@ export default function CookSheet(p: Props) {
 
   useEffect(() => {
     const q = query.trim();
-    if (q.length < 2) { setHits([]); return; }
+    if (q.length < 2) { setHits([]); setAsked(""); return; }
     const mine = ++seq.current;
     const t = setTimeout(() => {
       searchFoods(q, 6)
@@ -209,6 +234,7 @@ export default function CookSheet(p: Props) {
           // the generic entry the recipe was written against. A food with a
           // form to weigh raw comes before one only ever cooked.
           setHits(rawFirst(r));
+          setAsked(q);
         })
         .catch((e) => setError(String(e)));
     }, 160);
@@ -225,6 +251,7 @@ export default function CookSheet(p: Props) {
   function rescale(next: number) {
     if (!cook || !(next > 0)) return;
     const factor = next / scale;
+    setRawDrafts({});
     setRows((rs) =>
       rs.map((r) => {
         const planned = r.planned_g * factor;
@@ -255,7 +282,53 @@ export default function CookSheet(p: Props) {
     setRows((rs) => rs.map((r, j) => (j === i ? { ...r, raw_g: rawG } : r)));
   }
 
+  function clearRawDraft(i: number) {
+    setRawDrafts((d) => {
+      if (!(i in d)) return d;
+      const next = { ...d };
+      delete next[i];
+      return next;
+    });
+  }
+
+  /** One key of the open line's reading. A figure not typed here yet is replaced, not added to. */
+  function onRawKey(i: number, k: Key) {
+    const text = rawDrafts[i];
+    onRawInput(i, press({ digits: text ?? fmtG(rows[i].raw_g), from: text === undefined ? "guess" : "typed" }, k).digits);
+  }
+
+  function onRawInput(i: number, text: string) {
+    setRawDrafts((d) => ({ ...d, [i]: text }));
+    const trimmed = text.trim();
+    if (trimmed === "") return;
+    const n = Number(trimmed);
+    if (Number.isFinite(n) && n > 0) setRaw(i, n);
+  }
+
+  function commitRawDraft(i: number) {
+    const text = rawDrafts[i];
+    if (text === undefined) return;
+    clearRawDraft(i);
+    const trimmed = text.trim();
+    if (trimmed === "") {
+      setRaw(i, 0);
+      return;
+    }
+    const n = Number(trimmed);
+    if (Number.isFinite(n) && n >= 0) setRaw(i, n);
+  }
+
+  // Leaving a line, by any way out of its sheet, settles what was typed on it
+  // and drops a search left half made.
+  useEffect(() => {
+    setSwapping(false); setQuery(""); setHits([]);
+    for (const i of Object.keys(rawDrafts).map(Number)) if (i !== at) commitRawDraft(i);
+    // Only when the open line changes: the drafts are read as they stood then.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sheet.value]);
+
   function toggleOut(i: number) {
+    clearRawDraft(i);
     setRows((rs) =>
       rs.map((r, j) => {
         if (j !== i) return r;
@@ -266,6 +339,13 @@ export default function CookSheet(p: Props) {
         return { ...r, raw_g: 0 };
       }),
     );
+  }
+
+  /** Take off a line the recipe never had. With nothing written, there is no amount to put it back at. */
+  function dropLine(i: number) {
+    setRawDrafts({});
+    setRows((rs) => rs.filter((_, j) => j !== i));
+    sheet.hide();
   }
 
   function swapIn(i: number, h: FoodHit) {
@@ -293,7 +373,7 @@ export default function CookSheet(p: Props) {
           : r,
       ),
     );
-    setSwapping(null); setQuery(""); setHits([]);
+    setSwapping(false); setQuery(""); setHits([]);
   }
 
   function addLine(h: FoodHit) {
@@ -306,13 +386,12 @@ export default function CookSheet(p: Props) {
       {
         id: "", position: rs.length, fdc_id: food.fdcId,
         custom_food_id: food.ownId, description: food.description,
-        // The recipe never called for this, so there is nothing to be centred
-        // on. The dial falls back to half-gram notches, which is right for a
-        // line whose "as written" amount is genuinely zero.
+        // The recipe never called for this: its written amount is genuinely zero.
         planned_g: 0, raw_g: 10, substituted_for: null,
       },
     ]);
-    setSwapping(null); setQuery(""); setHits([]);
+    // On to how much of it went in.
+    sheet.show(String(rows.length));
   }
 
   /**
@@ -337,7 +416,7 @@ export default function CookSheet(p: Props) {
         };
       }),
     );
-    setSwapping(null); setQuery(""); setHits([]);
+    setSwapping(false); setQuery(""); setHits([]);
   }
 
   /** What went in, added up. A raw total: never a yield, and never a divisor. */
@@ -356,6 +435,17 @@ export default function CookSheet(p: Props) {
       : expectedG;
   const left = rows.filter((r) => r.raw_g === 0).length;
   const swapped = rows.filter((r) => r.substituted_for !== null).length;
+  const dirty = cook !== null && (
+    restored
+    || rows !== cook.ingredients
+    || scale !== cook.scale
+    || notes !== (cook.notes ?? "")
+    || origin !== cook.default_origin
+    || cuisine !== cook.default_cuisine
+    || yieldG !== initialWeight(cook)
+    || weighed !== null
+    || Object.keys(rawDrafts).length > 0
+  );
 
   async function save() {
     if (!cook) return;
@@ -363,6 +453,9 @@ export default function CookSheet(p: Props) {
     const live = rows.filter((r) => r.raw_g > 0);
     if (live.length === 0) {
       return setError("Every ingredient is left out — there is no pot to save.");
+    }
+    if (snagged) {
+      return setError("The scale reading leaves no food once the pot is taken off. Correct it, or clear it to save without a weight.");
     }
     setSaving(true);
     try {
@@ -402,12 +495,8 @@ export default function CookSheet(p: Props) {
 
   if (loading) {
     return (
-      <div className="screen">
-        <div className="card">
-          {[0, 1, 2].map((i) => (
-            <div className="skel skel--row" key={i} style={{ width: `${80 - i * 12}%` }} />
-          ))}
-        </div>
+      <div className="screen" aria-busy="true" aria-label="Loading the pot">
+        {[0, 1, 2].map((i) => <div className="skel" key={i} style={{ width: `${80 - i * 12}%` }} />)}
       </div>
     );
   }
@@ -415,249 +504,260 @@ export default function CookSheet(p: Props) {
   if (!cook) {
     return (
       <div className="screen">
+        <ScreenHead title="Cook" onBack={p.onBack} />
         {error && <p className="alert" role="alert">{error}</p>}
-        <button className="btn btn--quiet" onClick={p.onBack}>Back</button>
       </div>
     );
   }
 
+  const colours = ingredientColours(rows.map((r) => ({
+    name: r.description, known: r.fdc_id !== null || r.custom_food_id !== null,
+  })));
+  const tally = [
+    plural(rows.length - left, "ingredient"),
+    left > 0 && `${left} left out`,
+    swapped > 0 && `${swapped} swapped`,
+  ].filter(Boolean).join(", ");
+  const open = at === null ? null : rows[at] ?? null;
+  const most = Math.max(rawInG, effectiveYield, expectedG);
+  const search = (
+    <Search query={query} onQuery={setQuery} hits={hits} none={asked !== "" && asked === query.trim()}
+      placeholder={open ? `Instead of ${open.description}…` : "Search an ingredient"}
+      onPick={(h) => (at === null ? addLine(h) : swapIn(at, h))} />
+  );
+
   return (
-    <div className="screen">
-      <ScreenHead
-        title={cook.name}
-        action={
-          <>
-            <button
-              className="btn btn--quiet"
-              onClick={() => {
-                if (!window.confirm("Leave this pot? The amounts you adjusted will be lost.")) return;
-                clearDraft(draftKey);
-                p.onBack();
-              }}
-            >
-              Cancel
-            </button>
-            <button className="btn" onClick={save} disabled={saving}>
-              {saving ? "Saving…" : p.cookId ? "Save changes" : "Save this pot"}
-            </button>
-          </>
-        }
-      />
+    <div className="screen screen--wide ck-task ck-pot">
+      <ScreenHead title={cook.name} />
 
       {restored && (
-        <p className="rangenote" style={{ marginTop: "calc(var(--s4) * -1)" }}>
-          Your unsaved pot is back. Check its amounts and yield before saving.{" "}
+        <div className="ck-pot__back">
+          <p className="note">Your unsaved pot is back. Check its amounts and yield before saving.</p>
           {!p.cookId && (
-            <button className="btn btn--quiet" disabled={saving} onClick={() => {
+            <button type="button" className="key key--sm" disabled={saving} onClick={() => {
               if (!window.confirm("Discard this pot's unsaved changes and start with the latest recipe?")) return;
               clearDraft(draftKey);
-              setSwapping(null);
               setQuery("");
               load();
             }}>Start from latest recipe</button>
           )}
-        </p>
+        </div>
       )}
 
-      {error && <p className="alert" role="alert">{error}</p>}
-
-      <section className="card">
-        <div className="card__head">
-          <h2>How much of it</h2>
-          <span className="card__note">the whole recipe, scaled</span>
-        </div>
-        <div className="chips">
-          {SCALES.map((s) => (
-            <button key={s} className="chip" aria-pressed={Math.abs(scale - s) < 0.001}
-              onClick={() => rescale(s)}>
-              {s === 1 ? "As written" : `×${s}`}
-            </button>
-          ))}
-        </div>
-        <p className="rangenote" style={{ marginTop: "var(--s3)" }}>
-          Lines you changed by hand keep their amount.
-        </p>
-      </section>
-
-      <section className="card">
-        <div className="card__head">
-          <h2>What goes in</h2>
-          <span className="card__note">
-            {plural(rows.length, "ingredient")}
-            {left > 0 && ` · ${left} left out`}
-            {swapped > 0 && ` · ${swapped} swapped`}
-          </span>
-        </div>
-
-        {rows.map((r, i) => {
-          const out = r.raw_g === 0;
-          return (
-            <div className={`cook-row${out ? " cook-row--off" : ""}`} key={`${r.id}-${i}`}>
-              <div className="cook-row__head">
-                <span className="row__main">
-                  <span className="row__title">
-                    {r.description}
-                    {r.planned_g > 0 && (
-                      <span className="cook-row__planned tnum">
-                        {" · "}{Math.round(r.planned_g)} g as written
-                      </span>
-                    )}
-                  </span>
-                  <span className="cook-row__sub">
-                    {r.substituted_for !== null && <>instead of {r.substituted_for} · </>}
-                    {r.custom_food_id !== null
-                      ? "yours · "
-                      : r.fdc_id === null
-                        ? "no composition data · "
-                        : ""}
-                    {out
-                      ? "left out"
-                      : r.to_taste
-                        ? `to taste, about ${fmtG(r.raw_g)} g`
-                        : rawInG > 0
-                          ? `${pct(r.raw_g / rawInG)} of what goes in`
-                          : ""}
-                  </span>
-                </span>
-
-                <input
-                  className="field tnum cook-row__amt"
-                  type="number"
-                  min="0"
-                  inputMode="decimal"
-                  value={fmtG(r.raw_g)}
-                  // By feel: the amount is the written one times what the
-                  // pantry has shown, so there is nothing here to weigh.
-                  disabled={out || r.to_taste === true}
-                  onChange={(e) => setRaw(i, Math.max(0, Number(e.target.value) || 0))}
-                  aria-label={`Raw grams of ${r.description}`}
-                />
-
-                <span className="cook-row__acts">
-                  <button className="chip ing-opt" aria-pressed={out} onClick={() => toggleOut(i)}>
-                    {out ? "put back" : "leave out"}
-                  </button>
-                  <button
-                    className="chip ing-opt"
-                    aria-pressed={swapping === i}
-                    onClick={() => { setSwapping(swapping === i ? null : i); setQuery(""); setHits([]); }}
-                  >
-                    swap
-                  </button>
-                </span>
-              </div>
-
-              {!out && !r.to_taste && (
-                <div className="cook-row__dial">
-                  <IngredientDial
-                    plannedG={r.planned_g > 0 ? r.planned_g : r.raw_g}
-                    valueG={r.raw_g}
-                    label={r.description}
-                    onChange={(g) => setRaw(i, g)}
-                  />
-                </div>
-              )}
-
-              {swapping === i && (
-                <div style={{ marginTop: "var(--s3)" }}>
-                  {/* The same food in another form, one tap; something else
-                      altogether, searched for under it. */}
-                  {r.fdc_id !== null && (
-                    <FormChips fdcId={r.fdc_id} small className="cook-row__forms"
-                      onForm={(f) => switchForm(i, f)} />
-                  )}
-                  <input
-                    className="field"
-                    autoFocus
-                    data-results-below
-                    placeholder={`Instead of ${r.description}…`}
-                    value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                  />
-                  {hits.length > 0 && <Hits hits={hits} onPick={(h) => swapIn(i, h)} />}
-                </div>
-              )}
-            </div>
-          );
-        })}
-
-        <div style={{ marginTop: "var(--s4)" }}>
-          <button className="btn btn--quiet" onClick={() => { setSwapping(-1); setQuery(""); }}>
-            Something else went in
+      {!wide && (
+        <div className="keys" role="group" aria-label="What you are doing">
+          <button type="button" className="keys__k ck-job" aria-pressed={job === "in"} onClick={() => setJob("in")}>
+            <span className="ck-job__name">What went in</span>
+            <span className="ck-job__fig fig">{shownG(rawInG)}<small> g raw</small></span>
+            <span className="ck-job__said">{tally}</span>
           </button>
-          {swapping === -1 && (
-            <div style={{ marginTop: "var(--s3)" }}>
-              <input className="field" autoFocus data-results-below placeholder="Search an ingredient"
-                value={query} onChange={(e) => setQuery(e.target.value)} />
-              {hits.length > 0 && <Hits hits={hits} onPick={addLine} />}
+          <button type="button" className="keys__k ck-job" aria-pressed={job === "out"} onClick={() => setJob("out")}>
+            <span className="ck-job__name">What came out</span>
+            <span className="ck-job__fig fig">{Math.round(effectiveYield).toLocaleString()}<small> g</small></span>
+            <span className="ck-job__said">{haveYield ? "What you weighed" : "As written, not weighed"}</span>
+          </button>
+        </div>
+      )}
+
+      <div className="ck-pot__in" hidden={!wide && job !== "in"}>
+        <Panel title={wide ? "What went in" : "Batch"} note={wide ? tally : undefined}>
+          <div className="keys ck-scales" role="group" aria-label="How much of the recipe">
+            {SCALES.map((s) => (
+              <button type="button" key={s} className="keys__k tnum" aria-pressed={Math.abs(scale - s) < 0.001}
+                onClick={() => rescale(s)}>
+                {s === 1 ? "As written" : `×${s}`}
+              </button>
+            ))}
+          </div>
+          <p className="panel__note">Lines you changed by hand keep their amount.</p>
+        </Panel>
+
+        <div className="ck-lines">
+          <p className="ck-lines__scale" aria-hidden><span>Written amount</span></p>
+          {rows.map((r, i) => {
+            const out = r.raw_g === 0;
+            // A bar that ends at its mark already says it is as written.
+            const said = [
+              r.to_taste && !out ? "to taste" : roundHalf(r.raw_g - r.planned_g) !== 0 && driftText(r.raw_g, r.planned_g),
+              r.custom_food_id !== null && "yours",
+              r.custom_food_id === null && r.fdc_id === null && "no composition data",
+            ].filter(Boolean).join(", ");
+            return (
+              <div className={out ? "ck-went is-out" : "ck-went"} key={`${r.id}-${i}`}>
+                <button type="button" className="ck-went__open" aria-haspopup="dialog" onClick={() => sheet.show(String(i))}>
+                  <span className="ck-went__name">
+                    <span className="line__name">{r.description}</span>
+                    {r.substituted_for !== null && <span className="line__sub">instead of {r.substituted_for}</span>}
+                  </span>
+                  {!out && (
+                    <span className={r.to_taste ? "ck-went__amt fig" : "ck-went__amt ck-went__amt--key fig"}>
+                      {r.to_taste && "about "}{shownG(r.raw_g)}<small> g</small>
+                    </span>
+                  )}
+                  <PlanBar plannedG={r.planned_g} usedG={r.raw_g} colour={colours[i]} />
+                  {said && <span className="line__sub tnum ck-went__said">{said}</span>}
+                </button>
+                {out && r.planned_g > 0 && (
+                  <button type="button" className="key key--sm ck-went__put" aria-label={`Put back ${r.description}`}
+                    onClick={() => toggleOut(i)}>Put back</button>
+                )}
+              </div>
+            );
+          })}
+          <button type="button" className="key ck-lines__add" aria-haspopup="dialog" onClick={() => sheet.show("add")}>
+            <Plus size={14} /> Something else went in
+          </button>
+        </div>
+      </div>
+
+      <div className="ck-pot__out">
+        <div hidden={!wide && job !== "out"}>
+          <Panel title="Weigh the pot" action={
+            <Info title="Why the pot will not match what went in">
+              <p>
+                Portions are divided by what the pot weighed. It will not match what went in, and should not: dry
+                rajma roughly triples on the water it takes up, while a reduced dal comes out lighter.
+              </p>
+              <p>Nutrients stay where they are either way. Only what they are dissolved in moves.</p>
+            </Info>
+          }>
+            <WeightField
+              grams={yieldG}
+              onChange={(g, w) => { setYieldG(g); setWeighed(w); setError(null); }}
+              onSnag={setSnagged}
+              vessels={vessels}
+              onManageVessels={p.onManageVessels}
+              vesselNoun="pot"
+            />
+          </Panel>
+          <div className="ck-yield ck-yield--pot">
+            <span className="frow__k">Went in, raw</span>
+            <span className="fig ck-yield__fig">{shownG(rawInG)}<small> g</small></span>
+            <span className="ck-yield__bar">
+              <span style={{ width: `${most > 0 ? (rawInG / most) * 100 : 0}%` }}>
+                <Strip parts={rows.map((r, i) => ({ colour: colours[i], grams: r.raw_g }))} />
+              </span>
+            </span>
+            <span className="frow__k">{haveYield ? "Came out" : "Expected out"}</span>
+            <span className="fig ck-yield__fig">{Math.round(effectiveYield).toLocaleString()}<small> g</small></span>
+            <span className="ck-yield__bar">
+              <i className={haveYield ? undefined : "is-open"} style={{ width: `${most > 0 ? (effectiveYield / most) * 100 : 0}%` }} />
+              {haveYield && expectedG > 0 && <span className="ck-plan__mark" style={{ left: `${(expectedG / most) * 100}%` }} />}
+            </span>
+            <p className="panel__note tnum">
+              {haveYield
+                ? `The mark is the ${Math.round(expectedG).toLocaleString()} g this dish is written to come out at. What you weighed wins.`
+                : `No weight yet, so portions are divided by the ${Math.round(expectedG).toLocaleString()} g this dish is written to come out at. Weighing the pot replaces that with a measurement of this one.`}
+            </p>
+          </div>
+        </div>
+
+        <Panel title="About this pot">
+          <TagPicker
+            origin={origin}
+            cuisine={cuisine}
+            // A pot is made at home, so only its cuisine is asked.
+            origins={[]}
+            onChange={(o, c) => { setOrigin(o); setCuisine(c); }}
+            recalledNote={
+              cook.recipe_id !== null && !p.cookId
+                ? "Carried over from the recipe. Change it if today was different."
+                : null
+            }
+          />
+          <div className="fields ck-pot__note">
+            <Field label="Notes" tall>
+              <input
+                className="field"
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                placeholder="Reduced it further than usual"
+              />
+            </Field>
+          </div>
+        </Panel>
+      </div>
+
+      <div className="foot ck-foot">
+        {error && <p className="alert" role="alert">{error}</p>}
+        <button
+          type="button"
+          className="key key--fit"
+          onClick={() => {
+            if (dirty && !window.confirm("Leave this pot? The amounts you adjusted will be lost.")) return;
+            clearDraft(draftKey);
+            p.onBack();
+          }}
+        >
+          Cancel
+        </button>
+        <button type="button" className="key key--main" onClick={save} disabled={saving}>
+          {saving ? "Saving…" : p.cookId ? "Save changes" : "Save this pot"}
+        </button>
+      </div>
+
+      <Sheet open={sheet.value === "add"} onClose={sheet.hide} size="full" title="Something else went in">
+        <div className="ck-find">{search}</div>
+      </Sheet>
+
+      <Sheet open={open !== null} onClose={sheet.hide} size={swapping ? "full" : "auto"} title={swapping ? "Swap" : open?.description ?? ""}>
+        {open !== null && at !== null && (swapping ? (
+          <div className="ck-find">
+            <p className="note">Instead of {open.description}</p>
+            {/* The same food in another form, one tap; something else
+                altogether, searched for under it. */}
+            {open.fdc_id !== null && <FormChips fdcId={open.fdc_id} onForm={(f) => switchForm(at, f)} />}
+            {search}
+            <button type="button" className="key" onClick={() => { setSwapping(false); setQuery(""); setHits([]); }}>
+              Keep it as it is
+            </button>
+          </div>
+        ) : (
+          <div className="ck-set">
+            <p className="note tnum">
+              {[open.substituted_for !== null && `Instead of ${open.substituted_for}.`,
+                open.raw_g === 0
+                  ? `${driftText(0, open.planned_g)}.`
+                  : rawInG > 0 && `${pct(open.raw_g / rawInG)} of what goes in.`].filter(Boolean).join(" ")}
+            </p>
+            {open.to_taste && open.raw_g > 0 && (
+              // By feel: the amount is the written one times what the pantry
+              // has shown, so there is nothing here to weigh.
+              <p className="note">To taste, about {shownG(open.raw_g)} g: the written amount times what your pantry shows.</p>
+            )}
+            {!open.to_taste && (open.raw_g > 0 || open.planned_g === 0) && (
+              <IngredientDial
+                key={at}
+                plannedG={open.planned_g}
+                valueG={open.raw_g}
+                text={rawDrafts[at] ?? fmtG(open.raw_g)}
+                label={open.description}
+                onKey={(k) => onRawKey(at, k)}
+                onPaste={(t) => { const g = pasted(t); if (g !== null) onRawInput(at, g); }}
+                onChange={(g) => { clearRawDraft(at); setRaw(at, g); }}
+                onEnter={sheet.hide}
+              />
+            )}
+            <div className="ck-set__keys">
+              {!open.to_taste && open.raw_g > 0 && open.planned_g > 0 && (
+                <button type="button" className="key" disabled={roundHalf(open.raw_g - open.planned_g) === 0}
+                  onClick={() => { clearRawDraft(at); setRaw(at, open.planned_g); }}>
+                  As written
+                </button>
+              )}
+              {open.planned_g > 0 ? (
+                <button type="button" className="key" onClick={() => toggleOut(at)}>
+                  {open.raw_g === 0 ? "Put back" : "Leave out"}
+                </button>
+              ) : (
+                <button type="button" className="key key--danger" onClick={() => dropLine(at)}>Remove</button>
+              )}
+              <button type="button" className="key" onClick={() => setSwapping(true)}>Swap</button>
             </div>
-          )}
-        </div>
-      </section>
-
-      <section className="card">
-        <div className="card__head">
-          <h2>What came out</h2>
-          <span className="card__note">what you weighed wins</span>
-        </div>
-
-        <WeightField
-          grams={yieldG}
-          onChange={(g, w) => { setYieldG(g); setWeighed(w); }}
-          vessels={vessels}
-          onManageVessels={p.onManageVessels}
-          vesselNoun="pot"
-        />
-
-        <div className="yieldrow" style={{ marginTop: "var(--s4)" }}>
-          <div className="yieldrow__stat">
-            <span className="group__name">Yield</span>
-            <span className="yieldrow__v tnum">
-              {Math.round(effectiveYield).toLocaleString()}
-              <span className="yieldrow__u"> g</span>
-            </span>
+            <button type="button" className="key key--main key--wide" onClick={sheet.hide}>Done</button>
           </div>
-          <div className="yieldrow__stat">
-            <span className="group__name">Went in, raw</span>
-            <span className="yieldrow__v tnum">
-              {Math.round(rawInG).toLocaleString()}
-              <span className="yieldrow__u"> g</span>
-            </span>
-          </div>
-        </div>
-
-        <p className="rangenote" style={{ marginTop: "var(--s3)" }}>
-          {haveYield
-            ? "Portions are divided by what the pot weighed. It will not match what went in, and should not — dry rajma roughly triples on the water it takes up, while a reduced dal comes out lighter. Nutrients stay where they are either way; only what they are dissolved in moves."
-            : `No weight yet, so portions are divided by the ${Math.round(expectedG).toLocaleString()} g this dish is written to come out at. Weighing the pot replaces that with a measurement of this one.`}
-        </p>
-      </section>
-
-      <section className="card">
-        <div className="card__head">
-          <h2>What this pot is</h2>
-          <span className="card__note">optional</span>
-        </div>
-        <TagPicker
-          origin={origin}
-          cuisine={cuisine}
-          // A pot is made at home, so only its cuisine is asked.
-          origins={[]}
-          onChange={(o, c) => { setOrigin(o); setCuisine(c); }}
-          recalledNote={
-            cook.recipe_id !== null && !p.cookId
-              ? "Carried over from the recipe — change it if today was different."
-              : null
-          }
-        />
-        <div className="group__name" style={{ marginTop: "var(--s5)" }}>Notes</div>
-        <input
-          className="field"
-          value={notes}
-          onChange={(e) => setNotes(e.target.value)}
-          placeholder="Reduced it further than usual"
-        />
-      </section>
+        ))}
+      </Sheet>
     </div>
   );
 }
@@ -668,29 +768,28 @@ export default function CookSheet(p: Props) {
  * swap, once it is in — and "yours" on the user's own, the one thing about a
  * row worth saying at the stove. The dataset a reference row came from is not.
  */
-function Hits({ hits, onPick }: { hits: FoodHit[]; onPick: (h: FoodHit) => void }) {
+function Search(p: {
+  query: string;
+  onQuery: (q: string) => void;
+  hits: FoodHit[];
+  /** The search has answered, so no hits means there are none. */
+  none: boolean;
+  placeholder: string;
+  onPick: (h: FoodHit) => void;
+}) {
   return (
-    <ul className="hits">
-      {hits.map((h) => (
-        <li key={h.fdc_id ?? h.custom_food_id ?? h.description}>
-          <button className="row hit" onClick={() => onPick(h)}>
-            <span className="row__main">
-              <span className="row__title">{displayName(h)}</span>
-            </span>
-            <span className="hit__src">{h.custom_food_id !== null ? "yours" : ""}</span>
-          </button>
-        </li>
-      ))}
-    </ul>
+    <>
+      <input className="field" autoFocus data-results-below placeholder={p.placeholder} aria-label={p.placeholder}
+        value={p.query} onChange={(e) => p.onQuery(e.target.value)} />
+      {p.hits.length > 0 && (
+        <div className="lines">
+          {p.hits.map((h) => (
+            <Line key={h.fdc_id ?? h.custom_food_id ?? h.description} colour={foodColour(displayName(h))}
+              name={displayName(h)} sub={h.custom_food_id !== null && "yours"} onClick={() => p.onPick(h)} />
+          ))}
+        </div>
+      )}
+      {p.none && p.hits.length === 0 && <p className="note">Nothing matches “{p.query.trim()}”. Try a plainer name.</p>}
+    </>
   );
-}
-
-/** Kitchen-scale resolution: nothing here is finer than half a gram. */
-function roundHalf(g: number): number {
-  return Math.round(g * 2) / 2;
-}
-
-function fmtG(g: number): string {
-  const r = roundHalf(g);
-  return Number.isInteger(r) ? String(r) : r.toFixed(1);
 }

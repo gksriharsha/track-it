@@ -175,14 +175,11 @@ export default function Sheet(p: {
             onPointerDown: startDrag, onPointerMove: moveDrag, onPointerUp: endDrag,
             onPointerCancel: endDrag, onLostPointerCapture: endDrag,
           } : {})}>
-          {/* The one affordance that says "this came up and can go back down",
-              the drawer's own. Not on a sheet that covers the screen. */}
-          {size === "auto" && <span className="sheet__grip" aria-hidden />}
           <div className="sheet__bar">
             <h2 id={titleId} className="sheet__title">{p.title}</h2>
             <button type="button" className="sheet__close" aria-label="Close" onClick={p.onClose}>
-              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                strokeWidth="2" strokeLinecap="round" aria-hidden><path d="M6 6l12 12M18 6 6 18" /></svg>
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                strokeWidth="2.4" aria-hidden><path d="M5.5 5.5l13 13M18.5 5.5l-13 13" /></svg>
             </button>
           </div>
           {p.head}

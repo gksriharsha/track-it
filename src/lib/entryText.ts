@@ -1,6 +1,6 @@
 import type { EntryBreakdown, LogEntry, Origin, SnapshotBasis } from "../types";
+import { todayIso } from "../api";
 import { ORIGIN_LABEL, PART_BOTTLE_NOTE, WHOLE_BOTTLE_NOTE, describeVolume } from "../types";
-import { displayName } from "./foodForms";
 import { pieceText } from "./pieces";
 
 /*
@@ -31,7 +31,7 @@ export function quantityText(e: LogEntry): string {
   // Pieces off a pack that counts its serving were counted, and the count is
   // what was had: "3 figs", in the name the piece had then.
   if (e.pieces != null && e.piece_noun) return pieceText(e.pieces, e.piece_noun);
-  return e.grams === null ? "weight not recorded" : `${Math.round(e.grams)} g`;
+  return e.grams === null || e.nominal_g ? "weight not recorded" : `${Math.round(e.grams)} g`;
 }
 
 /**
@@ -113,7 +113,8 @@ export function basisMarker(b: EntryBreakdown | undefined): string | null {
  * correction rather than an edit nobody can see.
  */
 export function provenanceText(s: { basis: SnapshotBasis; frozen_at: string; corrected_at: string | null }): string {
-  const when = (iso: string) => iso.slice(0, 10);
+  // Stored in UTC, read as the day it was here.
+  const when = (iso: string) => todayIso(new Date(iso));
   if (s.basis === "corrected") {
     return `You corrected this on ${when(s.corrected_at ?? s.frozen_at)}. It was first recorded on ${when(s.frozen_at)}.`;
   }
@@ -173,9 +174,8 @@ export function tagText(
  *
  * Where it came from (home, ordered in, the cuisine) is not on the row in
  * words. It is a fact about the meal, not about the figure beside it; it sits
- * on its own line in the entry's sheet, with Change; and on a phone it was the
- * part that pushed "some unmeasured" off the end of the line. The row's tile
- * says it without words instead (`leadOf`).
+ * on its own line in the entry's sheet, and here it pushed "some unmeasured"
+ * off the end of the line.
  *
  * Joined by commas, as a sentence would be, rather than by middle dots.
  */
@@ -185,46 +185,3 @@ export function rowSub(e: LogEntry, b: EntryBreakdown | undefined): string {
     .join(", ");
 }
 
-/**
- * What a row's tile shows: where the food came from, readable without reading.
- *
- *   a supplement               a tablet, on grey
- *   ordered in, or eaten out   a bag, outlined: bought, not made
- *   a cook or a recipe         a pot, on the food colour: made at home
- *   your own food              its initials, on the food wash
- *   a reference food           its initials on grey, or a tag if it came in a
- *                              packet
- *
- * In that order, so a takeaway curry logged from a recipe still reads as
- * bought, and a pack you transcribed keeps its initials whatever it is tagged:
- * it is your own food, first-class wherever a food is shown.
- */
-export type Lead =
-  | { kind: "dose" | "bought" | "cook"; glyph: "tablet" | "bag" | "tag" | "pot" }
-  | { kind: "own" | "ref"; initials: string };
-
-export function leadOf(e: LogEntry): Lead {
-  if (e.source_kind === "supplement") return { kind: "dose", glyph: "tablet" };
-  if (e.origin === "ordered_in" || e.origin === "eaten_out") return { kind: "bought", glyph: "bag" };
-  if (e.source_kind === "cook" || e.source_kind === "recipe") return { kind: "cook", glyph: "pot" };
-  if (e.source_kind === "custom") return { kind: "own", initials: initials(e.description) };
-  if (e.origin === "packaged") return { kind: "bought", glyph: "tag" };
-  // From the name the tile shows, so "Mungo beans, boiled" leads with MB as
-  // its search row did.
-  return { kind: "ref", initials: initials(displayName(e)) };
-}
-
-/** Words a dish's name carries that say nothing about which dish it is. */
-const SMALL_WORDS = new Set(["a", "and", "in", "of", "on", "or", "the", "with"]);
-
-/**
- * Two letters for a tile: the first letters of the first two words that
- * name the food, or the first two of a one-word name — "Dal tadka" Dt,
- * "Idli" Id, "Yogurt, plain, whole milk" Yp.
- */
-export function initials(name: string): string {
-  const words = name.split(/[^\p{L}\p{N}]+/u).filter((w) => w !== "" && !SMALL_WORDS.has(w.toLowerCase()));
-  if (words.length === 0) return name.trim().slice(0, 2);
-  const two = words.length > 1 ? words[0][0] + words[1][0] : words[0].slice(0, 2);
-  return two.charAt(0).toUpperCase() + two.slice(1).toLowerCase();
-}
