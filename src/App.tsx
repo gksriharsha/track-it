@@ -1,5 +1,7 @@
+// Before the screens, so that a screen's own rule wins over a shared one of the same weight.
+import "./styles.css";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { TouchEvent } from "react";
 import Today from "./screens/Today";
 import Foods from "./screens/Foods";
 import Nutrients from "./screens/Nutrients";
@@ -29,62 +31,62 @@ import ExportData from "./screens/ExportData";
 import Backup from "./screens/Backup";
 import Nudges from "./screens/Nudges";
 import UnlockLog from "./components/UnlockLog";
-import Logo from "./components/Logo";
 import CommandPalette from "./components/CommandPalette";
 import type { Command } from "./components/CommandPalette";
-import LogSheet from "./components/LogSheet";
+import Dock from "./components/Dock";
 import { AnnounceProvider } from "./components/UndoBar";
-import { MOD, isAndroid, useHotkeys } from "./lib/desktop";
-import { announceHashMoved, setSheetNavigator, useHashSheet } from "./lib/hashSheet";
+import { MOD, isAndroid, useHotkeys, useMedia } from "./lib/desktop";
+import { sayActivityChanged } from "./lib/activity";
+import { useSessions } from "./lib/useSessions";
+import { announceHashMoved, setSheetNavigator } from "./lib/hashSheet";
 import { planBack, planBackFrom, planLaunch, planReset, planTab } from "./lib/nav";
 import type { HistoryOp } from "./lib/nav";
 import { getDay, humanDate, shiftIso, takeWidgetLanding, todayIso } from "./api";
 import type { DayView, Meal } from "./types";
 import { parsePick } from "./types";
-import "./styles.css";
 
-/** Full sidebar destinations. The phone groups Nutrients under Today. */
+/** Every destination history treats as a tab (see lib/nav.ts), as ⌘K lists them. */
 const TABS = [
   { id: "today", label: "Today" },
   { id: "nutrients", label: "Nutrients" },
-  { id: "history", label: "Days" },
+  { id: "history", label: "Calendar" },
   { id: "library", label: "Kitchen" },
   { id: "you", label: "You" },
 ] as const;
 
-/** Match visual and TalkBack traversal order, with the Add action last. */
-const BAR_TABS = [
+/**
+ * The four places, in one line that is the title and the way between them.
+ * Trends is first because it is home: where the app opens and Back ends.
+ */
+const PLACES = [
+  { id: "statistics", label: "Trends" },
   { id: "today", label: "Today" },
   { id: "library", label: "Kitchen" },
-  { id: "history", label: "Days" },
   { id: "you", label: "You" },
 ] as const;
 
 /**
- * What lights each bar slot besides the place itself (chosen from rendered
- * options, December 2026: "Kitchen is a tab"). Everything you own sits under
- * Kitchen and the account under You, so nothing is behind a "More" any longer.
- * Trends is home and still stands behind every tab; it opens from the top of
- * Days, which is what keeps Days lit while it shows.
+ * The screens inside each place. On a phone these carry their own head, with
+ * the way back, where the place names would be; on a wide window the names
+ * stay put in the rail and the place they belong to stays lit.
  */
-const BAR_UNDER: Record<string, readonly string[]> = {
-  today: ["nutrients"],
+const PLACE_UNDER: Record<string, readonly string[]> = {
+  statistics: ["history"],
+  today: ["nutrients", "foods"],
   library: ["kitchen", "shelves", "fridge", "pantry", "container", "container-edit", "recipes",
     "custom-foods", "supplements", "vessels", "bottles"],
-  history: ["statistics"],
-  you: ["profile", "allergies", "settings", "household", "backup", "nudges"],
+  you: ["profile", "allergies", "settings", "household", "backup", "nudges", "import", "export"],
 };
 
+/** The calendar is the other view of Trends, not a screen inside it: it keeps the place names. */
+const IS_PLACE: readonly string[] = [...PLACES.map((x) => x.id), "history"];
+
 /**
- * Where the bar itself does not belong.
- *
- * Each of these is a task rather than a place — a search being typed into, a
- * pack being transcribed, a pot being weighed, a spreadsheet being read. Every
- * one carries its own primary action at the foot of the screen, and a second
- * bar under it would be two rows of controls arguing about which is the way
- * out. They are left by finishing them, or by the system back gesture.
+ * Where the dock does not belong on a phone: a task rather than a place. Each
+ * carries its own primary action at the foot of the screen, and a second row
+ * of keys under it would argue about which is the way out.
  */
-const BAR_HIDDEN: readonly string[] = [
+const TASKS: readonly string[] = [
   "foods",
   "custom-food",
   "container-edit",
@@ -95,168 +97,9 @@ const BAR_HIDDEN: readonly string[] = [
 ];
 
 /**
- * Desktop only (see `.sidebar` in styles.css — none of this renders below
- * 721px). "You" is excluded here for the same reason it sits below the main
- * list on desktop rather than beside it: the profile is reached occasionally,
- * not somewhere the day is spent, so it keeps the sidebar's quiet trailing
- * link instead of a fifth equal-weight row. Mobile has no such tier — a
- * bottom bar is either in it or not — so TABS itself carries all five there.
- */
-const SIDEBAR_NAV = TABS.filter((t) => t.id !== "you");
-
-/** One stroke-based glyph per destination, 24×24, matching the sidebar's icon size. */
-const NAV_ICON: Record<string, ReactNode> = {
-  today: (
-    <>
-      <circle cx="12" cy="12" r="7.2" />
-      <circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none" />
-    </>
-  ),
-  nutrients: <path d="M4.5 7.5h9M4.5 12h14M4.5 16.5h6" strokeLinecap="round" />,
-  /* A calendar, not a clock. The screen is a month you tap a date in; a clock
-     face promises elapsed time, which is what the row was called back when it
-     said "History" and nobody could tell it from "Statistics". */
-  history: (
-    <>
-      <rect x="3.8" y="5.2" width="16.4" height="15" rx="2.2" strokeLinejoin="round" />
-      <path d="M3.8 9.6h16.4" strokeLinecap="round" />
-      <path d="M8.4 3.2v3.6M15.6 3.2v3.6" strokeLinecap="round" />
-    </>
-  ),
-  library: (
-    <>
-      <rect x="6" y="3" width="12" height="18" rx="2.4" />
-      <path d="M6 9.5h12M9 6v1.5M9 12v3.5" strokeLinecap="round" />
-    </>
-  ),
-  you: (
-    <>
-      <circle cx="12" cy="8.5" r="3.4" />
-      <path d="M5.5 20a6.5 6.5 0 0 1 13 0" strokeLinecap="round" />
-    </>
-  ),
-  /* The drawer's own rows. Same 24×24 grid and stroke discipline as the five
-     above, because on mobile they sit in one list together. */
-  /* A box plot, because that is literally what the screen draws: an axis, the
-     middle half of the days as a box, and the median through it. A bar chart
-     glyph would promise a different screen — and would be the generic choice
-     for anything called "statistics". */
-  statistics: (
-    <>
-      <path d="M3.5 12h17" strokeLinecap="round" />
-      <rect x="8" y="7.5" width="8" height="9" rx="1.5" strokeLinejoin="round" />
-      <path d="M12 6v12" strokeLinecap="round" />
-    </>
-  ),
-  /* Two devices of different sizes, which is what a household is here — not a
-     house. The screen is about what crosses between them. */
-  household: (
-    <>
-      <rect x="3.5" y="5.5" width="7.5" height="13" rx="1.6" strokeLinejoin="round" />
-      <rect x="14" y="9" width="6.5" height="9.5" rx="1.5" strokeLinejoin="round" />
-    </>
-  ),
-  /* A book with a visible spine. The first draft put the spine line on the
-     cover's own right edge, where it coincided with the border and the whole
-     glyph read as an empty square at 20px. */
-  recipes: (
-    <>
-      <path d="M6 5h12a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z" strokeLinejoin="round" />
-      <path d="M9 5v14" strokeLinecap="round" />
-    </>
-  ),
-  "custom-foods": (
-    <>
-      <path d="M7 3.5h10a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2z" strokeLinejoin="round" />
-      <path d="M8.5 8.5h7M8.5 12h7M8.5 15.5h4" strokeLinecap="round" />
-    </>
-  ),
-  supplements: (
-    <>
-      <path d="M6.5 8.5h11a3.5 3.5 0 0 1 0 7h-11a3.5 3.5 0 0 1 0-7z" strokeLinejoin="round" />
-      <path d="M12 8.5v7" strokeLinecap="round" />
-    </>
-  ),
-  vessels: (
-    <>
-      <path d="M6 9h12l-1 9.5a2 2 0 0 1-2 1.8H9a2 2 0 0 1-2-1.8z" strokeLinejoin="round" />
-      <path d="M4.5 9h15" strokeLinecap="round" />
-    </>
-  ),
-  kitchen: (
-    <>
-      <rect x="6" y="3" width="12" height="18" rx="2.4" />
-      <path d="M6 9.5h12M9 6v1.5M9 12v3.5" strokeLinecap="round" />
-    </>
-  ),
-  bottles: (
-    <>
-      <path d="M10 3h4v3.2l2 2.6V20a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V8.8l2-2.6z" strokeLinejoin="round" />
-      <path d="M8 13.5h8" strokeLinecap="round" />
-    </>
-  ),
-  profile: (
-    <>
-      <circle cx="12" cy="8.5" r="3.4" />
-      <path d="M5.5 20a6.5 6.5 0 0 1 13 0" strokeLinecap="round" />
-    </>
-  ),
-  import: (
-    <>
-      <path d="M12 4v10M8.5 10.5L12 14l3.5-3.5" strokeLinecap="round" strokeLinejoin="round" />
-      <path d="M5 17v2a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-2" strokeLinecap="round" />
-    </>
-  ),
-  /* The same tray as `import`, with the arrow going the other way. Two glyphs
-     that differ only in the direction of one stroke is the whole point: they
-     are the same door, and nothing else about them should look different. */
-  export: (
-    <>
-      <path d="M12 14V4M8.5 7.5L12 4l3.5 3.5" strokeLinecap="round" strokeLinejoin="round" />
-      <path d="M5 17v2a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-2" strokeLinecap="round" />
-    </>
-  ),
-  /* A cloud with the arrow going up into it. The screen is about one sealed
-     file leaving the phone and coming back; a shield would promise a security
-     panel and a database cylinder would describe the implementation. */
-  backup: (
-    <>
-      <path d="M7.2 18.5a4 4 0 0 1-.3-8 5.4 5.4 0 0 1 10.3 1.1 3.5 3.5 0 0 1-.5 6.9" strokeLinecap="round" strokeLinejoin="round" />
-      <path d="M12 20.5v-7.8M9.2 15l2.8-2.8 2.8 2.8" strokeLinecap="round" strokeLinejoin="round" />
-    </>
-  ),
-  nudges: (
-    <>
-      <path d="M6.5 16.5V11a5.5 5.5 0 0 1 11 0v5.5l1.5 1.5H5z" strokeLinecap="round" strokeLinejoin="round" />
-      <path d="M10.3 20.5a1.9 1.9 0 0 0 3.4 0" strokeLinecap="round" />
-    </>
-  ),
-  /* Three dots, not a hamburger. A hamburger is the idiom for a panel that
-     slides in from the screen's edge; this one rises out of the bar the button
-     sits in, and the glyph should say "the rest of it" rather than "a drawer
-     lives over there". */
-  more: (
-    <>
-      <circle cx="5.6" cy="12" r="1.7" fill="currentColor" stroke="none" />
-      <circle cx="12" cy="12" r="1.7" fill="currentColor" stroke="none" />
-      <circle cx="18.4" cy="12" r="1.7" fill="currentColor" stroke="none" />
-    </>
-  ),
-  /* Sliders, not a cogwheel. A six-spoke gear at 20px reads as a sunburst,
-     and two tracks with a knob each say "settings" at any size. */
-  settings: (
-    <>
-      <path d="M4 8.5h8M16.5 8.5H20M4 15.5h3.5M12 15.5h8" strokeLinecap="round" />
-      <circle cx="14.2" cy="8.5" r="2.2" />
-      <circle cx="9.8" cy="15.5" r="2.2" />
-    </>
-  ),
-};
-
-/**
  * Routable, but deliberately not tabs. Add food is wanted from everywhere, not
- * navigated to, so it is the floating button's/sidebar CTA's destination
- * rather than a nav row; Recipes, the vessel library and the two transcription
+ * navigated to, so it is the dock's destination rather than a place;
+ * Recipes, the vessel library and the two transcription
  * screens are all reached by browsing Library or mid-task from Foods itself;
  * the importer and the profile screens are reached from You. None of them
  * stand permanently alongside Today and Nutrients.
@@ -433,8 +276,8 @@ function readRoute(): Route {
       record into a thing to check. Statistics answers the question a person
       actually has between meals, which is how the last few weeks have gone.
 
-      Logging is not made harder by this: the add-food button floats over every
-      screen, and Today is one row away in the drawer.
+      Logging is not made harder by this: the dock stands under every place, and
+      Today is the next name along.
     */
     tab: (ROUTES.includes(path) ? path : "statistics") as Tab,
     id: params.get("id"),
@@ -768,19 +611,6 @@ function Shell() {
     return () => { delete w.__widgetTap; };
   }, [toTab, reset]);
 
-  /*
-    The bar's + and the sidebar's Add: one sheet that asks food or activity
-    (LogSheet). A hash param like every sheet, so Back closes it.
-  */
-  const logSheet = useHashSheet("sheet", "log");
-  const { show: showLog } = logSheet;
-  const openLog = useCallback(() => {
-    // The sitting its foods go into is the one the clock says, each time it
-    // opens. The app's meal is whichever was chosen last, which by the evening
-    // can be the morning's.
-    setMeal(defaultMeal());
-    showLog();
-  }, [showLog]);
   const [day, setDay] = useState<DayView | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -793,6 +623,8 @@ function Shell() {
    * missing-table error where a day should be.
    */
   const [opened, setOpened] = useState(false);
+
+  const did = useSessions(date, opened);
 
   /*
     Only the last read asked for lands. `get_day` runs off the main thread,
@@ -809,7 +641,10 @@ function Shell() {
       setDay(d);
       setError(null);
     } catch (e) {
-      if (mine === asked.current) setError(String(e));
+      if (mine !== asked.current) return;
+      setError(String(e));
+      // What is held may be another day's, and must not stand under this one's date.
+      setDay((d) => (d?.logged_on === iso ? d : null));
     } finally {
       if (mine === asked.current) setLoading(false);
     }
@@ -859,19 +694,50 @@ function Shell() {
     tab === "supplements" ||
     tab === "supplement";
 
-  /**
-   * Whether the phone's bottom bar belongs on screen — everywhere except the
-   * handful of screens that are a task rather than a place. See `BAR_HIDDEN`.
-   */
-  const showBar = !BAR_HIDDEN.includes(tab);
+  /** The places and the dock stand in a rail beside the page (styles.css). */
+  const wide = useMedia("(min-width: 900px)");
+  /** The place this screen is, or is inside. */
+  const place = PLACES.findIndex((x) => tab === x.id || PLACE_UNDER[x.id].includes(tab));
 
-  // Shared by Today's own props and the desktop toolbar's date-stepper, so
-  // the two surfaces can never disagree about what "today" or "forward" mean.
+  /*
+    A swipe across a place goes to the one beside it. Not from the edges, which
+    are the system's Back, nor from anything that is itself dragged sideways,
+    nor from a sheet: React hands a sheet's touches to the screen that opened
+    it, though it is drawn over the top.
+  */
+  const swipe = useRef<{ x: number; y: number } | null>(null);
+  function onTouchStart(e: TouchEvent<HTMLElement>) {
+    const t = e.touches[0];
+    const from = e.target as Element;
+    swipe.current = e.touches.length === 1 && IS_PLACE.includes(tab)
+      && t.clientX > 24 && t.clientX < window.innerWidth - 24
+      && !from.closest("input, textarea, select, [data-no-swipe], [aria-modal], .is-lifted")
+      ? { x: t.clientX, y: t.clientY } : null;
+  }
+  function onTouchEnd(e: TouchEvent<HTMLElement>) {
+    const from = swipe.current;
+    swipe.current = null;
+    if (from === null || (e.target as Element).closest(".is-lifted")) return;
+    const dx = e.changedTouches[0].clientX - from.x;
+    const dy = e.changedTouches[0].clientY - from.y;
+    if (Math.abs(dx) < 70 || Math.abs(dx) < Math.abs(dy) * 1.8) return;
+    const next = PLACES[place + (dx < 0 ? 1 : -1)];
+    if (next) toTab(next.id);
+  }
+
+  /* The dock's three keys. */
+  const addFood = () => {
+    // Into the sitting the clock says. The one chosen last can be the morning's.
+    setMeal(defaultMeal());
+    if (tab !== "foods" || route.pick !== null) go("foods");
+  };
+  const addActivity = () => { if (route.pick !== "activity") go("foods", { pick: "activity" }); };
+  // Today's own water sheet, over Today with Trends behind it: closing it, or
+  // logging from it, leaves the day with the water in view.
+  const addWater = () => reset([{ t: "today" }, { t: "today", nav: { sheet: "water" } }]);
+
   const canGoForward = date < todayIso();
-  const goPrevDay = () => setDate(shiftIso(date, -1));
-  const goNextDay = () => setDate(shiftIso(date, 1));
   const goToday = () => setDate(todayIso());
-  const todayEntries = day?.entries ?? [];
 
   /* ── the keyboard, which is the desktop's real input device ──────────────
      Every shortcut carries the platform command modifier. Bare letters are
@@ -882,8 +748,7 @@ function Shell() {
 
   /**
    * Everything ⌘K can reach. Destinations first, then the actions that are
-   * not places — the same distinction the sidebar already draws between its
-   * four nav rows and its one primary button.
+   * not places.
    */
   /** An aside from the palette, unless it is the screen already showing. */
   const open = (t: Tab, nav: Nav = {}) => {
@@ -923,9 +788,9 @@ function Shell() {
     { id: "add", label: "Add food", hint: "search, weigh and log", group: "Do", run: () => open("foods") },
     { id: "add-activity", label: "Add activity", hint: "a walk, a class, a gym session", group: "Do", run: () => open("foods", { pick: "activity" }) },
     // The Food screen's two ways of adding, by the names its buttons give them.
-    { id: "json-food", label: "Paste AI JSON", hint: "ChatGPT/LLM nutrition estimate, saved per 100 g", group: "Do", run: openJson },
+    { id: "json-food", label: "Paste JSON", hint: "ChatGPT/LLM nutrition estimate, saved per 100 g", group: "Do", run: openJson },
     { id: "new-own", label: "Packaged food", hint: "from the pack in front of you", group: "Do", run: () => open("custom-food", { from: "custom-foods" }) },
-    { id: "restaurant", label: "Restaurant food", hint: "a chain's menu, or a pasted estimate", group: "Do", run: openRestaurant },
+    { id: "restaurant", label: "Restaurant menu", hint: "a chain's menu, or a pasted estimate", group: "Do", run: openRestaurant },
     { id: "prev", label: "Previous day", hint: humanDate(shiftIso(date, -1)), group: "Do", run: () => { setDate(shiftIso(date, -1)); toTab("today"); } },
     ...(canGoForward
       ? [{ id: "next", label: "Next day", hint: humanDate(shiftIso(date, 1)), group: "Do", run: () => { setDate(shiftIso(date, 1)); toTab("today"); } }]
@@ -982,7 +847,7 @@ function Shell() {
 
   useHotkeys([
     { key: "k", mod: true, run: () => setPalOpen((o) => !o) },
-    { key: "n", mod: true, run: openLog },
+    { key: "n", mod: true, run: addFood },
     { key: "0", mod: true, run: () => toTab("statistics") },
     { key: "1", mod: true, run: () => toTab("today") },
     { key: "2", mod: true, run: () => toTab("nutrients") },
@@ -1021,13 +886,9 @@ function Shell() {
   */
   if (!opened) {
     return (
-      <div className="app">
-        <div className="shell">
-          <main className="main">
-            <UnlockLog onOpened={() => setOpened(true)} />
-          </main>
-        </div>
-      </div>
+      <main className="page">
+        <UnlockLog onOpened={() => setOpened(true)} />
+      </main>
     );
   }
 
@@ -1042,186 +903,35 @@ function Shell() {
         onSearchFood={(q) => go("foods", { q, asked: Date.now() })}
       />
 
-      {/* Each choice replaces the sheet's own history entry with where it
-          leads, so Back from there returns to the screen under the sheet
-          rather than reopening it. Anything logged from the sheet itself ends
-          on Today, as every log does. */}
-      <LogSheet
-        open={logSheet.open}
-        onClose={logSheet.hide}
-        date={date}
-        meal={meal}
-        // Already on Add food (the sidebar's Add, or ⌘N, pressed there): the
-        // sheet just closes, rather than stacking a second search on the first.
-        onFood={() => (tab === "foods" && route.pick === null ? logSheet.hide() : go("foods", { replace: true }))}
-        onActivity={() => go("foods", { pick: "activity", replace: true })}
-        onStrength={() => go("foods", { pick: "strength", replace: true })}
-        // Today's own water sheet, over Today with Trends behind it: closing it,
-        // or logging from it, leaves the day with the bottle in view.
-        onWater={() => reset([{ t: "today" }, { t: "today", nav: { sheet: "water" } }])}
-        onChanged={refreshShown}
-        onLogged={() => reset([{ t: "today" }])}
-      />
-
-      {/* Desktop only. Brand + the one action + the four places, replacing
-          the flat row of pills above 721px — see styles.css. Untouched
-          below that width: this renders in the DOM but `.sidebar` stays
-          `display:none` until the desktop-shell media query turns it on. */}
-      <aside className="sidebar">
-        {/* macOS draws its traffic lights over this corner (titleBarStyle:
-            Overlay), so the corner is reserved rather than shared — and the
-            reserved strip is what the window is dragged by, since there is no
-            title bar left to grab. Renders nowhere else: see
-            [data-chrome="macos"] in styles.css. */}
+      {/* On a phone these are two things, the places at the top and the dock
+          at the foot. On a wide window they stand together in a rail. */}
+      <div className="rail">
+        {/* macOS draws its window buttons over this corner, and the strip is
+            what the window is dragged by (see `.dragband`). */}
         <div className="dragband" data-tauri-drag-region />
-
-        <div className="sidebar__brand">
-          <Logo size={28} />
-          <span className="sidebar__word">TrackIt</span>
-        </div>
-
-        <button
-          className="sidebar__cta"
-          aria-current={tab === "foods" || overFoods ? "page" : undefined}
-          aria-haspopup="dialog"
-          onClick={openLog}
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" className="sidebar__icon">
-            <path d="M12 5v14M5 12h14" strokeLinecap="round" />
-          </svg>
-          Add
-          <kbd className="kbd">{MOD}N</kbd>
-        </button>
-
-        {/* The palette, given somewhere to be discovered. A shortcut that only
-            exists in a changelog is a shortcut nobody presses — and this is
-            the fastest route to both a food and a screen, so it earns a
-            standing affordance rather than a hidden one. Tertiary weight:
-            "Add food" above is the primary action and two filled buttons
-            stacked would be two CTAs fighting. */}
-        <button className="sidebar__find" onClick={() => setPalOpen(true)}>
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
-            <circle cx="11" cy="11" r="6.5" />
-            <path d="M16 16l4.5 4.5" strokeLinecap="round" />
-          </svg>
-          <span className="sidebar__findword">Search</span>
-          <kbd className="kbd">{MOD}K</kbd>
-        </button>
-
-        <nav className="sidebar__nav" aria-label="Main">
-          {/* Trends first, because it is home: the screen the app opens on and
-              the one Back ends at. Without a row of its own it was reachable
-              only by backing all the way out, on a tablet as on a desktop. */}
-          {[{ id: "statistics", label: "Trends" } as const, ...SIDEBAR_NAV].map((t, i) => (
-            <button
-              key={t.id}
-              className="sidebar__link"
-              aria-current={tab === t.id ? "page" : undefined}
-              onClick={() => toTab(t.id)}
-              title={`${t.label} (${MOD}${i})`}
-            >
-              <span className="sidebar__rail" aria-hidden />
-              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="sidebar__icon">
-                {NAV_ICON[t.id]}
-              </svg>
-              {t.label}
-              {/* Shown on hover and on the current row — a hint, not a label,
-                  so it must not compete with the destination's own name. */}
-              <span className="sidebar__key" aria-hidden>{MOD}{i}</span>
-            </button>
-          ))}
-        </nav>
-
-        {/* Below the destinations and above the footnote: reached
-            occasionally, and not a place you spend the day. */}
-        <button
-          className="sidebar__link sidebar__link--quiet"
-          aria-current={
-            tab === "you" ||
-            tab === "profile" ||
-            tab === "allergies" ||
-            tab === "settings" ||
-            tab === "import" ||
-            tab === "export"
-              ? "page"
-              : undefined
-          }
-          onClick={() => toTab("you")}
-          title={`You (${MOD}5)`}
-        >
-          <span className="sidebar__rail" aria-hidden />
-          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="sidebar__icon">
-            <circle cx="12" cy="8" r="3.2" />
-            <path d="M5.5 19.5a6.5 6.5 0 0 1 13 0" strokeLinecap="round" />
-          </svg>
-          You
-          <span className="sidebar__key" aria-hidden>{MOD}5</span>
-        </button>
-
-        <p className="sidebar__note">13,732 reference foods, plus what you've added yourself.</p>
-      </aside>
-
-      <div className="shell">
-        {/*
-          There is no top bar on a phone, and that is the point.
-
-          It held a wordmark and a hamburger. The wordmark told you which app
-          you had opened, which you knew, and the hamburger opened a menu
-          whose contents are tabs in the bottom bar now — so between them they spent
-          64px of every screen, the most valuable band on a phone, saying
-          nothing you could act on. Each screen already renders its own title
-          through `ScreenHead`, which lands in that space instead and tells you
-          where you actually are.
-        */}
-        {/* Desktop only, and only for Today — the one screen the date
-            actually belongs to. The stepper is bounded in its own control
-            rather than sitting in the corner this app's real Back buttons
-            occupy, so its shape says "adjust a value" rather than "return". */}
-        {tab === "today" && (
-          <div className="toolbar" data-tauri-drag-region>
-            <div className="stepper">
-              <button className="stepper__seg" onClick={goPrevDay} aria-label="Previous day"
-                title={`Previous day (${MOD}←)`}>
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M14 6l-6 6 6 6" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
+        <nav className={IS_PLACE.includes(tab) ? "mast" : "mast is-within"} aria-label="Places">
+          <div className="mast__row">
+            {PLACES.map((x, i) => (
+              <button key={x.id} type="button" className="mast__place" onClick={() => toTab(x.id)}
+                aria-current={i === place ? "page" : undefined}>
+                {x.label}
               </button>
-              <span className="stepper__mid">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--ink-3)" strokeWidth="1.8">
-                  <rect x="4.5" y="5.5" width="15" height="14.5" rx="2" />
-                  <path d="M4.5 9.5h15" />
-                  <path d="M8.5 3.5v4M15.5 3.5v4" />
-                  <circle cx="12" cy="14.5" r="1.3" fill="var(--ink-3)" stroke="none" />
-                </svg>
-                <span className="num stepper__label">{humanDate(date)}</span>
-              </span>
-              <button className="stepper__seg" onClick={goNextDay} disabled={!canGoForward} aria-label="Next day"
-                title={`Next day (${MOD}→)`}>
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M10 6l6 6-6 6" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-              </button>
-            </div>
-
-            <button className="btn btn--quiet toolbar__today" onClick={goToday} disabled={!canGoForward}
-              title={`Back to today (${MOD}⇧T)`}>
-              Today
-            </button>
-
-            {todayEntries.length > 0 && (
-              <span className="toolbar__count">
-                {todayEntries.length} item{todayEntries.length > 1 ? "s" : ""}
-              </span>
-            )}
+            ))}
           </div>
+        </nav>
+        {(wide || !(TASKS.includes(tab) || /[?&]builder=(new|edit|copy)/.test(window.location.hash))) && (
+          <Dock date={date} day={day} sessions={did.sessions}
+            onFood={addFood} onActivity={addActivity} onWater={addWater} onToday={goToday} />
         )}
+        <div className="rail__more">
+          <button type="button" className="key" onClick={() => setPalOpen(true)}>
+            Search <kbd className="kbd">{MOD}K</kbd>
+          </button>
+        </div>
+      </div>
 
-        <main className="main">
-          {error && (
-            <p className="alert" role="alert" style={{ marginBottom: "var(--s5)" }}>
-              {error}
-            </p>
-          )}
+      <main className="page" onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
+          {error && <p className="alert" role="alert">{error}</p>}
 
           {tab === "today" && (
             <Today
@@ -1229,6 +939,7 @@ function Shell() {
               loading={loading}
               date={date}
               label={humanDate(date)}
+              did={did}
               canGoForward={canGoForward}
               onToday={goToday}
               onPickDate={setDate}
@@ -1240,7 +951,6 @@ function Shell() {
               onServePot={(id) => go("foods", { pick: `cook:${id}` })}
               onAddWater={() => go("foods", { pick: "water" })}
               onOpenProfile={() => go("profile", { from: "today" })}
-              onAddActivity={() => go("foods", { pick: "activity", from: "today" })}
               onOpenActivity={(id) => go("foods", { pick: `activity:${id}`, from: "today" })}
             />
           )}
@@ -1261,31 +971,31 @@ function Shell() {
             <Foods
               key={widgetSession}
               date={date}
+              day={day}
               meal={meal}
               active={tab === "foods"}
               seed={route.q}
               preselect={route.pick}
               asked={route.asked}
+              onBack={leaveAside}
               onMealChange={setMeal}
               onLogged={onLogged}
               onChanged={refreshShown}
               onManageVessels={() => go("vessels")}
               onEditCook={(id) => go("cook", { id, from: "foods" })}
-              onManageCustomFoods={() => go("custom-foods", { from: "foods" })}
               /* The digits travel in the hash, like every other thing a screen
                  needs to survive a reload or a back gesture. A barcode read off
                  a pack and then dropped on the way to the editor would be asked
                  for twice for one food. */
               onCreateCustomFood={(code) => go("custom-food", { from: "foods", code })}
               onCreateSupplement={() => go("supplement", { from: "foods" })}
-              onManageSupplements={() => go("supplements", { from: "foods" })}
               onManageBottles={() => go("bottles")}
             />
           </div>
         )}
 
         {tab === "nutrients" && (
-          <Nutrients day={day} loading={loading} label={humanDate(date)} />
+          <Nutrients day={day} loading={loading} label={humanDate(date)} onBack={() => toTab("today")} />
         )}
 
         {tab === "history" && (
@@ -1306,8 +1016,7 @@ function Shell() {
         {(tab === "library" || tab === "kitchen") && (
           <Kitchen
             onBack={tab === "kitchen" ? () => back(1, route.from ?? "library") : undefined}
-            onOpenPantry={() => go("shelves", { from: "library" })}
-            onOpenFridge={() => go("fridge", { from: "library" })}
+            onOpenJar={(id) => go("container", { id, from: "library" })}
             onOpenJars={() => go("pantry", { from: "library" })}
             onOpenPot={(id) => go("cook", { id, from: "library" })}
             onServePot={(id) => go("foods", { pick: `cook:${id}` })}
@@ -1374,6 +1083,7 @@ function Shell() {
           <ImportData
             onBack={() => back(1, route.from ?? "history")}
             onDone={() => back(1, route.from ?? "history")}
+            onImported={refreshShown}
           />
         )}
 
@@ -1418,13 +1128,17 @@ function Shell() {
         {/* Android only, and gated in the render as well as in the drawer:
             the route is reachable by typing a hash, and a desktop build has no
             keystore, no SQLCipher and no Auto Backup to describe. */}
-        {tab === "backup" && isAndroid() && <Backup onBack={() => back(1, route.from ?? "you")} />}
+        {tab === "backup" && isAndroid() && (
+          <Backup onBack={() => back(1, route.from ?? "you")}
+            onRestored={() => { refreshShown(); sayActivityChanged(); }} />
+        )}
         {tab === "nudges" && isAndroid() && <Nudges onBack={() => back(1, route.from ?? "you")} />}
 
         {/* No way back: this is where the app opens. */}
         {tab === "statistics" && (
           <Statistics
             onOpenCalendar={() => toTab("history")}
+            onPickDate={(iso) => { setDate(iso); toTab("today"); }}
             onImport={() => go("import", { from: "statistics" })}
             onOpenProfile={() => go("profile", { from: "statistics" })}
             onAddFood={() => go("foods", { from: "statistics" })}
@@ -1448,11 +1162,15 @@ function Shell() {
         )}
 
         {tab === "shelves" && (
-          <Shelves onBack={() => back(1, route.from ?? "library")} onOpenJar={(id) => go("container", { id, from: "shelves" })} />
+          <Shelves onBack={() => back(1, route.from ?? "library")}
+            onOpenJar={(id) => go("container", { id, from: "shelves" })}
+            onOpenPot={(id) => go("cook", { id, from: "shelves" })} />
         )}
 
         {tab === "fridge" && (
-          <Fridge onBack={() => back(1, route.from ?? "library")} onOpenPot={(id) => go("cook", { id, from: "fridge" })} />
+          <Fridge onBack={() => back(1, route.from ?? "library")}
+            onOpenJar={(id) => go("container", { id, from: "fridge" })}
+            onOpenPot={(id) => go("cook", { id, from: "fridge" })} />
         )}
 
         {tab === "pantry" && (
@@ -1532,65 +1250,8 @@ function Shell() {
             onCancel={() => back(1, route.from ?? "custom-foods")}
           />
         )}
-        </main>
-
-        {/* Mobile only — see `.bar` in styles.css. Desktop has the sidebar,
-            which is this bar's job done with a pointer's precision and a
-            window's room. */}
-        {showBar && (
-          <nav className="bar" aria-label="Main">
-            {BAR_TABS.map((t) => (
-              <BarLink key={t.id} id={t.id} label={t.label}
-                current={tab === t.id || BAR_UNDER[t.id].includes(tab)}
-                onClick={() => toTab(t.id)} />
-            ))}
-            <button className="bar__add" onClick={openLog} aria-label="Add food or activity"
-              aria-haspopup="dialog">
-              <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                strokeWidth="2.4" strokeLinecap="round" aria-hidden>
-                <path d="M12 5v14M5 12h14" />
-              </svg>
-            </button>
-          </nav>
-        )}
-      </div>
+      </main>
     </div>
-  );
-}
-
-/**
- * One destination in the phone's bottom bar.
- *
- * Tone rather than inversion for the selected row — a wash behind the glyph
- * and the accent on the word, the same restraint the drawer and the desktop
- * sidebar already spend. A solid filled pill is the heaviest mark a warm,
- * near-white screen can carry, and it belongs to the add button alone.
- */
-function BarLink({
-  id, label, current, onClick, expanded,
-}: {
-  id: string;
-  label: string;
-  current: boolean;
-  onClick: () => void;
-  expanded?: boolean;
-}) {
-  return (
-    <button
-      className="bar__link"
-      aria-label={label}
-      aria-current={current ? "page" : undefined}
-      aria-expanded={expanded}
-      onClick={onClick}
-    >
-      <span className="bar__icon" aria-hidden>
-        <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-          strokeWidth={current ? 2.1 : 1.8}>
-          {NAV_ICON[id]}
-        </svg>
-      </span>
-      <span className="bar__label">{label}</span>
-    </button>
   );
 }
 

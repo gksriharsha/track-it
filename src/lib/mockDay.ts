@@ -40,6 +40,7 @@ import { MEALS, PART_BOTTLE_NOTE, WHOLE_BOTTLE_NOTE } from "../types.ts";
 import type { Part } from "./mockEnergy";
 import { dose, measured, sum, unmeasured } from "./mockEnergy.ts";
 import { TYPICAL, typicalParts } from "./mockTypical.ts";
+import { partsTotal } from "./energy.ts";
 
 /** A local calendar date, as the app's own `todayIso` writes it — never UTC. */
 export function localIso(d: Date): string {
@@ -52,6 +53,33 @@ export function localToday(): string {
 }
 
 const ENERGY = 1008;
+
+/** Protein, carbohydrate, fat and fibre per 100 g, for the fixture's foods: enough to look at the lens with. */
+const MACROS: [RegExp, [number, number, number, number]][] = [
+  [/idli|dosa|rice/i, [4, 26, 0.6, 1]],
+  [/sambar/i, [3.2, 11, 1.8, 3]],
+  [/coffee|tea/i, [1.6, 4, 1.8, 0]],
+  [/dal|lentil|mungo|bean|chickpea|chana/i, [8.5, 19, 2, 6.5]],
+  [/chapati|wheat|roti/i, [9.5, 47, 6, 7]],
+  [/bhindi|okra|spinach|tomato|onion|vegetable/i, [2, 7.5, 5, 3.2]],
+  [/yogurt|curd|milk/i, [3.5, 4.7, 3.3, 0]],
+  [/paneer|cheese/i, [18, 4, 22, 0]],
+  [/ghee|oil|butter/i, [0, 0, 99, 0]],
+  [/almond|nut/i, [21, 21, 50, 12]],
+];
+const MACRO_IDS = [1003, 1005, 1004, 1079];
+
+function macrosOf(description: string): { nutrient_id: number; value: NutrientValue }[] {
+  const row = MACROS.find(([re]) => re.test(description));
+  return row ? row[1].map((amount, i) => ({ nutrient_id: MACRO_IDS[i], value: { kind: "measured", amount } })) : [];
+}
+
+/** One of those four over the day's food, summed as the app sums an entry's own. */
+export function dayMacro(iso: string, id: number): DailyTotal | null {
+  return partsTotal(dayEntries(iso)
+    .filter((e) => e.meal !== null && (id === 1079 || e.source_kind !== "supplement"))
+    .flatMap((e) => snapshot(find(e.id)).parts), id);
+}
 
 /* ── the log ────────────────────────────────────────────────────────────── */
 
@@ -382,7 +410,7 @@ function snapshot(l: Logged): EntrySnapshotView {
     recipe_name: l.recipe?.name ?? null,
     parts: l.parts.map((p, ordinal) => {
       const v = valueOf(p);
-      const values = v === null ? [] : [{ nutrient_id: ENERGY, value: v }];
+      const values = v === null ? [] : [{ nutrient_id: ENERGY, value: v }, ...(home || p.grams === null ? [] : macrosOf(p.description))];
       home?.forEach((amount, nutrient_id) => {
         if (nutrient_id !== ENERGY) values.push({ nutrient_id, value: { kind: "measured", amount } });
       });

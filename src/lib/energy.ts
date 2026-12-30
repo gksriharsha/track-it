@@ -21,8 +21,70 @@
  * Bare Node runs this file's test (`energy.test.ts`), so its imports carry
  * their `.ts`.
  */
-import type { DailyTotal } from "../types.ts";
+import type { DailyTotal, EntryPartView, NutrientValue } from "../types.ts";
 import { stateOf } from "./nutrient.ts";
+
+/** The least and the most a value can be, or null where nothing is known: `NutrientValue` in crates/core. */
+function boundsOf(v: NutrientValue | undefined): { lower: number; upper: number } | null {
+  if (v === undefined) return null;
+  switch (v.kind) {
+    case "measured": return { lower: v.amount, upper: v.amount };
+    case "measured_zero":
+    case "assumed_zero": return { lower: 0, upper: 0 };
+    case "below_loq":
+    case "label_zero":
+    case "trace": return { lower: 0, upper: v.upper };
+    case "zero_unknown":
+    case "absent": return null;
+  }
+}
+
+/**
+ * What an entry, or a whole sitting, holds of one nutrient, from the parts it
+ * was recorded with. The sum `aggregate::sum` makes in Rust, so it reads as
+ * measured, partial or unknown by the same rule as the day's own total.
+ *
+ * Null where it is all doses and none of them states the nutrient: a vitamin
+ * has no protein to print, which is different from "—".
+ */
+export function partsTotal(parts: readonly EntryPartView[], nutrientId: number): DailyTotal | null {
+  let lower = 0;
+  let upper: number | null = 0;
+  let mass = 0;
+  let known = 0;
+  let covered = 0;
+  let doses = 0;
+  let dosesKnown = 0;
+  let fromDoses = 0;
+  let fromDosesUpper: number | null = 0;
+  for (const part of parts) {
+    const b = boundsOf(part.values.find((v) => v.nutrient_id === nutrientId)?.value);
+    const scale = part.grams !== null ? part.grams / 100 : part.servings ?? 0;
+    lower += (b?.lower ?? 0) * scale;
+    upper = upper === null || b === null ? null : upper + b.upper * scale;
+    if (b !== null) covered += 1;
+    if (part.grams !== null) {
+      mass += part.grams;
+      if (b !== null) known += part.grams;
+    } else {
+      doses += 1;
+      fromDoses += (b?.lower ?? 0) * scale;
+      fromDosesUpper = fromDosesUpper === null || b === null ? null : fromDosesUpper + b.upper * scale;
+      if (b !== null) dosesKnown += 1;
+    }
+  }
+  if (mass === 0 && dosesKnown === 0) return null;
+  return {
+    lower,
+    upper,
+    coverage: mass > 0 ? known / mass : null,
+    items_total: parts.length,
+    items_covered: covered,
+    from_supplements: doses > 0
+      ? { lower: fromDoses, upper: fromDosesUpper, doses_total: doses, doses_covered: dosesKnown }
+      : null,
+  };
+}
 
 /**
  * An entry's or a meal's energy as a row prints it, or a macronutrient's
@@ -60,16 +122,6 @@ export function dayFigure(t: DailyTotal | null | undefined): string {
 }
 
 /**
- * How much of a plate ring can be drawn, in SVG path units out of 100.
- * Unknown intake and missing targets both leave the track neutral. Cap the
- * painted arc only, so the figure still reports the full amount logged.
- */
-export function plateProgress(total: DailyTotal | undefined, target: number | null): number | null {
-  if (!total || dayFigure(total) === "—" || target === null || target <= 0) return null;
-  return Math.min(100, 100 * total.lower / target);
-}
-
-/**
  * A sitting's subtotal, or null for none — by the day's rule, not a row's.
  *
  * A meal is a part of the day, so what holds for the day holds for it: a
@@ -82,33 +134,4 @@ export function plateProgress(total: DailyTotal | undefined, target: number | nu
 export function mealFigure(t: DailyTotal | null | undefined): string | null {
   if (t == null || t.coverage === null) return null;
   return rowFigure(t);
-}
-
-/**
- * How the day's protein, carbohydrate and fat split the energy the three of
- * them carry, in whole percents that add up to 100 — the bar under Today's
- * figure. A share of a whole, so it describes what the day was made of and
- * cannot be read as filling toward anything.
- *
- * At the general factors, 4, 4 and 9 kcal a gram, over what is accounted for
- * of each (its lower bound). Null when any of the three has no figure at all,
- * or none of them has any weight: a split with a part missing would be a
- * split of something else.
- */
-export function energyShares(
-  protein: DailyTotal | null | undefined,
-  carbs: DailyTotal | null | undefined,
-  fat: DailyTotal | null | undefined,
-): { protein: number; carbs: number; fat: number } | null {
-  const parts = [protein, carbs, fat];
-  if (parts.some((t) => t == null || t.coverage === null || stateOf(t) === "unknown")) return null;
-  const kcal = [parts[0]!.lower * 4, parts[1]!.lower * 4, parts[2]!.lower * 9];
-  const sum = kcal[0] + kcal[1] + kcal[2];
-  if (!(sum > 0)) return null;
-  // Largest remainder, so the three printed percents always add up to 100.
-  const exact = kcal.map((k) => (k / sum) * 100);
-  const whole = exact.map(Math.floor);
-  const order = exact.map((x, i) => [x - whole[i], i] as const).sort((a, b) => b[0] - a[0]);
-  for (let k = 0; k < 100 - (whole[0] + whole[1] + whole[2]); k++) whole[order[k][1]] += 1;
-  return { protein: whole[0], carbs: whole[1], fat: whole[2] };
 }

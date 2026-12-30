@@ -1,26 +1,24 @@
 import { useEffect, useState } from "react";
-import { ANY_FOOD, listBottles, listCustomFoods, listMeasures, listRecipes, listSupplements, listVessels } from "../api";
-import { BoardRow } from "../components/Board";
-import Sheet from "../components/Sheet";
-import Flap from "../components/Flap";
+import type { CSSProperties } from "react";
+import { ANY_FOOD, dayWord, listBottles, listCustomFoods, listMeasures, listRecipes, listSupplements, listVessels } from "../api";
+import { HomeList, KitchenError, useHomeJars } from "../components/AtHome";
 import Info from "../components/Info";
-import Jars, { potMeasure } from "../components/Jars";
-import { Rows, Thing } from "../components/KitchenArt";
-import ThinPot from "../components/ThinPot";
+import { Line, Panel } from "../components/Label";
+import { potHelpings, potLevel, potMeasure } from "../components/Pots";
 import ScreenHead from "../components/ScreenHead";
-import Unpack from "../components/Unpack";
-import { useHashSheet, useHashSheetValue } from "../lib/hashSheet";
-import { faded, guess, nameOf, shelvesOf, usedLine } from "../lib/kitchen";
-import { shortDate } from "../lib/pantry";
-import { pluralNoun } from "../lib/pieces";
-import { keyOf, useKitchen } from "../lib/useKitchen";
-import type { Measure } from "../types";
+import ThinPot from "../components/ThinPot";
+import { foodColour } from "../lib/foodColour";
+import { useHashSheet } from "../lib/hashSheet";
+import { useKitchen } from "../lib/useKitchen";
+import type { Cook, Measure } from "../types";
+import "./Kitchen.css";
 
 interface Props {
+  /** Given at the old address `#/kitchen`, which has no place name above it. */
   onBack?: () => void;
-  onOpenPantry: () => void;
-  onOpenFridge: () => void;
   onOpenJars: () => void;
+  /** One jar, on its figures. */
+  onOpenJar: (containerId: string) => void;
   onOpenPot: (cookId: string) => void;
   /** Add, opened on a pot, to serve from it. */
   onServePot: (cookId: string) => void;
@@ -31,34 +29,15 @@ interface Props {
   onOpenBottles: () => void;
 }
 
-/** A count that turns over when it changes, or a dash while it is being read. */
-const count = (n: number | undefined, id: string) =>
-  n === undefined ? "…" : <Flap value={String(n)} id={`kit-${id}`} />;
-
-const things = (n: number) => (n === 1 ? "1 thing" : `${n} things`);
-
-/**
- * The kitchen: the fridge with its pots as jars on a shelf, the pantry's
- * first shelf under it, each opening on everything in it. A pot's sheet
- * serves from it, loosens it with water, or adjusts it. Everything here fills
- * itself from cooking and logging.
- *
- * Under those, everything else you own: this is a tab now, and what used to
- * sit behind "More" as a separate Library is the list at its foot.
- */
+/** What is cooked, what is at home, and the things of your own both are made with. */
 export default function Kitchen(p: Props) {
   const k = useKitchen();
-  const { counts, pots } = k;
+  const { jars, error: jarsError } = useHomeJars();
   const put = useHashSheet("put", "away");
-  /** The pot whose sheet is open. In the hash, so Back closes it. */
-  const pot = useHashSheetValue("pot");
   const [measures, setMeasures] = useState<Measure[]>([]);
   useEffect(() => { listMeasures().then(setMeasures).catch(() => undefined); }, []);
-  const open = pots?.find((c) => c.id === pot.value) ?? null;
-  const measure = open ? potMeasure(open, measures) : null;
-  /* The pantry's first two rows: what was used last, and the door to the rest. */
-  const pantry = shelvesOf(k.foods ?? [], "pantry", k.today).flatMap((x) => x.items).slice(0, 9);
-  const [own, setOwn] = useState<Record<string, number>>({});
+
+  const [own, setOwn] = useState<Record<"recipes" | "foods" | "sups" | "vessels" | "bottles", number> | null>(null);
   const [ownError, setOwnError] = useState<string | null>(null);
   useEffect(() => {
     Promise.all([listRecipes(), listCustomFoods(), listSupplements(), listVessels(), listBottles()])
@@ -68,42 +47,36 @@ export default function Kitchen(p: Props) {
       }))
       .catch((e) => setOwnError(String(e)));
   }, []);
+  const ladles = measures.filter((m) => m.food === ANY_FOOD);
 
   return (
-    <div className="screen">
-      <ScreenHead title="Kitchen" onBack={p.onBack} action={<button className="btn btn--quiet" onClick={put.show}>Put away</button>} />
-      {(k.error ?? ownError) && <p className="alert" role="alert">{k.error ?? ownError}</p>}
+    <div className="screen screen--wide kitchen">
+      {p.onBack && <ScreenHead title="Kitchen" onBack={p.onBack} />}
+      <Panel title="Open pots" className="kitchen__pots">
+        <KitchenError kitchen={k} />
+        {k.pots === null ? !k.error && (
+          <div aria-busy="true" aria-label="Loading the pots"><div className="skel" /><div className="skel" /></div>
+        ) : k.pots.length === 0 ? (
+          <div className="empty">
+            <p>Cook a recipe and what is left of it is kept here, to serve from.</p>
+            <button type="button" className="key key--main" onClick={p.onOpenRecipes}>Choose a recipe</button>
+          </div>
+        ) : k.pots.map((c) => (
+          <OpenPot key={c.id} cook={c} measures={measures} ladle={ladles[0] ?? null} onChanged={() => void k.load()}
+            onServe={() => p.onServePot(c.id)} onAdjust={() => p.onOpenPot(c.id)} />
+        ))}
+      </Panel>
 
-      {/* The fridge: the pots, each a jar on the shelf. A tap is the pot's sheet. */}
-      <section className="shelf-tile" aria-labelledby="kit-fridge">
-        <div className="shelf-tile__head">
-          <h2 id="kit-fridge" className="sf-h">Fridge</h2>
-          <button className="link" onClick={p.onOpenFridge}>
-            {counts ? (counts.freezer > 0 ? `${counts.fridge}, and ${counts.freezer} frozen` : things(counts.fridge)) : "…"}
-          </button>
-        </div>
-        {pots && pots.length > 0
-          ? <Jars pots={pots} measures={measures} onOpen={(c) => pot.show(c.id)} />
-          : <p className="shelf-tile__none">No pots yet. Cook a recipe and it stands here.</p>}
-      </section>
+      <Panel title="At home" className="kitchen__home"
+        action={<button type="button" className="key key--sm" onClick={put.show}>Put away</button>}>
+        {jarsError && <p className="alert" role="alert">{jarsError}</p>}
+        <HomeList kitchen={k} jars={jars} start="pantry" fold onOpenPot={p.onOpenPot} onOpenJar={p.onOpenJar} />
+      </Panel>
 
-      <section className="shelf-tile" aria-labelledby="kit-pantry">
-        <div className="shelf-tile__head">
-          <h2 id="kit-pantry" className="sf-h">Pantry</h2>
-          <button className="link" onClick={p.onOpenPantry}>{counts ? things(counts.pantry) : "…"}</button>
-        </div>
-        {pantry.length > 0
-          ? <Rows items={pantry} per={3} render={(f, j) => (
-              <Thing key={keyOf(f)} j={j} art={guess(nameOf(f)).art} name={nameOf(f)} line={usedLine(f, k.today)}
-                old={faded(f, k.today)} onClick={p.onOpenPantry} />
-            )} />
-          : <p className="shelf-tile__none">Nothing put away yet.</p>}
-      </section>
-
-      <section>
-        <h2 className="kit__h">
-          Yours
-          <Info title="Where the figures come from">
+      <Panel className="kitchen__yours" title={
+        <>
+          Yours{" "}
+          <Info title="Reference data">
             <p>
               13,694 reference foods are bundled: USDA Foundation, SR Legacy and FNDDS, with
               Indian-name aliases so <em>urad dal</em> finds the right entry.
@@ -113,35 +86,69 @@ export default function Kitchen(p: Props) {
               Proportions follow INDB's recipes (Jaacks et al., 2024) where it has the dish.
             </p>
           </Info>
-        </h2>
-        <div className="tiles yours">
-          <BoardRow glyph="book" title="Recipes" sub="Dishes you cook again" figure={count(own.recipes, "recipes")} onClick={p.onOpenRecipes} />
-          <BoardRow glyph="tag" title="Foods you added" sub="Read off a pack" figure={count(own.foods, "foods")} onClick={p.onOpenCustomFoods} />
-          <BoardRow glyph="tablet" title="Supplements" sub="Taken by count" figure={count(own.sups, "sups")} onClick={p.onOpenSupplements} />
-          <BoardRow glyph="bowl" title="Bowls and ladles" sub="Weighed once" figure={count(own.vessels, "vessels")} onClick={p.onOpenVessels} />
-          <BoardRow glyph="drop" tone="water" title="Water bottles" sub="Weighed full once" figure={count(own.bottles, "bottles")} onClick={p.onOpenBottles} />
-          <BoardRow glyph="jar" title="Jars you weigh" sub="Salt, oil and the rest" onClick={p.onOpenJars} />
+        </>
+      }>
+        {ownError && <p className="alert" role="alert">{ownError}</p>}
+        <div className="lines">
+          <Line name="Recipes" figure={own?.recipes} onClick={p.onOpenRecipes} />
+          <Line name="Foods you added" figure={own?.foods} onClick={p.onOpenCustomFoods} />
+          <Line name="Supplements" figure={own?.sups} onClick={p.onOpenSupplements} />
+          <Line name="Bowls and ladles" figure={own && own.vessels + ladles.length} onClick={p.onOpenVessels} />
+          <Line name="Water bottles" figure={own?.bottles} onClick={p.onOpenBottles} />
+          <Line name="Jars you weigh" figure={jarsError ? null : jars?.length} onClick={p.onOpenJars} />
         </div>
-      </section>
-
-      <Sheet open={open !== null} onClose={pot.hide} title={open?.name ?? ""}>
-        {open && (
-          <div className="potsheet">
-            <p className="amount__note">
-              Cooked {shortDate(open.cooked_on)}, about {Math.round(open.remaining_g).toLocaleString()} g left
-              {measure ? `, about ${Math.floor(open.remaining_g / measure.grams)} ${pluralNoun(measure.noun)}` : ""}.
-            </p>
-            <ThinPot cook={open} ladle={measures.find((m) => m.food === ANY_FOOD) ?? null}
-              onChange={() => void k.load()} onError={setOwnError}
-              actions={[
-                { label: "Serve some", glyph: "bowl", onClick: () => p.onServePot(open.id) },
-                { label: "Adjust", glyph: "pencil", onClick: () => p.onOpenPot(open.id) },
-              ]} />
-          </div>
-        )}
-      </Sheet>
-
-      <Unpack open={put.open} onClose={put.hide} foods={k.foods ?? []} today={k.today} counts={counts} onChanged={k.load} />
+      </Panel>
     </div>
+  );
+}
+
+/** Marks closer than this many to a pot would run together. */
+const MOST_MARKS = 30;
+
+/**
+ * One pot: what is left of it, as a figure and as a level in its own colour
+ * marked off in helpings, and everything that can be done with it. Water
+ * stirred in is the part of the level that is water.
+ */
+function OpenPot(p: {
+  cook: Cook;
+  measures: Measure[];
+  ladle: Measure | null;
+  onServe: () => void;
+  onAdjust: () => void;
+  onChanged: () => void;
+}) {
+  const c = p.cook;
+  const [error, setError] = useState<string | null>(null);
+  const made = (c.weighed_yield_g ?? c.expected_yield_g) + c.water_g;
+  const measure = potMeasure(c, p.measures);
+  const helpings = measure && c.remaining_g > 0 && c.remaining_g < measure.grams
+    ? `under 1 ${measure.noun}` : potHelpings(c, p.measures);
+  const marks = measure && made / measure.grams <= MOST_MARKS
+    ? Array.from({ length: Math.ceil(c.remaining_g / measure.grams) - 1 }, (_, i) => ((i + 1) * measure.grams / made) * 100)
+    : [];
+  return (
+    <article className="pan" style={{ "--food": foodColour(c.name), "--level": `${potLevel(c) * 100}%` } as CSSProperties}>
+      <div className="pan__head">
+        <h3 className="pan__name">{c.name}<small>Cooked {dayWord(c.cooked_on)}</small></h3>
+        <p className="pan__left fig">{Math.round(c.remaining_g).toLocaleString()}<small> g</small></p>
+      </div>
+      <div className="pan__level" aria-hidden>
+        <i className="pan__fill">
+          {c.water_g > 0 && <i className="pan__water" style={{ width: `${(1 - 1 / c.thin) * 100}%` }} />}
+        </i>
+        {marks.map((x) => <i key={x} className="pan__mark" style={{ left: `${x}%` }} />)}
+      </div>
+      <p className="pan__foot">
+        <span>{helpings && `About ${helpings} left`}</span>
+        <span className="tnum">of {Math.round(made).toLocaleString()} g</span>
+      </p>
+      <ThinPot cook={c} ladle={p.ladle} onChange={() => { setError(null); p.onChanged(); }} onError={setError}
+        actions={[
+          { label: "Serve", main: true, onClick: p.onServe },
+          { label: "Adjust", onClick: p.onAdjust },
+        ]} />
+      {error && <p className="alert" role="alert">{error}</p>}
+    </article>
   );
 }

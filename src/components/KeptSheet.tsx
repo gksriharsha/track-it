@@ -1,10 +1,10 @@
 import { useState } from "react";
 import { finishKitchenFood, moveKitchenFood } from "../api";
-import { nameOf, placeOf, refOf, usedLine } from "../lib/kitchen";
-import type { KitchenFood, Place } from "../types";
+import { FADE, faded, nameOf, placeOf, refOf, usedLine } from "../lib/kitchen";
+import type { KitchenFood } from "../types";
+import { PLACES } from "./AtHome";
+import { Field } from "./Label";
 import Sheet from "./Sheet";
-
-const PLACES: [Place, string][] = [["pantry", "Pantry"], ["fridge", "Fridge"], ["freezer", "Freezer"]];
 
 /**
  * One thing at home: where it is, and that it is finished. Both optional;
@@ -28,22 +28,25 @@ export default function KeptSheet(p: { food: KitchenFood | null; today: string; 
   return (
     <Sheet open={f !== null} onClose={p.onClose} title={f ? nameOf(f) : ""}>
       {f && (
-        <div className="kept-sheet">
-          <p className="kept-sheet__when">{usedLine(f, p.today)}</p>
-          <div className="chips" role="group" aria-label="Where it is">
-            {PLACES.map(([place, label]) => (
-              <button
-                key={place}
-                className="chip"
-                aria-pressed={placeOf(f) === place}
-                onClick={() => act(() => moveKitchenFood(refOf(f), f.description, place), false)}
-              >
-                {label}
-              </button>
-            ))}
+        <div className="sheet__stack">
+          <p className="note">
+            {usedLine(f, p.today)}{faded(f, p.today) && `, over ${FADE[placeOf(f)]} days ago, so it is greyed back`}
+          </p>
+          <div className="fields">
+            <Field label="Where it is" group tall>
+              <div className="keys kept__places">
+                {PLACES.map(([place, label]) => (
+                  <button key={place} type="button" className="keys__k" aria-pressed={placeOf(f) === place}
+                    onClick={() => act(() => moveKitchenFood(refOf(f), f.description, place), false)}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </Field>
           </div>
           {error && <p className="alert" role="alert">{error}</p>}
-          <button className="btn btn--quiet" onClick={() => act(() => finishKitchenFood(refOf(f), f.description, p.today), true)}>
+          <button type="button" className="key key--main key--wide"
+            onClick={() => act(() => finishKitchenFood(refOf(f), f.description, p.today), true)}>
             Finished
           </button>
         </div>

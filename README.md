@@ -98,5 +98,5 @@ but is not yet packaged — [`docs/ci.md`](docs/ci.md) explains all three and wh
 
 ## Status
 
-Early. Version 0.1.0, single-user, and built for one person's actual daily use
+Version 1.0.0. Single-user, and built for one person's actual daily use
 rather than for general release.

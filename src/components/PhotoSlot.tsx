@@ -4,6 +4,8 @@ import { useCameraRoute } from "../lib/camera";
 import { useHashSheet } from "../lib/hashSheet";
 import CameraCapture from "./CameraCapture";
 import type { ScanKind } from "./CameraCapture";
+import Sheet from "./Sheet";
+import "./Camera.css";
 
 interface Props {
   scanKind: Exclude<ScanKind, "barcode">;
@@ -46,10 +48,9 @@ const CAN_STREAM =
  * One photo of the pack, taken or picked, downscaled, and stored by the backend.
  *
  * Two ways in, and both are needed. The file input is the fallback and the way a
- * photo already on disk gets in; on Android its `capture` attribute hands the job
- * to the camera app. The live camera is the way to photograph a panel you are
- * still holding, because it can say whether the frame is readable BEFORE the
- * shutter — which the camera app cannot.
+ * photo already on disk gets in. The live camera is the way to photograph a panel
+ * you are still holding, because it can say whether the frame is readable BEFORE
+ * the shutter — which the camera app cannot.
  */
 export default function PhotoSlot(p: Props) {
   const file = useRef<HTMLInputElement>(null);
@@ -67,10 +68,9 @@ export default function PhotoSlot(p: Props) {
     slot's kind: an editor holds two slots, and a shared key would have one
     slot's button open the other's view as well — or a second live camera.
 
-    Neither listens for Escape here. For the full-size view, App's Escape
-    takes the entry away, and a listener here as well would close it twice,
-    the second time closing the editor. The camera's Escape is CameraCapture's
-    own: it takes the key before App sees it and closes the lens once.
+    Neither listens for Escape here. `Sheet` and `CameraCapture` each take the
+    key before App sees it, and a listener here as well would close twice, the
+    second time closing the editor.
   */
   const view = useHashSheet("photo", `slot-${p.scanKind}`);
   const cam = useCameraRoute(`slot-${p.scanKind}`);
@@ -162,97 +162,45 @@ export default function PhotoSlot(p: Props) {
   const has = preview !== null;
 
   return (
-    <div className="pslot">
-      <div className="pslot__head">
-        <span className="group__name">{p.label}</span>
-        {p.name && (
-          <button className="link" type="button" onClick={remove}>
-            Remove
+    <div className={`shot${has ? " has-photo" : ""}`} role="group" aria-label={p.label}>
+      {has && (
+        <button className="shot__pic" type="button" aria-label={`Open the ${p.label.toLowerCase()} full size`}
+          onClick={() => {
+            setZoom(false);
+            view.show();
+          }}>
+          <img src={preview} alt="" />
+        </button>
+      )}
+      <div>
+        <span className="shot__name">{p.label}</span>
+        <span className="shot__hint">{has ? "Press it to see it full size." : p.hint}</span>
+      </div>
+      <div className="shot__keys">
+        {CAN_STREAM && (
+          <button className="key key--sm" type="button" onClick={() => cam.openCam()} disabled={busy}>
+            {has ? "Take again" : "Use the camera"}
           </button>
+        )}
+        <button className="key key--sm" type="button" onClick={() => file.current?.click()} disabled={busy || loading}>
+          {busy ? "Saving…" : loading ? "Opening…" : has ? "Replace" : "Choose a photo"}
+        </button>
+        {p.name && (
+          <button className="key key--sm key--danger" type="button" onClick={remove}>Remove</button>
         )}
       </div>
 
-      {has ? (
-        <>
-          <button
-            className="pslot__shot"
-            type="button"
-            onClick={() => {
-              setZoom(false);
-              view.show();
-            }}
-            aria-label={`Open the ${p.label.toLowerCase()} full size`}
-          >
-            <img src={preview} alt={p.label} />
-          </button>
-          <div className="pslot__acts">
-            {CAN_STREAM && (
-              <button
-                className="btn btn--quiet pslot__btn"
-                type="button"
-                onClick={() => cam.openCam()}
-                disabled={busy}
-              >
-                Use the camera
-              </button>
-            )}
-            <button
-              className="btn btn--quiet pslot__btn"
-              type="button"
-              onClick={() => file.current?.click()}
-              disabled={busy}
-            >
-              {busy ? "Saving…" : "Replace"}
-            </button>
-            <span className="pslot__hint">Tap it to read it full size while you type.</span>
-          </div>
-        </>
-      ) : (
-        <>
-          <button
-            className="pslot__drop"
-            type="button"
-            onClick={() => file.current?.click()}
-            disabled={busy || loading}
-          >
-            <span className="pslot__take">
-              {busy ? "Saving…" : loading ? "Opening…" : "Add a photo"}
-            </span>
-            <span className="pslot__hint">{p.hint}</span>
-          </button>
-          {CAN_STREAM && (
-            <div className="pslot__acts">
-              <button
-                className="btn btn--quiet pslot__btn"
-                type="button"
-                onClick={() => cam.openCam()}
-                disabled={busy}
-              >
-                Use the camera
-              </button>
-              <span className="pslot__hint">Shows if the print is readable first.</span>
-            </div>
-          )}
-        </>
-      )}
+      {error && <p className="alert shot__err" role="alert">{error}</p>}
 
-      {error && (
-        <p className="alert pslot__err" role="alert">
-          {error}
-        </p>
-      )}
-
-      {/* The file route, kept for both jobs it does: picking a photo already on
-          disk, and standing in when the camera is refused. `capture` asks Android
-          for the camera app; desktop ignores it and opens the file picker. */}
+      {/* `capture` sends Android straight to its camera app, with no way to pick
+          a photo already taken, so it is set only where the live camera is not
+          there to take one. */}
       <input
         ref={file}
-        className="pslot__file"
         type="file"
         accept="image/*"
-        capture="environment"
-        tabIndex={-1}
-        aria-hidden="true"
+        capture={CAN_STREAM ? undefined : "environment"}
+        hidden
         onChange={(e) => {
           const f = e.target.files?.[0];
           // Cleared so picking the same file twice still fires a change.
@@ -266,31 +214,21 @@ export default function PhotoSlot(p: Props) {
           scanKind={p.scanKind}
           onCapture={captured}
           onCancel={cam.closeCam}
-          /* This slot has always had a picker; the failure panel simply never
-             had a way to reach it, so its own advice made the user go and find
-             the button themselves. */
           onPickInstead={() => { cam.closeCam(); file.current?.click(); }}
         />
       )}
 
-      {view.open && has && (
-        <div className="pview" role="dialog" aria-modal="true" aria-label={p.label}>
-          <div className="pview__bar">
-            <span className="pview__name">{p.label}</span>
-            {/* Fitted to the screen a panel's small print is often still small. Actual
-                size lets the pane scroll under it instead. */}
-            <button className="btn btn--quiet pview__btn" type="button" onClick={() => setZoom(!zoom)}>
-              {zoom ? "Fit" : "Actual size"}
-            </button>
-            <button className="btn btn--quiet pview__btn" type="button" onClick={view.hide} autoFocus>
-              Close
-            </button>
+      {/* Fitted to the screen a panel's small print is often still small. Actual
+          size lets the sheet scroll over it instead. */}
+      <Sheet open={view.open && has} onClose={view.hide} title={p.label} size="full"
+        head={
+          <div className="keys">
+            <button type="button" className="keys__k" aria-pressed={!zoom} onClick={() => setZoom(false)}>Fit</button>
+            <button type="button" className="keys__k" aria-pressed={zoom} onClick={() => setZoom(true)}>Actual size</button>
           </div>
-          <div className={`pview__body${zoom ? " is-zoom" : ""}`}>
-            <img src={preview} alt={p.label} />
-          </div>
-        </div>
-      )}
+        }>
+        {preview && <img className={`shot__full${zoom ? " is-zoom" : ""}`} src={preview} alt={p.label} />}
+      </Sheet>
     </div>
   );
 }

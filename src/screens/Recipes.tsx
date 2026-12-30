@@ -2,10 +2,27 @@ import { useCallback, useEffect, useState } from "react";
 import { deleteRecipe, listRecipes } from "../api";
 import RecipeBuilder from "./RecipeBuilder";
 import { useHashSheetValue } from "../lib/hashSheet";
-import { plural } from "../lib/nutrient";
-import type { Recipe } from "../types";
-import { AddRow, BoardRow, RowSheet, useFresh } from "../components/Board";
+import { pct, plural } from "../lib/nutrient";
+import type { Recipe, RecipeIngredient } from "../types";
+import { Plus } from "../components/Dock";
+import { ingredientColours, shownG, Strip } from "../components/IngredientDial";
+import { ActionSheet, Panel, useFresh } from "../components/Label";
 import ScreenHead from "../components/ScreenHead";
+import Tape from "../components/Tape";
+import { Total } from "../components/WeightField";
+import "./Cooking.css";
+
+/** Ingredients named on a recipe's line; the rest are counted. */
+const NAMED = 3;
+
+const known = (i: RecipeIngredient) => i.fdc_id !== null || i.custom_food_id !== null;
+
+/** A recipe's lines heaviest first, and the colour each has on the list and on its sheet alike. */
+function drawn(r: Recipe) {
+  const lines = [...r.ingredients].sort((a, b) => b.raw_g - a.raw_g);
+  const colours = ingredientColours(lines.map((i) => ({ name: i.description, known: known(i) })));
+  return { lines, colourOf: new Map(lines.map((i, n) => [i.id, colours[n]])) };
+}
 
 /**
  * Saved recipes. A recipe is stored as ingredients in proportion rather than as
@@ -28,8 +45,8 @@ export default function Recipes(p: Props) {
   const [recipes, setRecipes] = useState<Recipe[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  // One history entry for a row and the editor it opens. Changing the
-  // value replaces the row, so Back and Save both land on the list.
+  // One history entry for a recipe and the editor it opens. Changing the
+  // value replaces the entry, so Back and Save both land on the list.
   const builder = useHashSheetValue("builder");
   const create = () => builder.show("new");
 
@@ -56,11 +73,10 @@ export default function Recipes(p: Props) {
     }
   }
 
-  const list = recipes;
   const route = builder.value;
-  const picked = list.find((r) => route === `view:${r.id}`);
-  const source = list.find((r) => route === `edit:${r.id}` || route === `copy:${r.id}`);
-  const fresh = useFresh(list.map((r) => `${r.id}:${r.revision}`));
+  const picked = recipes.find((r) => route === `view:${r.id}`);
+  const source = recipes.find((r) => route === `edit:${r.id}` || route === `copy:${r.id}`);
+  const fresh = useFresh(recipes.map((r) => `${r.id}:${r.revision}`));
 
   if (route === "new" || source) {
     return (
@@ -79,65 +95,111 @@ export default function Recipes(p: Props) {
 
   return (
     <div className="screen">
-      <ScreenHead title="Recipes" onBack={p.onBack} />
+      <ScreenHead title="Recipes" onBack={p.onBack}
+        action={recipes.length > 0 && <button type="button" className="key key--sm" onClick={create}><Plus size={14} /> New recipe</button>} />
 
       {error && <p className="alert" role="alert">{error}</p>}
 
       {loading ? (
-        <div className="tiles">
-          {[0, 1, 2].map((i) => <div className="tile" key={i}><div className="skel skel--row" style={{ width: `${70 - i * 12}%` }} /></div>)}
+        <div aria-busy="true" aria-label="Loading recipes">
+          {[0, 1, 2].map((i) => <div className="skel" key={i} style={{ width: `${70 - i * 12}%` }} />)}
         </div>
-      ) : list.length === 0 ? (
+      ) : recipes.length === 0 ? (!error && (
         <div className="empty">
           <h3>No recipes yet</h3>
           <p>Save a dish you cook often, and log a bowl of it without weighing each ingredient.</p>
-          <button className="btn" onClick={create}>Build your first recipe</button>
+          <button type="button" className="key key--main" onClick={create}>Write a recipe</button>
         </div>
-      ) : (
-        <div className="tiles" aria-label="Saved recipes">
-          {list.map((r) => (
-            <BoardRow key={r.id} glyph="pot" tone="cook" fresh={fresh.has(`${r.id}:${r.revision}`)}
-              title={r.name}
-              sub={r.ingredients.slice(0, 3).map((i) => i.description).join(", ")
-                + (r.ingredients.length > 3 ? ` +${r.ingredients.length - 3}` : "")}
-              // The written batch, not a promise about the next one.
-              figure={Math.round(r.yield_g).toLocaleString()} unit="g"
-              onClick={() => builder.show(`view:${r.id}`)} />
+      )) : (
+        <ul className="ck-recipes" aria-label="Saved recipes">
+          {recipes.map((r) => (
+            <RecipeLine key={r.id} recipe={r} fresh={fresh.has(`${r.id}:${r.revision}`)}
+              onOpen={() => builder.show(`view:${r.id}`)} onCook={() => p.onCook(r.id)} />
           ))}
-          <AddRow label="New recipe" onClick={create} />
-        </div>
+        </ul>
       )}
 
-      <RowSheet open={!!picked} onClose={builder.hide} title={picked?.name ?? ""}
+      <ActionSheet open={!!picked} onClose={builder.hide} title={picked?.name ?? ""}
         actions={picked ? [
           // The primary action on a recipe is to cook it. Logging straight off
           // the written batch is still there in Add food.
-          { label: "Cook this", glyph: "pot", onClick: () => p.onCook(picked.id) },
-          { label: "Edit", glyph: "pencil", onClick: () => builder.show(`edit:${picked.id}`) },
-          { label: "Duplicate", glyph: "copy", onClick: () => builder.show(`copy:${picked.id}`) },
-          { label: "Delete", glyph: "bin", danger: true, onClick: () => { builder.hide(); remove(picked.id, picked.name); } },
+          { label: "Cook this", onClick: () => p.onCook(picked.id) },
+          { label: "Edit", onClick: () => builder.show(`edit:${picked.id}`) },
+          { label: "Duplicate", onClick: () => builder.show(`copy:${picked.id}`) },
+          { label: "Delete", danger: true, onClick: () => { builder.hide(); remove(picked.id, picked.name); } },
         ] : []}>
-        {picked && (
-          <div className="info__body" style={{ marginBottom: "var(--s4)" }}>
-            {/* The servings count is shown only where the user gave one, and
-                reads as their note rather than a property of the dish: never
-                write `?? 4` here to make the sentence tidier. */}
-            <p className="tnum">
-              Comes out at {Math.round(picked.yield_g).toLocaleString()} g,{" "}
-              {plural(picked.ingredients.length, "ingredient")}
-              {picked.ingredients.some((i) => i.optional) && `, ${picked.ingredients.filter((i) => i.optional).length} optional`}
-              {picked.servings !== null && `, usually feeds ${picked.servings}`}.
-            </p>
-            <p>{picked.ingredients.map((i) => i.description).join(", ")}</p>
-            {picked.ingredients.some((i) => i.fdc_id === null && i.custom_food_id === null) && (
-              <p>
-                {plural(picked.ingredients.filter((i) => i.fdc_id === null && i.custom_food_id === null).length, "ingredient")} without
-                composition data, so what they add counts as unmeasured.
-              </p>
-            )}
-          </div>
-        )}
-      </RowSheet>
+        {picked && <Written recipe={picked} />}
+      </ActionSheet>
     </div>
   );
 }
+
+/** A recipe on the list: its proportions as one strip, and the key that cooks it. */
+function RecipeLine({ recipe: r, fresh, onOpen, onCook }: {
+  recipe: Recipe;
+  fresh: boolean;
+  onOpen: () => void;
+  onCook: () => void;
+}) {
+  const { lines, colourOf } = drawn(r);
+  return (
+    <li className={fresh ? "ck-recipe is-fresh" : "ck-recipe"}>
+      <button type="button" className="ck-recipe__open" aria-haspopup="dialog" onClick={onOpen}>
+        <span className="ck-recipe__name">{r.name}</span>
+        {/* The written batch, not a promise about the next one. */}
+        <span className="line__sub tnum">Comes out at {Math.round(r.yield_g).toLocaleString()} g, {plural(lines.length, "ingredient")}</span>
+        <Strip parts={lines.map((i) => ({ colour: colourOf.get(i.id)!, grams: i.raw_g }))} />
+        <span className="ck-recipe__in">
+          {lines.slice(0, NAMED).map((i) => (
+            <span key={i.id}><i aria-hidden style={{ background: colourOf.get(i.id) }} />{brief(i.description)}</span>
+          ))}
+          {lines.length > NAMED && <span>and {lines.length - NAMED} more</span>}
+        </span>
+      </button>
+      <button type="button" className="key ck-recipe__cook" aria-label={`Cook ${r.name}`} onClick={onCook}>Cook</button>
+    </li>
+  );
+}
+
+/** A recipe as written: what goes in on a tape by raw weight, and what it comes out at. */
+function Written({ recipe: r }: { recipe: Recipe }) {
+  const rawG = r.ingredients.reduce((a, i) => a + i.raw_g, 0);
+  const { colourOf } = drawn(r);
+  const unknown = r.ingredients.filter((i) => !known(i)).length;
+  return (
+    <div>
+      <Panel title="Goes in, raw" figure={shownG(rawG)} unit="g">
+        <div className="ck-made">
+          <Tape items={r.ingredients.map((i) => ({ id: i.id, colour: colourOf.get(i.id)!, value: i.raw_g }))}>
+            {r.ingredients.map((i) => (
+              <div className="line" data-tape={i.id} key={i.id}>
+                <span>
+                  <span className="line__name">{i.description}</span>
+                  <span className="line__sub tnum">
+                    {[rawG > 0 && pct(i.raw_g / rawG), i.optional && "optional", i.to_taste && "to taste",
+                      !known(i) && "no composition data"].filter(Boolean).join(", ")}
+                  </span>
+                </span>
+                <span className="line__fig fig">{shownG(i.raw_g)}<small> g</small></span>
+              </div>
+            ))}
+          </Tape>
+        </div>
+      </Panel>
+      {/* The servings count is shown only where the user gave one, and
+          reads as their note rather than a property of the dish: never
+          write `?? 4` here to make the sentence tidier. */}
+      <Total name="Comes out at" figure={Math.round(r.yield_g).toLocaleString()}
+        sub={r.servings !== null && `Usually feeds ${r.servings}`} />
+      {unknown > 0 && (
+        <p className="panel__note">
+          {plural(unknown, "ingredient")} without composition data, so what {unknown === 1 ? "it adds" : "they add"} counts
+          as unmeasured.
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** Enough of a reference name to know it by: "Tomatoes, red" of "Tomatoes, red, ripe, raw, year round average". */
+const brief = (description: string) => description.split(/, /).slice(0, 2).join(", ");

@@ -1152,6 +1152,11 @@ pub struct LogEntry {
     /// What was eaten, in grams. `None` for a supplement and for nothing else —
     /// a dose is counted, not weighed. Never read this as `0`.
     pub grams: Option<f64>,
+    /// The grams are the importer's placeholder ([`NOMINAL_G`]) and not a
+    /// weight: the spreadsheet row gave none. The sums run on them; no screen
+    /// may print them.
+    #[serde(default)]
+    pub nominal_g: bool,
     /// The dose taken, counted in the supplement's own unit noun. `Some` for a
     /// supplement and `None` for everything else.
     pub units: Option<f64>,
@@ -5749,7 +5754,7 @@ pub fn day(conn: &Connection, logged_on: &str) -> Result<Vec<LogEntry>, String> 
             "SELECT e.id, e.logged_on, e.meal, e.source_kind, e.fdc_id, e.recipe_id,
                     e.custom_food_id, e.description, e.grams, e.gross_g, e.tare_g, e.tare_note,
                     e.supplement_id, e.units, e.origin, e.cuisine, e.bottle_id, e.cook_id,
-                    b.empty_g, b.full_g, b.volume_ml, e.ml, e.pieces, e.piece_noun, {}
+                    b.empty_g, b.full_g, b.volume_ml, e.ml, e.pieces, e.piece_noun, {}, {}
              FROM log_entries e
              LEFT JOIN bottles b ON b.id = e.bottle_id
              LEFT JOIN custom_foods cf ON cf.id = e.custom_food_id
@@ -5757,6 +5762,7 @@ pub fn day(conn: &Connection, logged_on: &str) -> Result<Vec<LogEntry>, String> 
              -- Arranged by hand first, in that order; then as logged.
              ORDER BY e.position IS NULL, e.position, e.created_at, e.rowid",
             custom_origin_columns(),
+            nominal_weight("cf"),
         ))
         .map_err(|e| e.to_string())?;
     let rows = stmt
@@ -5784,6 +5790,7 @@ pub fn day(conn: &Connection, logged_on: &str) -> Result<Vec<LogEntry>, String> 
                 // As `f64` this would be an InvalidColumnType that fails the
                 // WHOLE day rather than the one entry.
                 grams: r.get(8)?,
+                nominal_g: r.get(26)?,
                 gross_g: r.get(9)?,
                 tare_g: r.get(10)?,
                 tare_note: r.get(11)?,
@@ -6042,7 +6049,8 @@ pub struct LoggedDay {
     /// Mass of FOOD logged. A supplement contributes none because it carries
     /// no mass at all, and water is subtracted out on purpose even though it
     /// does — a bottle is not a dish, so this stays the mass of what was
-    /// eaten, not of everything that was weighed.
+    /// eaten, not of everything that was weighed. An imported row with no
+    /// weight adds none, rather than its placeholder.
     pub grams: f64,
     /// Entries that were an actual dish: food, a recipe, or a custom food.
     /// Zero means the day holds only supplements and/or water, which is a
@@ -6097,17 +6105,18 @@ pub fn logged_days_between(
     to: &str,
 ) -> Result<Vec<LoggedDay>, String> {
     let mut stmt = conn
-        .prepare(
-            "SELECT logged_on,
+        .prepare(&format!(
+            "SELECT e.logged_on,
                     COUNT(*),
-                    COALESCE(SUM(CASE WHEN source_kind = 'water' THEN 0.0 ELSE grams END), 0.0),
-                    SUM(CASE WHEN source_kind IN ('supplement','water') THEN 0 ELSE 1 END),
-                    SUM(CASE WHEN source_kind = 'supplement' THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN source_kind = 'water' THEN 1 ELSE 0 END)
-             FROM log_entries
-             WHERE logged_on BETWEEN ?1 AND ?2 AND deleted_at IS NULL
-             GROUP BY logged_on ORDER BY logged_on",
-        )
+                    COALESCE(SUM(CASE WHEN e.source_kind = 'water' OR {} THEN 0.0 ELSE e.grams END), 0.0),
+                    SUM(CASE WHEN e.source_kind IN ('supplement','water') THEN 0 ELSE 1 END),
+                    SUM(CASE WHEN e.source_kind = 'supplement' THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN e.source_kind = 'water' THEN 1 ELSE 0 END)
+             FROM log_entries e LEFT JOIN custom_foods cf ON cf.id = e.custom_food_id
+             WHERE e.logged_on BETWEEN ?1 AND ?2 AND e.deleted_at IS NULL
+             GROUP BY e.logged_on ORDER BY e.logged_on",
+            nominal_weight("cf"),
+        ))
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map(rusqlite::params![from, to], |r| {
@@ -6452,6 +6461,17 @@ impl CustomFood {
 fn home_estimate(alias: &str) -> String {
     // IS gives a definite false for NULL, including in the importer's NOT.
     format!("({alias}.import_only IS 1 AND {alias}.serving_pieces IS NULL AND {alias}.serving_label IS '{HOME_ESTIMATE}')")
+}
+
+/// The mass a food is given when nobody said what it weighed, so that figures
+/// kept per 100 g come out as they were typed.
+pub(crate) const NOMINAL_G: f64 = 100.0;
+
+/// A spreadsheet row, whose mass is [`NOMINAL_G`] because the file gave none.
+/// A restaurant dish is counted by the portion and a home estimate is weighed,
+/// so neither is one. False for a missing food, as `IS` gives for NULL.
+fn nominal_weight(alias: &str) -> String {
+    format!("({alias}.import_only IS 1 AND {alias}.serving_pieces IS NULL AND {alias}.serving_label IS NULL AND {alias}.serving_g IS {NOMINAL_G:.1})")
 }
 
 fn estimated_dish(alias: &str) -> String {
@@ -8493,10 +8513,11 @@ pub fn entry_by_id(conn: &Connection, id: &str) -> Result<LogEntry, String> {
             "SELECT e.id, e.logged_on, e.meal, e.source_kind, e.fdc_id, e.recipe_id, e.custom_food_id,
                     e.description, e.grams, e.gross_g, e.tare_g, e.tare_note,
                     e.supplement_id, e.units, e.origin, e.cuisine, e.bottle_id, e.cook_id,
-                    e.ml, e.pieces, e.piece_noun, {}
+                    e.ml, e.pieces, e.piece_noun, {}, {}
              FROM log_entries e LEFT JOIN custom_foods cf ON cf.id = e.custom_food_id
              WHERE e.id = ?1",
             custom_origin_columns(),
+            nominal_weight("cf"),
         ))
         .map_err(|e| e.to_string())?;
     stmt.query_row([id], |r| {
@@ -8515,6 +8536,7 @@ pub fn entry_by_id(conn: &Connection, id: &str) -> Result<LogEntry, String> {
             description: r.get(7)?,
             name: None,
             grams: r.get(8)?,
+            nominal_g: r.get(23)?,
             gross_g: r.get(9)?,
             tare_g: r.get(10)?,
             tare_note: r.get(11)?,
@@ -9128,6 +9150,14 @@ pub struct Applied {
     /// over a fridge that is missing a pot is the same failure as a nutrient bar
     /// drawn at zero because nobody measured it.
     pub still_held: usize,
+    /// What it wrote, as spans of OUR `row_version.seq`: after the first, up to
+    /// and including the second. The peer gave us these, so it has them.
+    pub given: Vec<(i64, i64)>,
+}
+
+/// Whether a row at `seq` is one a peer gave us. See [`Applied::given`].
+pub fn was_given(given: &[(i64, i64)], seq: i64) -> bool {
+    given.iter().any(|&(after, upto)| seq > after && seq <= upto)
 }
 
 impl Applied {
@@ -9142,6 +9172,7 @@ impl Applied {
         self.held += other.held;
         self.released += other.released;
         self.still_held = other.still_held;
+        self.given.extend_from_slice(&other.given);
     }
 }
 
@@ -9651,6 +9682,12 @@ pub fn apply_batch(
     tx.execute("UPDATE sync_control SET applying = 1", [])
         .map_err(|e| e.to_string())?;
 
+    let head = |tx: &Connection| -> Result<i64, String> {
+        tx.query_row("SELECT COALESCE(MAX(seq), 0) FROM row_version", [], |r| r.get(0))
+            .map_err(|e| e.to_string())
+    };
+    let before = head(&tx)?;
+
     let mut out = Applied::default();
     for r in rows {
         match take_one(&tx, r, false)? {
@@ -9667,6 +9704,10 @@ pub fn apply_batch(
     // local copy won rather than in the figure the screen calls "came back".
     out.kept += beaten;
     out.still_held = still;
+    let after = head(&tx)?;
+    if after > before {
+        out.given.push((before, after));
+    }
 
     let now = now_iso(&tx)?;
     tx.execute(
@@ -9700,10 +9741,35 @@ pub fn apply_batch(
 /// Monotonic: `acked_through = MAX(acked_through, ?2)`. An ack that went
 /// backwards would make `queued_for_peers` invent a backlog that has already
 /// been delivered.
-pub fn note_ack(conn: &Connection, peer_device_id: &str, acked_through: i64) -> Result<(), String> {
+///
+/// `given` is what the peer sent in the same session. Applying a row puts it at
+/// the head of our feed, past anything the peer could have acknowledged, so
+/// without this the changes it had just given us were counted as ones it was
+/// still waiting for. The mark moves over those rows and stops at the first it
+/// did not give. Nothing decides what to send by this mark, only what to count.
+pub fn note_ack(
+    conn: &Connection,
+    peer_device_id: &str,
+    acked_through: i64,
+    given: &[(i64, i64)],
+) -> Result<(), String> {
+    let mut reached = acked_through;
+    if !given.is_empty() {
+        let mut stmt = conn
+            .prepare("SELECT seq FROM row_version WHERE seq > ?1 ORDER BY seq")
+            .map_err(|e| e.to_string())?;
+        let mut rows = stmt.query([acked_through]).map_err(|e| e.to_string())?;
+        while let Some(r) = rows.next().map_err(|e| e.to_string())? {
+            let seq = r.get(0).map_err(|e| e.to_string())?;
+            if !was_given(given, seq) {
+                break;
+            }
+            reached = seq;
+        }
+    }
     conn.execute(
         "UPDATE peers SET acked_through = MAX(acked_through, ?2) WHERE device_id = ?1",
-        rusqlite::params![peer_device_id, acked_through],
+        rusqlite::params![peer_device_id, reached],
     )
     .map_err(|e| e.to_string())?;
     Ok(())
@@ -9817,6 +9883,8 @@ pub struct PeerDial {
     /// How far through THEIR feed this device has got, which is what a pull
     /// addressed to them has to carry.
     pub applied_through: i64,
+    /// How far through OUR feed they are known to have got.
+    pub acked_through: i64,
 }
 
 fn peer_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<PeerDial> {
@@ -9827,10 +9895,12 @@ fn peer_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<PeerDial> {
         last_addr: r.get(3)?,
         last_port: r.get::<_, Option<i64>>(4)?.map(|p| p as u16),
         applied_through: r.get(5)?,
+        acked_through: r.get(6)?,
     })
 }
 
-const PEER_DIAL_COLS: &str = "device_id, name, static_pk, last_addr, last_port, applied_through";
+const PEER_DIAL_COLS: &str =
+    "device_id, name, static_pk, last_addr, last_port, applied_through, acked_through";
 
 /// Every device this one should try to reach, in a stable order.
 ///
@@ -15326,14 +15396,30 @@ mod tests {
         let head: i64 = c
             .query_row("SELECT MAX(seq) FROM row_version", [], |r| r.get(0))
             .unwrap();
-        note_ack(&c, "phone-1", head).unwrap();
+        note_ack(&c, "phone-1", head, &[]).unwrap();
         assert_eq!(queued_for_peers(&c).unwrap(), 0);
-        note_ack(&c, "phone-1", 1).unwrap();
+        note_ack(&c, "phone-1", 1, &[]).unwrap();
         assert_eq!(
             queued_for_peers(&c).unwrap(),
             0,
             "an ack that went backwards would invent a delivered backlog"
         );
+    }
+
+    #[test]
+    fn a_change_made_here_during_a_sync_is_still_counted_as_waiting() {
+        let mut c = db();
+        pair_peer(&c, "phone-1", "Pixel", &key(7), None).unwrap();
+        kitchen(&mut c);
+        let sent: i64 = c
+            .query_row("SELECT MAX(seq) FROM row_version", [], |r| r.get(0))
+            .unwrap();
+        // One row the peer gave us, then one written here before the session
+        // ended: the first is theirs already, the second is not.
+        save_vessel(&c, None, "their katori", 42.0).unwrap();
+        save_vessel(&c, None, "our thali", 400.0).unwrap();
+        note_ack(&c, "phone-1", sent, &[(sent, sent + 1)]).unwrap();
+        assert_eq!(queued_for_peers(&c).unwrap(), 1);
     }
 
     // -----------------------------------------------------------------------

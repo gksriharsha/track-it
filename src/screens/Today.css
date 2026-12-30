@@ -1,0 +1,160 @@
+/* ── the date, and the week it is in ────────────────────────────────────── */
+
+.today { gap: 18px; }
+.weeks__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 40px; }
+.weeks__date { font-size: 21px; line-height: 1.15; font-stretch: 78%; font-weight: 700; }
+.weeks__date small { display: block; font-size: 13px; font-stretch: 100%; font-weight: 450; color: var(--ink-3); }
+.weeks__month { font-size: 14px; color: var(--ink-2); }
+.week { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; overscroll-behavior-x: contain; scrollbar-width: none; }
+.week::-webkit-scrollbar { display: none; }
+.week__page { flex: 0 0 100%; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); scroll-snap-align: start; scroll-snap-stop: always; }
+.week__day { display: grid; justify-items: center; align-content: center; gap: 1px; min-height: 54px; border-radius: var(--r-key); }
+.week__wd { font-size: 13px; line-height: 1.2; color: var(--ink-3); }
+.week__n { font-size: 24px; line-height: 1; }
+.week__day:active:not(:disabled) { background: var(--key); }
+.week__day:disabled { opacity: 0.42; }
+.week__day:is([aria-current="date"], [aria-pressed="true"]) { background: var(--ink); color: var(--bg); }
+.week__day:is([aria-current="date"], [aria-pressed="true"]) .week__wd { color: inherit; opacity: 0.72; }
+
+/* ── the lens: five readings of one day, the pressed one opened out ─────── */
+
+.lens { display: flex; height: 92px; border-top: 5px solid var(--ink); border-bottom: 1px solid var(--rule); }
+.lens__k {
+  flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; justify-content: space-between;
+  padding: 7px 0 8px 9px; border-left: 1px solid var(--line); overflow: hidden;
+  transition: flex-grow 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.lens__k:first-child { border-left: 0; padding-left: 0; }
+.lens__k[aria-pressed="true"] { flex-grow: 2.9; }
+.lens__name { font-size: 13.5px; line-height: 1.2; font-stretch: 88%; font-weight: 560; color: var(--ink-2); white-space: nowrap; }
+.lens__k[aria-pressed="true"] .lens__name { font-size: 17px; font-stretch: 78%; font-weight: 700; color: var(--ink); }
+.lens__fig { font-size: 23px; line-height: 0.92; font-stretch: 62%; white-space: nowrap; }
+.lens__fig small { display: none; }
+.lens__k[aria-pressed="true"] .lens__fig { font-size: 58px; font-stretch: 62%; }
+.lens__k[aria-pressed="true"] .lens__fig small { display: inline; margin-left: 5px; font-size: 19px; font-weight: 500; color: var(--ink-2); }
+.lens__k:active { color: var(--ink-3); }
+@media (max-width: 380px) {
+  .lens__k { padding-left: 6px; }
+  .lens__k:not([aria-pressed="true"]) .lens__name { font-stretch: 76%; }
+  .lens__k[aria-pressed="true"] .lens__fig { font-size: 47px; }
+  .lens__k[aria-pressed="true"] .lens__fig small { font-size: 15px; }
+}
+.lens__against { display: flex; align-items: center; gap: 4px 12px; flex-wrap: wrap; margin-top: -8px; font-size: 13.5px; color: var(--ink-3); }
+.lens__against .key--text { color: var(--ink); }
+.lens__against .info { margin-left: -3px; }
+
+/* ── the log, joined to its tape ────────────────────────────────────────── */
+
+.meal { border-bottom: 1px solid var(--rule); }
+.meal:last-child { border-bottom: 0; }
+.meal__head { display: flex; align-items: center; gap: 10px; min-height: 50px; }
+.meal__name { font-size: 21px; line-height: 1.1; font-stretch: 74%; font-weight: 700; }
+.meal__sum { margin-left: auto; font-size: 19px; color: var(--ink-2); }
+.meal__head > .key { margin-left: auto; }
+.meal__sum + .key { margin-left: 2px; }
+.meal__row {
+  position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 12px;
+  width: 100%; min-height: 54px; padding: 7px 0; border-top: 1px solid var(--line);
+  touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+}
+.meal__row:active { background: var(--key); }
+.meal__row.is-fresh { animation: fresh 900ms ease-out; }
+.meal__row.is-picked { background: var(--key); box-shadow: inset 5px 0 0 var(--ink); padding-left: 13px; }
+.meal__row.is-lifted { z-index: 5; background: var(--key-press); box-shadow: 0 12px 26px rgba(0, 0, 0, 0.38); transition: none; }
+.meal__row[data-drop="before"]::before, .meal__row[data-drop="after"]::after {
+  content: ""; position: absolute; inset: -3px 0 auto; height: 5px; background: var(--ink);
+}
+.meal__row[data-drop="after"]::after { inset: auto 0 -3px; }
+.meal.is-drop { background: var(--key); }
+.meal__more { padding: 0 0 13px; }
+.meal__more .panel__note { margin: 0 0 7px; }
+.again { flex-wrap: wrap; }
+.again .key { justify-content: flex-start; text-align: left; font-weight: 540; }
+.again .key small { font-size: 13px; font-weight: 450; color: var(--ink-3); }
+.again .key.is-all { font-weight: 680; }
+
+/* Pots as keys, filled along the foot to what is left. */
+.pots { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 7px; }
+.pot {
+  position: relative; overflow: hidden; display: flex; flex-direction: column; justify-content: center; min-height: 62px;
+  padding: 7px 12px 13px; border-radius: var(--r-key); background: var(--key);
+}
+.pot::before, .pot::after { content: ""; position: absolute; inset: auto 0 0; height: 7px; background: var(--well); }
+.pot::after { right: auto; width: var(--level); background: var(--food); }
+.pot:active { background: var(--key-press); }
+.pot__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15.5px; font-weight: 620; }
+.pot__left { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--ink-2); }
+
+/* ── the rest of the day: water, activity, a note ───────────────────────── */
+
+.today__side { display: flex; flex-direction: column; gap: 26px; margin-top: 8px; }
+.today__log { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+.daypart__keys { margin-top: 12px; }
+.daypart__mark { min-height: 38px; border-radius: var(--r-key); font-size: 14px; }
+.daypart__note { margin-top: 10px; }
+.litres { margin-top: 9px; }
+.litres__well { display: flex; gap: 1px; height: 22px; background: var(--well); }
+.litres__well i { background: var(--water); }
+.litres__marks { display: flex; justify-content: space-between; margin-top: 3px; font-size: 12px; font-stretch: 84%; color: var(--ink-3); }
+.lifts { display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-items: end; gap: 6px 10px; margin-top: 8px; }
+.lifts__row { display: contents; }
+.lifts__name { color: var(--ink-2); }
+.setbars { display: flex; align-items: flex-end; gap: 2px; height: 24px; }
+.setbars i { width: 7px; background: var(--act); }
+
+/* ── pouring water ──────────────────────────────────────────────────────── */
+
+.pour { display: flex; flex-direction: column; gap: 9px; }
+.pour .key--main { margin-top: 3px; }
+.bottle {
+  --thumb: 30px;
+  display: block; width: 100%; height: 56px; margin: 10px 0 7px; appearance: none; -webkit-appearance: none; cursor: ew-resize;
+  border-radius: 4px 14px 14px 4px;
+  background: linear-gradient(to right, var(--water) var(--level), var(--well) var(--level));
+  touch-action: pan-y;
+}
+.bottle::-webkit-slider-thumb { -webkit-appearance: none; width: 6px; height: 56px; background: var(--ink); border: 0; border-radius: 0; }
+.bottle::-moz-range-thumb { width: 6px; height: 56px; background: var(--ink); border: 0; border-radius: 0; }
+.bottle__which { margin: 8px 0; }
+.bottle__add { margin-top: 9px; }
+
+/* ── nutrients: every one either side of the figure it is read against ──── */
+
+.nuts__group + .nuts__group, .nuts__limited { margin-top: 20px; }
+.nuts__name { padding-bottom: 5px; border-bottom: 1px solid var(--rule); font-size: 17px; font-stretch: 82%; font-weight: 700; }
+.nut {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(112px, 38%); column-gap: 14px;
+  width: 100%; border-bottom: 1px solid var(--line);
+}
+.nut__words { padding: 9px 0; }
+.nut__head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.nut__name { font-size: 15.5px; line-height: 1.3; font-weight: 520; }
+.nut__amt { font-size: 18px; line-height: 1.2; white-space: nowrap; }
+.nut__sub { display: block; font-size: 13px; line-height: 1.36; color: var(--ink-3); }
+.nut.is-over .nut__amt { color: var(--over); }
+button.nut:active { background: var(--key); box-shadow: -10px 0 0 var(--key), 10px 0 0 var(--key); }
+.nut__plot { position: relative; min-height: 46px; margin-right: 6px; }
+.nut__plot::before { content: ""; position: absolute; inset: 0 auto 0 calc(50% - 0.75px); width: 1.5px; background: var(--ink-2); }
+.nut__plot.is-bare::before { display: none; }
+.nut__plot.is-limit { background: linear-gradient(to right, transparent 50%, var(--well) 50%); }
+.nut__plot i { position: absolute; top: 50%; }
+.nut__band { height: 22px; margin-top: -11px; background: var(--key-press); }
+.nut__reach { height: 2px; margin-top: -1px; background: var(--ink-3); }
+.nut__mark { left: var(--x); width: 12px; height: 12px; margin: -6px; background: var(--ink); }
+.nut.is-over .nut__mark, .nut.is-over .nut__reach { background: var(--over); }
+.nut__mark.is-part { background: var(--bg); box-shadow: inset 0 0 0 2px var(--ink); }
+.nut__mark.is-part::after { content: ""; position: absolute; left: 14px; top: 2px; border: 4px solid transparent; border-left: 6px solid var(--ink); border-right: 0; }
+.nut__far { position: absolute; right: 12px; top: 50%; margin-top: -19px; font-size: 13px; line-height: 1; }
+.nut--scale { border: 0; position: sticky; top: 0; z-index: 2; background: var(--bg); }
+.nut__axis { display: grid; grid-template-columns: 1fr auto 1fr; margin-right: 6px; padding: 4px 0; font-size: 12px; font-stretch: 84%; color: var(--ink-3); }
+.nut__axis span:last-child { text-align: right; }
+
+/* A length for each amount in a plain list. */
+.amountbar { display: block; height: 7px; margin-top: 6px; background: var(--well); }
+.amountbar i { display: block; height: 100%; }
+
+@media (min-width: 1180px) {
+  .today { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); column-gap: 52px; align-items: start; }
+  .today__side { margin-top: 0; }
+  .today > .alert { grid-column: 1 / -1; }
+}

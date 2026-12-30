@@ -146,9 +146,9 @@ export function read(t: NutrientTotal): Reading {
   }
 
   const pct = target ? (total.lower / target) * 100 : null;
-  const measured = total.coverage !== null && total.coverage < 1
-    ? `${Math.round(total.coverage * 100)}% measured`
-    : "";
+  // Only where it is short of the whole once rounded: "100% measured" has nothing to say.
+  const share = total.coverage === null ? 100 : Math.round(total.coverage * 100);
+  const measured = share < 100 ? `${share}% measured` : "";
   return {
     state: "measured",
     amount: fmtAmount(total.lower, magnitude),

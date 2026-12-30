@@ -1,0 +1,164 @@
+/*
+  What was eaten, one entry at a time: its sheet, correcting it, picking
+  several, where a dish came from, and food from a restaurant.
+*/
+
+/* The keys of a sheet, held at its foot over whatever scrolls behind them. A sticky box stops at the
+   sheet's padding, so it is let down by the 22px `.sheet__body` has there. */
+.entry-foot {
+  position: sticky; bottom: -22px; z-index: 3; display: flex; flex-direction: column; gap: 8px;
+  margin: 0 calc(-1 * var(--edge)) -22px; padding: 11px var(--edge) 14px;
+  background: var(--bg); border-top: 1px solid var(--line);
+}
+.entry-foot__row { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 7px; }
+.entry-foot__pair { display: flex; gap: 7px; }
+.entry-foot__pair > .key--main { flex: 1; }
+.entry-back { min-height: 52px; padding-inline: 20px; }
+/* A few keys that have to share one line of a phone. */
+.entry-tight { width: 100%; }
+.entry-tight .keys__k { padding-inline: 5px; font-size: 14px; font-stretch: 86%; }
+
+/* ── what it came to, and how much there was ────────────────────────────── */
+
+.entry-hero { display: flex; border-top: 1px solid var(--rule); }
+.entry-hero__cell { flex: 1 1 0; min-width: 0; padding: 9px 0 11px; }
+.entry-hero__cell--lead { flex-grow: 1.45; }
+.entry-hero__cell + .entry-hero__cell { padding-left: 13px; border-left: 1px solid var(--line); }
+.entry-hero__name { display: flex; align-items: center; gap: 6px; font-size: 14px; line-height: 1.3; font-weight: 560; color: var(--ink-2); }
+.entry-hero__fig { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 5px; min-height: 62px; font-size: 40px; line-height: 62px; font-stretch: 62%; }
+.entry-hero__cell--lead .entry-hero__fig { font-size: 72px; }
+.entry-hero__cell--lead .is-unknown { font-size: 40px; color: var(--ink-3); }
+.entry-hero__fig small { font-size: 19px; line-height: 1; font-weight: 500; color: var(--ink-2); }
+.entry-hero__words { padding: 14px 0; font-size: 17px; line-height: 1.25; }
+.entry-hero__say { font-size: 13.5px; line-height: 1.36; color: var(--ink-2); }
+
+.entry-tape { margin-top: 10px; }
+.entry-tape .line { min-height: 48px; }
+.entry-from > .line { border-bottom: 0; }
+.entry-notes { display: flex; flex-direction: column; gap: 4px; }
+
+.entry-share { margin-top: 6px; }
+.entry-share__row { display: grid; grid-template-columns: 64px minmax(0, 1fr) 54px; align-items: center; column-gap: 10px; min-height: 32px; font-size: 14.5px; }
+.entry-share__bar { display: block; height: 12px; background: var(--well); }
+.entry-share__bar i { display: block; height: 100%; }
+.entry-share__bar--water { height: 22px; margin-top: 8px; }
+.entry-share__bar--water i { background: var(--water); }
+.entry-share__fig { font-size: 18px; text-align: right; }
+.entry-share__fig small { font-size: 0.74em; font-weight: 500; color: var(--ink-2); }
+
+/* ── correcting: two columns, what it was and what it will be ───────────── */
+
+.entry-ask__q { margin-bottom: 8px; font-size: 21px; line-height: 1.12; font-stretch: 74%; }
+.entry-pairs { border-top: 5px solid var(--ink); }
+/* The heavy bar closes the questions above it, so they need no rule of their own. */
+.fields:has(+ .entry-pairs) > .frow:last-child { border-bottom: 0; }
+.entry-pairs__head, .entry-pairs__row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.entry-pairs__head { padding: 6px 0; font-size: 17px; line-height: 1.2; font-stretch: 78%; font-weight: 700; }
+.entry-pairs__row { align-items: center; padding: 8px 0 9px; border-top: 1px solid var(--line); }
+.entry-pairs__name { grid-column: 1 / -1; margin-bottom: 3px; font-size: 13.5px; color: var(--ink-2); }
+.entry-pairs__say { grid-column: 1 / -1; margin-top: 5px; font-size: 13.5px; line-height: 1.36; color: var(--ink-2); }
+.entry-pairs__say.is-was { grid-column: 1; padding-right: 12px; }
+.entry-pairs__fig { font-size: 30px; line-height: 36px; }
+.entry-pairs__fig small { flex: none; font-size: 15px; font-weight: 500; color: var(--ink-2); }
+.entry-pairs__will { display: flex; align-items: center; gap: 7px; }
+.entry-pairs__will .field.tnum { flex: 1; font-size: 28px; font-stretch: 66%; font-weight: 640; line-height: 1; }
+.entry-pairs__words { padding-right: 12px; font-size: 16px; line-height: 1.3; font-weight: 520; font-stretch: 100%; }
+.entry-said { padding: 9px 12px; border-left: 5px solid var(--ink); background: var(--key); font-size: 14.5px; line-height: 1.38; }
+
+/* A list to choose from, told apart from a field to type in by its mark. */
+.entry-pick {
+  padding-right: 32px; text-overflow: ellipsis;
+  background-image: linear-gradient(45deg, transparent 50%, var(--ink-2) 50%), linear-gradient(-45deg, transparent 50%, var(--ink-2) 50%);
+  background-position: right 17px center, right 11px center; background-size: 6px 6px; background-repeat: no-repeat;
+}
+.entry-cuisine { width: 160px; min-height: 42px; }
+
+/* ── picking several: the bar stands on the dock and covers all of it ───── */
+
+.entry-bar {
+  position: fixed; inset: auto 0 0; z-index: 36;
+  padding: 10px calc(12px + var(--safe-right)) calc(8px + var(--safe-bottom)) calc(12px + var(--safe-left));
+  background: var(--bg); border-top: 6px solid var(--ink);
+}
+.entry-bar__in { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: center; gap: 8px 7px; max-width: 640px; margin-inline: auto; }
+.entry-bar__n { grid-column: 1 / 3; padding-left: 2px; font-size: 19px; line-height: 1; font-stretch: 74%; font-weight: 700; }
+.entry-bar__n .fig { font-size: 34px; }
+.entry-bar__in > .key:not(.key--sm) { min-height: 52px; font-size: 16.5px; }
+@media (min-width: 900px) {
+  .entry-bar { left: calc(236px + var(--safe-left)); }
+  .entry-bar__in { grid-template-columns: minmax(0, 1fr) repeat(4, minmax(96px, auto)); }
+  .entry-bar__n { grid-column: auto; }
+  .entry-bar__done { order: 1; min-height: 52px; }
+}
+
+.entry-many { width: auto; grid-auto-columns: auto; }
+.entry-many .keys__k { min-height: 38px; padding-inline: 10px; }
+.entry-week { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); margin-top: 6px; }
+.entry-earlier { position: relative; margin-top: 8px; }
+/* The system's date picker opens from this field, so it has to be drawn; the key over it is what is pressed. */
+.entry-earlier__date { position: absolute; right: 0; bottom: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; pointer-events: none; }
+.entry-meals { margin-top: 8px; }
+.entry-same { width: 100%; margin-top: 6px; border-radius: var(--r-key); }
+.entry-include { border-radius: var(--r-key); }
+
+/* ── a restaurant's food ────────────────────────────────────────────────── */
+
+.entry-places { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+.entry-place { justify-content: flex-start; gap: 11px; min-height: 60px; padding: 6px 8px; font-size: 16px; text-align: left; }
+/* White in both themes: it is the ground the chains' own logos are drawn for. */
+.entry-mark { flex: none; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; width: 50px; height: 46px; padding: 5px; border-radius: 4px; background: #fff; }
+.entry-mark img { display: block; width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+.entry-mark--none { background: var(--bg); font-size: 27px; line-height: 1; }
+
+.entry-where { display: flex; align-items: center; gap: 12px; }
+.entry-where__name { flex: 1; min-width: 0; font-size: 23px; line-height: 1.1; font-stretch: 74%; font-weight: 700; }
+.entry-where__name small { display: block; margin-top: 2px; font-size: 13.5px; font-stretch: 100%; font-weight: 400; color: var(--ink-3); }
+
+.entry-steps {
+  position: sticky; top: 0; z-index: 2; display: flex; gap: 20px; overflow-x: auto; scrollbar-width: none;
+  margin-inline: calc(-1 * var(--edge)); padding-inline: var(--edge); background: var(--bg); border-bottom: 1px solid var(--rule);
+}
+.entry-steps::-webkit-scrollbar { display: none; }
+.entry-steps__k {
+  flex: none; display: flex; align-items: center; gap: 6px; min-height: 46px; border-bottom: 5px solid transparent;
+  font-size: 16.5px; font-stretch: 80%; font-weight: 640; color: var(--ink-3);
+}
+.entry-steps__k[aria-current="true"] { color: var(--ink); border-bottom-color: var(--ink); }
+.entry-steps__k i { width: 7px; height: 7px; background: currentColor; }
+.entry-sec { scroll-margin-top: 62px; }
+.entry-sizes { margin-top: 8px; }
+
+/* A part to put in: what it brings is a length along its foot, in its own colour once it is in. */
+.entry-opts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; margin-top: 9px; }
+.entry-opt {
+  position: relative; overflow: hidden; display: flex; flex-direction: column; justify-content: center; min-height: 60px;
+  padding: 7px 10px 13px; border-radius: var(--r-key); background: var(--key);
+}
+.entry-opt::before, .entry-opt::after { content: ""; position: absolute; inset: auto 0 0; height: 6px; background: var(--well); }
+.entry-opt::after { right: auto; width: var(--level); background: var(--food, var(--rule)); transition: width 200ms ease-out; }
+.entry-opt:active { background: var(--key-press); }
+.entry-opt[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
+.entry-opt__name { font-size: 15px; line-height: 1.22; font-weight: 600; }
+.entry-opt__kcal { font-size: 13px; line-height: 1.35; color: var(--ink-2); }
+.entry-opt[aria-pressed="true"] .entry-opt__kcal { color: inherit; }
+
+.entry-order { display: flex; align-items: center; gap: 12px; }
+.entry-order__strip { display: flex; gap: 1px; height: 9px; margin: -11px calc(-1 * var(--edge)) 2px; background: var(--well); }
+.entry-order__strip i { flex: 1 1 0; }
+.entry-order__sum { flex: 1; min-width: 0; color: var(--ink-2); }
+.entry-order__kcal { display: block; font-size: 44px; line-height: 0.95; font-stretch: 62%; color: var(--ink); }
+.entry-order__kcal small { margin-left: 5px; font-size: 18px; font-weight: 500; color: var(--ink-2); }
+
+.entry-paste { display: flex; flex-direction: column; gap: 9px; }
+.entry-paste__head { display: flex; align-items: center; justify-content: space-between; }
+.entry-paste__text { min-height: 168px; font-size: 15px; }
+/* Borders in place of padding, which scrolled text would show through as half a line. */
+.entry-paste__text.entry-paste__text--short { min-height: 57px; height: 57px; padding-block: 0; border-block: 9px solid var(--well); color: var(--ink-3); }
+/* The restaurant's own line already closes above the two questions. */
+.entry-paste__about > .fields + div > .fields { margin-top: 0; border-top: 0; }
+.entry-dish__name { font-size: 20px; font-stretch: 78%; font-weight: 700; }
+.entry-dish__lead { display: flex; align-items: baseline; gap: 14px; padding: 13px 0 11px; color: var(--ink-2); }
+.entry-dish__facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 22px; border-top: 1px solid var(--line); }
+.entry-dish__facts > div { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-height: 34px; padding-top: 6px; border-bottom: 1px solid var(--line); font-size: 14.5px; }
+.entry-dish__facts dd { font-size: 18px; white-space: nowrap; }
+.entry-dish__facts small { font-size: 13px; font-weight: 500; color: var(--ink-2); }

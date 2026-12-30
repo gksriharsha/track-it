@@ -74,13 +74,25 @@ fn without_a_weight_it_is_still_one_portion_and_never_a_weight() {
 }
 
 #[test]
-fn a_spreadsheet_row_stays_a_weighed_100_g() {
+fn a_spreadsheet_row_runs_on_100_g_that_is_marked_as_nobodys_weight() {
     let Some(rc) = refdb() else { return };
     let mut uc = user_db();
     import_one_row(&rc, &mut uc, &pasted(None, None, None)).unwrap();
     let e = &store::day(&uc, DAY).unwrap()[0];
-    assert_eq!(e.grams, Some(100.0));
-    assert_eq!(e.pieces, None);
+    assert_eq!((e.grams, e.pieces, e.nominal_g), (Some(100.0), None, true));
+    assert!(store::entry_by_id(&uc, &e.id).unwrap().nominal_g, "and where it is corrected");
+}
+
+#[test]
+fn a_day_weighs_what_was_weighed_and_not_an_imports_placeholder() {
+    let Some(rc) = refdb() else { return };
+    let mut uc = user_db();
+    import_one_row(&rc, &mut uc, &pasted(None, None, None)).unwrap();
+    import_one_row(&rc, &mut uc, &dish(None, Some(350.0))).unwrap();
+    let marked: Vec<bool> = store::day(&uc, DAY).unwrap().iter().map(|e| e.nominal_g).collect();
+    assert_eq!(marked, [true, false], "a dish's own weight is a weight");
+    let days = store::logged_days_between(&uc, DAY, DAY).unwrap();
+    assert_eq!((days[0].grams, days[0].food_items), (350.0, 2));
 }
 
 #[test]

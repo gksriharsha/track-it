@@ -13,7 +13,7 @@ import type { FoodRef, KitchenFood, Place } from "../types";
 export const KITCHEN_DAYS = 180;
 
 /** Days since last used before a thing greys back: a week for the fridge. */
-const FADE: Record<Place, number> = { pantry: 90, fridge: 7, freezer: 90 };
+export const FADE: Record<Place, number> = { pantry: 90, fridge: 7, freezer: 90 };
 
 export type Art =
   | "jar" | "jarLow" | "jarTall" | "spice" | "bag" | "bag2" | "box" | "tea" | "tin" | "ghee"

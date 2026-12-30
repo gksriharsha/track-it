@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { InputHTMLAttributes, ReactNode } from "react";
 import {
   convertLabelFigure,
   discardFoodPhoto,
   getSupplement,
+  labelPercentTable,
   listNutrients,
   saveSupplement,
   scanBarcode,
@@ -11,11 +12,12 @@ import {
   scanSupplementPhoto,
 } from "../api";
 import CameraCapture from "../components/CameraCapture";
+import { Plus } from "../components/Dock";
 import Glyph from "../components/Glyph";
+import { ActionSheet, Field, Panel } from "../components/Label";
 import PhotoSlot from "../components/PhotoSlot";
-import Sheet from "../components/Sheet";
 import { useHashSheet } from "../lib/hashSheet";
-import { useCameraRoute } from "../lib/camera";
+import { bare, readBarcodeFromFile, useCameraRoute } from "../lib/camera";
 import { isAndroid } from "../lib/desktop";
 import { userFacingError } from "../lib/userFacingError";
 import {
@@ -23,9 +25,9 @@ import {
   type ActiveLine, type DraftLine, type ServingHint, type SupplementDraft, type SupplementField,
   type SupplementIssue,
 } from "../lib/supplementDraft";
-import "./SupplementEditor.css";
 import { closedUp } from "../lib/foodForms";
 import { inPrintedOrder } from "../lib/printedOrder";
+import { figure, magnitude, percentText } from "../lib/supplementFacts";
 import type {
   BarcodeScan,
   IngredientsScan,
@@ -41,6 +43,7 @@ import { formsFor } from "../types";
 import Info from "../components/Info";
 import IngredientFlags from "../components/IngredientFlags";
 import ScreenHead from "../components/ScreenHead";
+import "./Supplement.css";
 
 interface Props {
   /** The supplement being edited, or null to create one. */
@@ -131,16 +134,15 @@ export default function SupplementEditor(p: Props) {
   if (p.id !== null && !stored) {
     return (
       <div className="screen">
+        <ScreenHead title="Edit supplement" onBack={() => p.onCancel()} />
         {loadError ? (
-          <>
+          <div className="empty">
             <p className="alert" role="alert">{loadError}</p>
-            <button className="btn btn--quiet" onClick={() => p.onCancel()}>Back</button>
-          </>
+            <button type="button" className="key" onClick={() => p.onCancel()}>Back</button>
+          </div>
         ) : (
-          <div className="card">
-            {[0, 1, 2, 3].map((i) => (
-              <div className="skel skel--row" key={i} style={{ width: `${90 - i * 10}%` }} />
-            ))}
+          <div aria-hidden>
+            {[90, 80, 70, 60].map((w) => <div className="skel" key={w} style={{ width: `${w}%` }} />)}
           </div>
         )}
       </div>
@@ -175,6 +177,8 @@ function BottleForm(p: Props & { seed: SupplementDraft; restored: boolean; store
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [search, setSearch] = useState("");
+  /** The line just added by hand, whose amount is what gets typed next. */
+  const [justAdded, setJustAdded] = useState<number | string | null>(null);
 
   /* ── what the camera thinks, held apart from the form ───────────────────
      None of this is a value. A figure off a photo is not something the user
@@ -202,6 +206,7 @@ function BottleForm(p: Props & { seed: SupplementDraft; restored: boolean; store
   const [barcodeBusy, setBarcodeBusy] = useState(false);
   const [barcodeHint, setBarcodeHint] = useState<BarcodeScan | null>(null);
   const [barcodeFail, setBarcodeFail] = useState<string | null>(null);
+  const barFile = useRef<HTMLInputElement>(null);
 
   /** Which scan is the current one, so a second photo's result cannot land after it. */
   const panelSeq = useRef(0);
@@ -210,6 +215,14 @@ function BottleForm(p: Props & { seed: SupplementDraft; restored: boolean; store
   const [listError, setListError] = useState<string | null>(null);
   useEffect(() => {
     listNutrients().then(setNutrients).catch((e) => setListError(userFacingError(e)));
+  }, []);
+
+  /** 1% of each Daily Value on a current panel. Null until read, and the column waits for it. */
+  const [percents, setPercents] = useState<ReadonlyMap<number, number | null> | null>(null);
+  useEffect(() => {
+    labelPercentTable()
+      .then((t) => setPercents(new Map(t.map((l) => [l.nutrient_id, l.current?.per_percent ?? null]))))
+      .catch(() => {});
   }, []);
 
   // Keep the raw fields only. Conversions belong to the backend, and a photo
@@ -333,12 +346,14 @@ function BottleForm(p: Props & { seed: SupplementDraft; restored: boolean; store
         error: null,
       },
     ]);
+    setJustAdded(nutrientId);
     setAdding(false);
     setSearch("");
   };
 
   const addActive = (activeName: string) => {
     setActives((as) => [...as, { name: activeName, amount: "", unit: "mg" }]);
+    setJustAdded(activeName);
     setAdding(false);
     setSearch("");
   };
@@ -461,20 +476,16 @@ function BottleForm(p: Props & { seed: SupplementDraft; restored: boolean; store
   }
 
   /**
-   * Read a barcode off a live frame. Nothing is stored: once the digits are
-   * read a photograph of a barcode is worth nothing, and keeping it would
-   * clutter the photo store for no benefit.
+   * Read a barcode off a live frame or a chosen photo. Nothing is stored: once
+   * the digits are read a photograph of a barcode is worth nothing, and keeping
+   * it would clutter the photo store for no benefit.
    */
-  async function readBarcode(frame: string) {
-    barCam.closeCam();
+  async function readBarcode(read: () => Promise<BarcodeScan>) {
     setBarcodeBusy(true);
     setBarcodeHint(null);
     setBarcodeFail(null);
     try {
-      // The camera hands over bare base64; a data URL would only be a prefix
-      // the backend has to reject, so strip one if it ever appears.
-      const b64 = frame.startsWith("data:") ? frame.slice(frame.indexOf(",") + 1) : frame;
-      setBarcodeHint(await scanBarcode(b64));
+      setBarcodeHint(await read());
     } catch (e) {
       setBarcodeFail(sentence(String(e)));
     } finally {
@@ -668,7 +679,7 @@ function BottleForm(p: Props & { seed: SupplementDraft; restored: boolean; store
     "aria-describedby": invalid?.field === key ? "sup-feedback" : undefined,
   });
   const feedback = (key: SupplementField) => invalid?.field === key && (
-    <span className="sup-feedback" role="alert" id="sup-feedback">{invalid.message}</span>
+    <span className="supf__err" role="alert" id="sup-feedback">{invalid.message}</span>
   );
 
   // Each press gets a new request, even if the same input is still empty.
@@ -731,89 +742,64 @@ function BottleForm(p: Props & { seed: SupplementDraft; restored: boolean; store
     }
   }
 
+  /* A serving read off the photo stands in its boxes until it is confirmed. */
+  const shownUnits = servingTint && servingHint?.units != null ? printed(servingHint.units) : servingUnits;
+  const shownNoun = servingTint && servingHint?.noun ? servingHint.noun : unitNoun;
+  const readField = (read: boolean) => (read ? " is-read" : "");
+
+  /* Only a US panel prints percentages of the Daily Value. */
+  const showPercent = regime === "us" && percents !== null;
+  const percentOf = (l: Line): string | undefined => {
+    if (!showPercent) return undefined;
+    if (l.resolved?.kind === "not_converted") return "—";
+    const per = percents.get(l.nutrientId);
+    if (!per) return "†";
+    return l.resolved?.kind === "measured" ? percentText(l.resolved.amount ?? 0, per) : "";
+  };
+  const noPercent = showPercent && (actives.length > 0 || lines.some((l) => !percents.get(l.nutrientId)));
+
+  const openBarcode = () => { setBarcodeHint(null); setBarcodeFail(null); barCam.openCam(); };
+  const scanAgain = CAN_STREAM && (
+    <button type="button" className="key key--sm" onClick={openBarcode}>Try again</button>
+  );
+
   return (
-    <div className="screen supplement-editor">
+    <div className={`screen supf${waiting > 0 ? " is-reading" : ""}`}>
       <ScreenHead
         title={p.id ? "Edit supplement" : "Add a supplement"}
-        action={<button className="btn btn--quiet" disabled={saving} onClick={cancel}>Cancel</button>}
+        action={<button type="button" className="key key--sm" disabled={saving} onClick={cancel}>Cancel</button>}
       />
-      {p.restored && dirty && <p className="sup-draft" role="status">Restored your unsaved draft.</p>}
+      {p.restored && dirty && <p className="note" role="status">Restored your unsaved draft.</p>}
       {listError && <p className="alert" role="alert">{listError}</p>}
 
-      <section className="card">
-        <div className="card__head">
-          <h2>What it is</h2>
-        </div>
-        <div className="formgrid">
-          <label>
-            <span className="group__name" id="sup-name-label">Name</span>
-            <input {...field("name")} aria-labelledby="sup-name-label" className="field" value={name} onChange={(e) => setName(e.target.value)}
-              placeholder="Multivitamin" />
-            {feedback("name")}
-          </label>
-          <label>
-            <span className="group__name">Brand</span>
-            <input className="field" value={brand} onChange={(e) => setBrand(e.target.value)} />
-          </label>
-          <label>
-            <span className="group__name" id="sup-noun-label">One of these is a…</span>
-            <input {...field("noun")} aria-labelledby="sup-noun-label" className={`field${servingTint && servingHint?.noun ? " is-read" : ""}`}
-              value={servingTint && servingHint?.noun ? servingHint.noun : unitNoun}
-              onChange={(e) => { setServingEdited(true); setUnitNoun(e.target.value); }}
-              placeholder="tablet" />
-            {feedback("noun")}
-          </label>
-          <label>
-            <span className="group__name" id="sup-serving-label">Serving is how many</span>
-            <input {...field("serving")} aria-labelledby="sup-serving-label" className={`field tnum${servingTint && servingHint?.units != null ? " is-read" : ""}`}
-              type="number" min="0" step="0.5"
-              value={servingTint && servingHint?.units != null ? printed(servingHint.units) : servingUnits}
-              onChange={(e) => { setServingEdited(true); setServingUnits(e.target.value); }} />
-            {feedback("serving")}
-          </label>
-          <label>
-            <span className="group__name">Serving, as printed</span>
-            <input className={`field${servingTint && servingHint?.label ? " is-read" : ""}`}
-              value={servingTint && servingHint?.label ? servingHint.label : servingLabel}
-              onChange={(e) => { setServingEdited(true); setServingLabel(e.target.value); }}
-              placeholder="2 tablets daily" />
-          </label>
-          <label>
-            <span className="group__name" id="sup-usual-label">What you usually take</span>
-            <input {...field("usual")} aria-labelledby="sup-usual-label" className="field tnum" type="number" min="0" step="0.5" value={defaultUnits}
-              onChange={(e) => setDefaultUnits(e.target.value)} />
-            {feedback("usual")}
-          </label>
-
-          {/* Not a <label>: the Scan button sits inside the row, and a button
-              inside a label steals its own click for the field beside it. */}
-          <div className="sup-barcode">
-            <label className="group__name" htmlFor="sup-barcode">Barcode</label>
-            <div className="sup-barcode__row">
-              <input
-                id="sup-barcode"
-                className="field tnum"
-                inputMode="numeric"
-                value={barcode}
-                onChange={(e) => setBarcode(e.target.value)}
-                placeholder="0 3 3 9 8 4 0 0 1 2 5 3"
-              />
-              {CAN_STREAM && (
-                <button
-                  className="btn btn--quiet sup-barcode__btn"
-                  onClick={() => { setBarcodeHint(null); setBarcodeFail(null); barCam.openCam(); }}
-                  disabled={barcodeBusy}
-                >
-                  {barcodeBusy ? "Reading…" : "Scan"}
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
+      <div className="fields supf__front">
+        <Field label="Name" tall>
+          <input {...field("name")} className="field" value={name} onChange={(e) => setName(e.target.value)}
+            placeholder="Multivitamin" />
+        </Field>
+        {feedback("name")}
+        <Field label="Brand">
+          <input className="field" value={brand} onChange={(e) => setBrand(e.target.value)} />
+        </Field>
+        <Field label="Barcode" group tall>
+          <input
+            className="field tnum"
+            inputMode="numeric"
+            aria-label="Barcode"
+            value={barcode}
+            onChange={(e) => setBarcode(e.target.value)}
+            placeholder="0 3 3 9 8 4 0 0 1 2 5 3"
+          />
+          {CAN_STREAM && (
+            <button type="button" className="key supf__scan" onClick={openBarcode} disabled={barcodeBusy}>
+              {barcodeBusy ? "Reading…" : "Scan"}
+            </button>
+          )}
+        </Field>
 
         {barcodeFail && (
           <Say onDismiss={() => setBarcodeFail(null)}>
-            Reading the frame failed — {barcodeFail} Type the digits printed under the bars.
+            Reading the barcode failed. {barcodeFail} Type the digits printed under the bars.
           </Say>
         )}
 
@@ -821,12 +807,10 @@ function BottleForm(p: Props & { seed: SupplementDraft; restored: boolean; store
           barcodeHint.payload && barcodeHint.trusted ? (
             <Say
               onDismiss={() => setBarcodeHint(null)}
-              act={<button className="btn vrow__btn" onClick={takeBarcode}>Use it</button>}
+              act={<button type="button" className="key key--sm" onClick={takeBarcode}>Use it</button>}
             >
-              The bars read <strong className="num">{barcodeHint.payload}</strong>
-              {/* Already the spelling a person reads: the backend turned the
-                  recogniser's own constant into it before sending it. */}
-              {barcodeHint.symbology && <> — {barcodeHint.symbology}</>}
+              The bars read <strong className="tnum">{barcodeHint.payload}</strong>
+              {barcodeHint.symbology && <> ({barcodeHint.symbology})</>}
               {/* `trusted` is not the same claim. A Code 128 or a QR is trusted
                   only because it carries no check digit for anything to test,
                   and saying one computed would be this screen inventing an
@@ -835,121 +819,43 @@ function BottleForm(p: Props & { seed: SupplementDraft; restored: boolean; store
                 <>, and its check digit computes.</>
               ) : (
                 <>
-                  , which carries no check digit — nothing about these characters could be
+                  , which carries no check digit. Nothing about these characters could be
                   verified, so read them against the bottle before you take them.
                 </>
               )}
               {barcode.trim() !== "" && barcode.trim() !== barcodeHint.payload && (
-                <> The box says <span className="num">{barcode.trim()}</span>; taking this replaces it.</>
+                <> The box says <span className="tnum">{barcode.trim()}</span>; taking this replaces it.</>
               )}
             </Say>
           ) : barcodeHint.payload ? (
             /* A code whose check digit does not compute is a misread, not a
                code. It is shown so the user can see what came off the bars,
                and deliberately has no button that would enter it. */
-            <Say
-              onDismiss={() => setBarcodeHint(null)}
-              act={CAN_STREAM ? (
-                <button className="btn btn--quiet vrow__btn"
-                  onClick={() => { setBarcodeHint(null); barCam.openCam(); }}>
-                  Try again
-                </button>
-              ) : null}
-            >
+            <Say onDismiss={() => setBarcodeHint(null)} act={scanAgain}>
               {barcodeHint.trouble ??
                 `“${barcodeHint.payload}” came off the bars, but its check digit does not compute.`}{" "}
               That is a misread rather than a code, so it is not offered here. Take it again, or
               type the digits printed under the bars.
             </Say>
           ) : (
-            <Say
-              onDismiss={() => setBarcodeHint(null)}
-              act={CAN_STREAM ? (
-                <button className="btn btn--quiet vrow__btn"
-                  onClick={() => { setBarcodeHint(null); barCam.openCam(); }}>
-                  Try again
-                </button>
-              ) : null}
-            >
+            <Say onDismiss={() => setBarcodeHint(null)} act={scanAgain}>
               {barcodeHint.trouble ?? "No barcode in that frame."} Fill the box with the bars, or
               type the digits printed under them.
             </Say>
           )
         )}
+      </div>
 
-        {/* The boxes say what the user put there; the panel's serving sits
-            under them, to take or to leave. */}
-        {servingOffer && servingHint && (
-          <Say onDismiss={() => setServingHint(null)}
-            act={<button className="btn vrow__btn" onClick={takeServing}>Use it</button>}>
-            The panel reads {servingWords(servingHint)}.
-          </Say>
-        )}
-
-        <p className="rangenote" style={{ marginTop: "var(--s3)" }}>
-          Figures below are per <strong>{servingUnits || "?"} {unitNoun || "unit"}
-          {Number(servingUnits) === 1 ? "" : "s"}</strong>.
-        </p>
-      </section>
-
-      {/* The regime decides what the panel's SILENCE is worth, which is why it
-          is asked rather than guessed at — and why no photograph is allowed to
-          answer it. */}
-      <section className="card">
-        <div className="card__head">
-          <h2>Which panel is on it</h2>
-        </div>
-        <div className="chips">
-          <button className="chip" aria-pressed={regime === "us"} onClick={() => setRegime("us")}>
-            US “Supplement Facts”
-          </button>
-          <button className="chip" aria-pressed={regime === "other"} onClick={() => setRegime("other")}>
-            Indian or other
-          </button>
-        </div>
-        <p className="rangenote" style={{ marginTop: "var(--s3)" }}>
-          {regime === "us" ? (
-            <>
-              A US panel must declare fifteen nutrients whenever they are present above a
-              threshold — and must <em>not</em> declare them below it. So leaving one of those
-              fifteen out is the pack saying “less than that threshold”, and this app counts it
-              as a bound. Everything else on the panel is voluntary: its absence says nothing.
-            </>
-          ) : (
-            <>
-              FSSAI has no mandatory list of vitamins and minerals and no declare-as-zero
-              threshold, so a nutrient missing from an Indian panel tells us nothing about
-              whether the product contains it. Those nutrients stay unknown rather than being
-              counted as zero.
-            </>
-          )}
-        </p>
-        <label className="checkline">
-          <input type="checkbox" checked={panelComplete}
-            onChange={(e) => setPanelComplete(e.target.checked)} />
-          <span>
-            <strong>This panel lists everything in the product.</strong>
-            <span className="checkline__sub">
-              Your own judgement, not the regulation's — a nutrient can be present from an
-              undeclared route, like a botanical extract or an algae base. Ticking this counts
-              every nutrient the panel omits as a real zero instead of an unknown, which is what
-              stops one bottle making a well-measured day read as uncertain.
-            </span>
-          </span>
-        </label>
-      </section>
-
-      <section className="card">
-        <div className="card__head">
-          <h2>Photos of the bottle</h2>
+      <Panel title="Supplement Facts" className="sfp"
+        action={
           <Info title="What a photo reads">
             <p>
               Nothing a photo reads is stored on its own: every figure it finds is offered for you
               to check against the bottle first.
             </p>
             <p>
-              Neither photo answers which panel is on it, or whether the panel lists everything —
-              no picture can say that.
+              Neither photo answers which panel is on it, or whether the panel lists everything.
+              No picture can say that.
             </p>
             <p>
               Each figure is shown in the panel's own words, down to the suffix. A misread digit is
@@ -957,250 +863,290 @@ function BottleForm(p: Props & { seed: SupplementDraft; restored: boolean; store
               bottle names only matters for a figure printed in IU.
             </p>
           </Info>
-          <span className="card__note">deleted when you save</span>
-        </div>
-        <div className="idrow">
-          <PhotoSlot
-            scanKind="supplement"
-            label="Supplement Facts panel"
-            hint="Read for you, then deleted when you save."
-            name={photoPanel}
-            /* A reading belongs to one photo. Drop the panel photo and the
-               figures taken off it go with it, rather than lingering over a
-               form that no longer has anything to check them against. */
-            onChange={(n) => {
-              setPhotoPanel(n);
-              if (n === null) {
-                forgetPanelScan();
-                // So does a line read off it, when no photo of the line stands in.
-                if (photoIngredients === null) forgetIngScan();
-              }
-            }}
-            onScan={runPanelScan}
-          />
-          <PhotoSlot
-            scanKind="ingredients"
-            label="Other ingredients"
-            hint="Optional if it is in the panel photo."
-            name={photoIngredients}
-            onChange={(n) => { setPhotoIngredients(n); if (n === null) forgetIngScan(); }}
-            onScan={runIngScan}
-          />
-        </div>
-      </section>
-
-      <section className="card">
-        <div className="card__head">
-          <h2>What the panel declares</h2>
-          {lines.length > 0 && (
-            <span className="card__note">
-              {converted} converted{unconverted > 0 ? `, ${unconverted} not` : ""}
-            </span>
-          )}
-        </div>
-
+        }>
+        <PhotoSlot
+          scanKind="supplement"
+          label="Photo of the panel"
+          hint="Read for you, then deleted when you save."
+          name={photoPanel}
+          /* A reading belongs to one photo. Drop the panel photo and the
+             figures taken off it go with it, rather than lingering over a
+             form that no longer has anything to check them against. */
+          onChange={(n) => {
+            setPhotoPanel(n);
+            if (n === null) {
+              forgetPanelScan();
+              // So does a line read off it, when no photo of the line stands in.
+              if (photoIngredients === null) forgetIngScan();
+            }
+          }}
+          onScan={runPanelScan}
+        />
         {scanning && (
-          <p className="rangenote" style={{ marginTop: "var(--s3)" }}>
-            Reading the panel in the photo… you can start typing, nothing here will be
-            overwritten.
+          <p className="note supf__gap" role="status">
+            Reading the panel in the photo. You can start typing, nothing here will be overwritten.
           </p>
         )}
-
         {panelNote && <PanelSays note={panelNote} onDismiss={() => setPanelNote(null)} />}
 
-        {lines.length === 0 && actives.length === 0 && (
-          <p className="t-sm" style={{ color: "var(--ink-3)", margin: "var(--s3) 0" }}>
-            Nothing yet. Add the lines the pack prints, in the order it prints them.
-          </p>
-        )}
+        <div className="fields">
+          {/* Asked, because it decides what the panel's silence is worth, and no
+              photograph is allowed to answer it. */}
+          <Field label="Which panel is on it" group tall>
+            <span className="keys supf__regime">
+              <button type="button" className="keys__k" aria-pressed={regime === "us"} onClick={() => setRegime("us")}>
+                US Supplement Facts
+              </button>
+              <button type="button" className="keys__k" aria-pressed={regime === "other"} onClick={() => setRegime("other")}>
+                Indian or other
+              </button>
+            </span>
+          </Field>
+          <Field label="Serving size" group>
+            <input {...field("serving")} aria-label="Serving is how many"
+              className={`field tnum supf__units${readField(servingTint && servingHint?.units != null)}`}
+              type="number" min="0" step="0.5" value={shownUnits}
+              onChange={(e) => { setServingEdited(true); setServingUnits(e.target.value); }} />
+            <input {...field("noun")} aria-label="One of these is a…"
+              className={`field supf__noun${readField(servingTint && !!servingHint?.noun)}`}
+              value={shownNoun}
+              onChange={(e) => { setServingEdited(true); setUnitNoun(e.target.value); }}
+              placeholder="tablet" />
+          </Field>
+          {feedback("serving")}
+          {feedback("noun")}
+          <Field label="Serving, as printed">
+            <input className={`field${readField(servingTint && !!servingHint?.label)}`}
+              value={servingTint && servingHint?.label ? servingHint.label : servingLabel}
+              onChange={(e) => { setServingEdited(true); setServingLabel(e.target.value); }}
+              placeholder="2 tablets daily" />
+          </Field>
+          {/* The boxes say what the user put there; the panel's serving sits
+              under them, to take or to leave. */}
+          {servingOffer && servingHint && (
+            <Say onDismiss={() => setServingHint(null)}
+              act={<button type="button" className="key key--sm" onClick={takeServing}>Use it</button>}>
+              The panel reads {servingWords(servingHint)}.
+            </Say>
+          )}
+          <Field label="What you usually take" unit={`${shownNoun || "unit"}${Number(defaultUnits) === 1 ? "" : "s"}`}>
+            <input {...field("usual")} className="field tnum supf__units" type="number" min="0" step="0.5" value={defaultUnits}
+              onChange={(e) => setDefaultUnits(e.target.value)} />
+          </Field>
+          {feedback("usual")}
+        </div>
 
-        <div className="rows">
+        <div className={`sfp__lines${showPercent ? " has-dv" : ""}`}>
+          <div className="sfp__head">
+            <span>
+              Amount per {shownUnits || "?"} {shownNoun || "unit"}{Number(shownUnits) === 1 ? "" : "s"}
+            </span>
+            {showPercent && (
+              <span className="sfp__dvh">
+                % Daily Value
+                <Info title="The % Daily Value here">
+                  <p>
+                    Worked out from each line's amount, against the Daily Values on a current US
+                    panel, so you can check a line against the percentage the bottle prints. It is
+                    not saved.
+                  </p>
+                  <p>An older panel's percentages are of different Daily Values, so they can differ.</p>
+                </Info>
+              </span>
+            )}
+          </div>
+
+          {lines.length === 0 && actives.length === 0 && (
+            <p className="note sfp__none">
+              Nothing yet. Add the lines the pack prints, in the order it prints them.
+            </p>
+          )}
+
           {lines.map((l, i) => {
             const meta = metaOf(l.nutrientId);
+            const lineName = meta?.short_name ?? String(l.nutrientId);
             const forms = formsFor(l.nutrientId, l.unit);
-            const refused = l.resolved?.kind === "not_converted";
+            const refused = l.resolved?.kind === "not_converted" ? l.resolved.convert_note : l.error;
+            const counts = l.resolved?.kind === "measured" && meta ? l.resolved.amount ?? 0 : null;
+            /* Said only where it is not the figure already in the box. */
+            const moved = counts !== null &&
+              (l.unit !== (meta?.magnitude as LabelUnit) || Math.abs(counts - Number(l.amount)) > 1e-9);
             /* A figure typed before the photo was read, and a different one read off it. */
             const offer = lineOffers.find((r) => r.nutrient_id === l.nutrientId);
             return (
-              <div className={`supline${l.read ? " is-read" : ""}`} key={`${l.nutrientId}-${i}`}>
-                <div className="supline__top">
-                  <span className="supline__name">
-                    {l.read && <span className="supline__cam"><Glyph name="camera" size={15} /></span>}
-                    {meta?.short_name ?? l.nutrientId}
-                  </span>
-                  <input
-                    {...field(`line-${i}`)}
-                    className={`field tnum supline__amt${l.read ? " is-read" : ""}`}
-                    inputMode="decimal"
-                    value={l.amount}
-                    placeholder="0"
-                    aria-label={(l.read ? "Read from the photo, not yet confirmed: " : "") +
-                      `${meta?.short_name ?? "line"} amount`}
-                    onChange={(e) => update(i, { amount: e.target.value })}
-                  />
-                  <select
-                    className="field supline__unit"
-                    aria-label={`${meta?.short_name ?? "Line"} unit`}
-                    value={l.unit}
-                    onChange={(e) => update(i, { unit: e.target.value as LabelUnit })}
-                  >
-                    {UNITS.map((u) => (
-                      <option key={u} value={u}>{UNIT_LABEL[u]}</option>
-                    ))}
-                  </select>
-                  <button
-                    className="iconbtn"
-                    aria-label={`Remove ${meta?.short_name ?? "line"}`}
-                    onClick={() => setLines((ls) => ls.filter((_, j) => j !== i))}
-                  >
-                    ×
-                  </button>
-                </div>
-
+              <PanelLine key={`${l.nutrientId}-${i}`} name={lineName} read={!!l.read} percent={percentOf(l)}
+                input={{
+                  ...field(`line-${i}`), value: l.amount, placeholder: "0", autoFocus: justAdded === l.nutrientId && l.amount === "",
+                  onChange: (e) => update(i, { amount: e.target.value }),
+                }}
+                unit={l.unit} units={UNITS} onUnit={(u) => update(i, { unit: u as LabelUnit })}
+                onRemove={() => setLines((ls) => ls.filter((_, j) => j !== i))}
+              >
                 {feedback(`line-${i}`)}
+                {refused && <p className="sfp__refused">{refused}</p>}
                 {/*
                   Only where the answer changes the arithmetic. In IU it asks
                   which compound is in the product; in mg or mcg it asks what
                   the typed number measures, because a compliant panel already
                   prints RAE and DFE whatever the product contains.
                 */}
-                {forms && (
-                  <div className="chips supline__forms">
-                    {forms.map((f) => (
-                      <button
-                        key={f.id}
-                        className="chip chip--sm"
-                        aria-pressed={l.form === f.id}
-                        onClick={() => update(i, { form: f.id })}
-                      >
-                        {f.label}
-                      </button>
-                    ))}
+                {forms && l.unit === "IU" && (
+                  <div className="sfp__ask" role="group" aria-label={`Which compound the ${lineName} is`}>
+                    <span className="sfp__q">Which compound does the bottle name?</span>
+                    <div className="keys keys--wrap">
+                      {forms.map((f) => (
+                        <button type="button" key={f.id} className="keys__k" aria-pressed={l.form === f.id}
+                          onClick={() => update(i, { form: f.id })}>
+                          {f.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 )}
-
-                {offer && (
-                  <span className="lrow__photo">
-                    <span>The photo reads <strong className="num">{printed(offer.label_amount)} {offer.label_unit}</strong></span>
-                    <button className="chip chip--sm lrow__use" type="button" onClick={() => void takeReading(offer)}>
-                      Use it
-                    </button>
-                  </span>
+                {forms && l.unit !== "IU" && (
+                  <label className="sfp__measures">
+                    <span className="sfp__q">The figure is</span>
+                    <select className="field sfp__pick" value={l.form}
+                      onChange={(e) => update(i, { form: e.target.value as LabelForm })}>
+                      {forms.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
+                    </select>
+                  </label>
                 )}
-
-                {refused ? (
-                  <p className="supline__refused">{l.resolved?.convert_note}</p>
-                ) : l.error ? (
-                  <p className="supline__refused">{l.error}</p>
-                ) : l.resolved?.kind === "measured" && meta ? (
-                  <p className="supline__ok">
-                    counts as {round(l.resolved.amount ?? 0)} {meta.magnitude === "ug" ? "mcg" : meta.magnitude}
-                    {l.unit !== (meta.magnitude as LabelUnit) && " on this app's basis"}
-                  </p>
-                ) : null}
-              </div>
+                {moved && counts !== null && (
+                  <p className="sfp__counts">Counts as {figure(counts)} {magnitude(meta?.magnitude)}</p>
+                )}
+                {offer && (
+                  <div className="sfp__offer">
+                    <span>The photo reads <strong className="tnum">{printed(offer.label_amount)} {offer.label_unit}</strong></span>
+                    <button type="button" className="key key--sm" onClick={() => void takeReading(offer)}>Use it</button>
+                  </div>
+                )}
+              </PanelLine>
             );
           })}
+
           {actives.map((a, i) => (
-            <div className={`supline${a.read ? " is-read" : ""}`} key={`active-${i}`}>
-              <div className="supline__top">
-                <span className="supline__name">
-                  {a.read && <span className="supline__cam"><Glyph name="camera" size={15} /></span>}
-                  {a.name}
-                </span>
-                <input
-                  {...field(`active-${i}`)}
-                  className={`field tnum supline__amt${a.read ? " is-read" : ""}`}
-                  inputMode="decimal"
-                  value={a.amount}
-                  placeholder="—"
-                  aria-label={(a.read ? "Read from the photo, not yet confirmed: " : "") + `${a.name} amount`}
-                  onChange={(e) => updateActive(i, { amount: e.target.value })}
-                />
-                <select
-                  className="field supline__unit"
-                  value={a.unit}
-                  aria-label={`${a.name} unit`}
-                  onChange={(e) => updateActive(i, { unit: e.target.value as ActiveUnit })}
-                >
-                  {ACTIVE_UNITS.map((u) => (
-                    <option key={u} value={u}>{UNIT_LABEL[u]}</option>
-                  ))}
-                </select>
-                <button
-                  className="iconbtn"
-                  aria-label={`Remove ${a.name}`}
-                  onClick={() => setActives((as) => as.filter((_, j) => j !== i))}
-                >
-                  ×
-                </button>
-              </div>
-              {feedback(`active-${i}`) || <p className="supline__ok">kept as printed</p>}
-            </div>
+            <PanelLine key={`active-${i}`} name={a.name} read={!!a.read} percent={showPercent ? "†" : undefined}
+              input={{
+                ...field(`active-${i}`), value: a.amount, placeholder: "—", autoFocus: justAdded === a.name && a.amount === "",
+                onChange: (e) => updateActive(i, { amount: e.target.value }),
+              }}
+              unit={a.unit} units={ACTIVE_UNITS} onUnit={(u) => updateActive(i, { unit: u as ActiveUnit })}
+              onRemove={() => setActives((as) => as.filter((_, j) => j !== i))}
+            >
+              {feedback(`active-${i}`) || <p className="sfp__counts">Kept as printed</p>}
+            </PanelLine>
           ))}
-        </div>
 
-        {(readings ?? []).filter((r) => takeableUnit(r) === null).map((r) => (
-          <p className="supline__refused" key={`unit-${r.nutrient_id}`}>
-            The photo also read {nameOf(r.nutrient_id)} {printed(r.label_amount)} {r.label_unit}, in a
-            unit this app cannot store.
-          </p>
-        ))}
+          {(readings ?? []).filter((r) => takeableUnit(r) === null).map((r) => (
+            <p className="sfp__unread" key={`unit-${r.nutrient_id}`}>
+              The photo also read {nameOf(r.nutrient_id)} {printed(r.label_amount)} {r.label_unit}, in a
+              unit this app cannot store.
+            </p>
+          ))}
 
-        {feedback("panel")}
-        {adding ? (
-          <div style={{ marginTop: "var(--s4)" }}>
-            <input
-              className="field"
-              autoFocus
-              {...field("panel")}
-              aria-label="Search label lines"
-              data-results-below
-              placeholder="What the line names — vitamin D, magnesium, ashwagandha…"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-            <div className="chips" style={{ marginTop: "var(--s3)" }}>
-              {available.slice(0, 24).map((n) => (
-                <button key={n.id} className="chip chip--sm" onClick={() => addLine(n.id)}>
-                  {n.short_name}
+          <div className="sfp__add">
+            {feedback("panel")}
+            {adding ? (
+              <>
+                <input
+                  className="field"
+                  autoFocus
+                  {...field("panel")}
+                  aria-label="Search label lines"
+                  data-results-below
+                  placeholder="Vitamin D, magnesium, ashwagandha…"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+                <div className="key-row">
+                  {ownLine && (
+                    <button type="button" className="key key--sm" onClick={() => addActive(ownLine)}>
+                      Add “{ownLine}” as printed
+                    </button>
+                  )}
+                  {available.slice(0, 24).map((n) => (
+                    <button type="button" key={n.id} className="key key--sm" onClick={() => addLine(n.id)}>
+                      {n.short_name}
+                    </button>
+                  ))}
+                  {available.length === 0 && !ownLine && <p className="note">Nothing left that matches.</p>}
+                </div>
+                <button type="button" className="key key--text sfp__stop" onClick={() => setAdding(false)}>Cancel</button>
+              </>
+            ) : (
+              <div className="sfp__more">
+                <button type="button" {...field("panel")} className="key" onClick={() => setAdding(true)}>
+                  <Plus />Add a line
                 </button>
-              ))}
-              {ownLine && (
-                <button className="chip chip--sm" onClick={() => addActive(ownLine)}>
-                  Add “{ownLine}” as printed
-                </button>
-              )}
-              {available.length === 0 && !ownLine && (
-                <span className="t-sm" style={{ color: "var(--ink-3)" }}>
-                  Nothing left that matches.
-                </span>
-              )}
-            </div>
-            <button className="link" style={{ marginTop: "var(--s3)" }} onClick={() => setAdding(false)}>
-              cancel
-            </button>
+                {lines.length > 0 && (
+                  <span className="small muted">
+                    {converted} converted{unconverted > 0 ? `, ${unconverted} not` : ""}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
-        ) : (
-          <button {...field("panel")} className="btn btn--quiet" style={{ marginTop: "var(--s4)" }}
-            onClick={() => setAdding(true)}>
-            Add a line
-          </button>
-        )}
-      </section>
-
-      <section className="card">
-        <div className="card__head">
-          <h2>Other ingredients</h2>
-          <span className="card__note">as printed</span>
         </div>
-        <IngredientFlags
-          text={`${ingTint && ingHint ? ingText(ingHint) : otherIngredients}\n${ingOffer && ingHint ? ingText(ingHint) : ""}`}
+        {noPercent && <p className="panel__note">† This line has no Daily Value.</p>}
+
+        <Panel sub title="What it leaves out" className="supf__silence"
+          note={panelComplete
+            ? "Every nutrient this panel omits counts as a real zero."
+            : regime === "us"
+              ? "If one of the fifteen nutrients a US panel must declare is missing, it counts as less than the threshold for declaring it. Anything else missing stays unknown."
+              : "Any nutrient missing from this panel stays unknown rather than being counted as zero."}
+          action={
+            <Info title="What a missing line means">
+              <p>
+                A US panel must declare fifteen nutrients whenever they are present above a
+                threshold, and must <em>not</em> declare them below it. So leaving one of those
+                fifteen out is the pack saying “less than that threshold”, and this app counts it
+                as a bound. Everything else on the panel is voluntary: its absence says nothing.
+              </p>
+              <p>
+                FSSAI has no mandatory list of vitamins and minerals and no declare-as-zero
+                threshold, so a nutrient missing from an Indian panel tells us nothing about
+                whether the product contains it. Those nutrients stay unknown rather than being
+                counted as zero.
+              </p>
+              <p>
+                Whether the panel lists everything is your own judgement. A nutrient can be present
+                from an undeclared route, like a botanical extract or an algae base. Saying it lists
+                everything counts every nutrient the panel omits as a real zero instead of an
+                unknown, which is what stops one bottle making a well-measured day read as uncertain.
+              </p>
+            </Info>
+          }>
+          <label className="supf__all">
+            <input type="checkbox" checked={panelComplete} onChange={(e) => setPanelComplete(e.target.checked)} />
+            <span>
+              <strong>This panel lists everything in the product</strong>
+              <small>Your own judgement, not the regulation's.</small>
+            </span>
+          </label>
+        </Panel>
+      </Panel>
+
+      <Panel title="Other ingredients" note="Kept as printed, for reference only. Add a line above for anything to count.">
+        <PhotoSlot
+          scanKind="ingredients"
+          label="Photo of the list"
+          hint="Optional if it is in the panel photo."
+          name={photoIngredients}
+          onChange={(n) => { setPhotoIngredients(n); if (n === null) forgetIngScan(); }}
+          onScan={runIngScan}
         />
-        <span className="lrow__box">
+        <div className="supf__list">
+          {ingScanning && <p className="note" role="status">Reading the photo…</p>}
+          {ingNote && <Say onDismiss={() => setIngNote(null)}>{ingNote}</Say>}
+          <IngredientFlags
+            text={`${ingTint && ingHint ? ingText(ingHint) : otherIngredients}\n${ingOffer && ingHint ? ingText(ingHint) : ""}`}
+          />
+          {ingTint && <span className="supf__from"><Glyph name="camera" size={16} />From the photo</span>}
           <textarea
-            className={`field${ingTint ? " is-read" : ""}`}
-            rows={3}
+            className={`field${readField(ingTint)}`}
+            rows={4}
             value={ingTint && ingHint ? ingText(ingHint) : otherIngredients}
             onChange={(e) => {
               setOtherIngredients(e.target.value);
@@ -1209,91 +1155,113 @@ function BottleForm(p: Props & { seed: SupplementDraft; restored: boolean; store
             }}
             aria-label={(ingTint ? "Read from the photo, not yet confirmed: " : "") + "Other ingredients as printed"}
             placeholder="Microcrystalline cellulose, magnesium stearate…"
-            style={{ width: "100%" }}
           />
-          {ingTint && <span className="ing__tag"><Glyph name="camera" size={14} />From the photo</span>}
-        </span>
+          {ingOffer && ingHint && (
+            <div className="supf__say" role="group" aria-label="Read from the ingredients photo">
+              <p className="note">The photo reads a different list:</p>
+              <p className="supf__other">{ingText(ingHint)}</p>
+              <div className="key-row">
+                <button type="button" className="key key--sm" onClick={takeIngredients}>Use the photo's</button>
+                <button type="button" className="key key--sm" onClick={appendIngredients}>Add it underneath</button>
+              </div>
+            </div>
+          )}
+        </div>
+      </Panel>
 
-        {ingScanning && (
-          <p className="rangenote" style={{ marginTop: "var(--s3)" }}>
-            Reading the photo…
+      <div className="foot supf__foot">
+        {error && <p className="alert" role="alert">{error}</p>}
+        {invalid && invalid.field !== "review" && (
+          <p className="supf__check">
+            Check the highlighted field.{" "}
+            <button type="button" className="key key--text" onClick={() => setSubmitted({ ...invalid })}>Go to it</button>
           </p>
         )}
-
-        {ingNote && <Say onDismiss={() => setIngNote(null)}>{ingNote}</Say>}
-
-        {ingOffer && ingHint && (
-          <div className="ing__photo" role="group" aria-label="Read from the ingredients photo">
-            <span>The photo reads a different list</span>
-            <p className="ing__read">{ingText(ingHint)}</p>
-            <span className="ing__acts">
-              <button className="chip chip--sm lrow__use" type="button" onClick={takeIngredients}>
-                Use the photo's
-              </button>
-              <button className="chip chip--sm" type="button" onClick={appendIngredients}>
-                Add it underneath
-              </button>
+        {/* One confirm for everything read off the photos. */}
+        {waiting > 0 && (
+          <div className="supf__review" role="region" aria-label="Read from the photo">
+            <span>
+              <strong>Read from the photo</strong>
+              {feedback("review") || <small>{tintedCount > 0 ? "Check the marked lines against it" : "Keep what you typed, or use the photo's"}</small>}
             </span>
+            <button type="button" {...field("review")} className="key" onClick={confirmReads}>
+              {tintedCount > 0 ? "Looks right" : "Keep mine"}
+            </button>
           </div>
         )}
-
-        <p className="rangenote" style={{ marginTop: "var(--s3)" }}>
-          For reference only — add a line above for anything to count.
-        </p>
-      </section>
-
-      {/* One confirm for everything read off the photos, at the foot of the screen. */}
-      {waiting > 0 && (
-        <div className="readbar readbar--auto" role="region" aria-label="Read from the photo">
-          <span className="readbar__glyph"><Glyph name="camera" size={20} /></span>
-          <span className="readbar__t">
-            <strong>Read from the photo</strong>
-            {feedback("review") || <span>{tintedCount > 0 ? "Check the tinted lines against it" : "Keep what you typed, or use the photo's"}</span>}
-          </span>
-          <button {...field("review")} className="btn readbar__ok" type="button" onClick={confirmReads}>
-            {tintedCount > 0 ? "Looks right" : "Keep mine"}
-          </button>
-        </div>
-      )}
-
-      {error && <p className="alert" role="alert">{error}</p>}
-      {invalid && invalid.field !== "review" && (
-        <button className="sup-summary" onClick={() => setSubmitted({ ...invalid })}>
-          Check the highlighted field. <strong>Review</strong>
-        </button>
-      )}
-      <div className="commit">
-        <button className="btn btn--quiet" onClick={cancel} disabled={saving}>Cancel</button>
-        <button className="btn" style={{ marginLeft: "auto" }} onClick={save} disabled={saving}>
+        <button type="button" className="key key--main" onClick={save} disabled={saving}>
           {saving ? "Saving…" : p.id ? "Save changes" : "Save supplement"}
         </button>
       </div>
 
-      <Sheet open={discard.open} onClose={discard.hide} title="Discard unsaved changes?">
-        <p className="rangenote">Discarding removes this draft and its photos. Saved supplements stay unchanged.</p>
-        <div className="sup-discard">
-          <button className="btn" onClick={discard.hide}>Keep editing</button>
-          <button className="btn btn--danger" onClick={discardChanges}>Discard draft</button>
-        </div>
-      </Sheet>
+      <ActionSheet open={discard.open} onClose={discard.hide} title="Discard unsaved changes?"
+        actions={[
+          { label: "Keep editing", onClick: discard.hide },
+          { label: "Discard draft", danger: true, onClick: discardChanges },
+        ]}>
+        <p className="note">Discarding removes this draft and its photos. Saved supplements stay unchanged.</p>
+      </ActionSheet>
 
+      <input ref={barFile} type="file" accept="image/jpeg,image/png,image/webp" hidden
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          // Cleared so picking the same file twice still fires a change.
+          e.target.value = "";
+          if (f) void readBarcode(() => readBarcodeFromFile(f));
+        }} />
       {barCam.open && (
         <CameraCapture
           scanKind="barcode"
-          onCapture={readBarcode}
+          onCapture={(frame) => { barCam.closeCam(); void readBarcode(() => scanBarcode(bare(frame))); }}
           onCancel={barCam.closeCam}
+          onPickInstead={() => { barCam.closeCam(); barFile.current?.click(); }}
         />
       )}
     </div>
   );
 }
 
-const round = (n: number) => Math.round(n * 100) / 100;
+/** One ruled line of the panel: its name, the figure as printed, and the percentage beside it. */
+function PanelLine(p: {
+  name: string;
+  /** Read off a photo and not yet confirmed. */
+  read: boolean;
+  /** Undefined where the panel has no such column. */
+  percent: string | undefined;
+  input: InputHTMLAttributes<HTMLInputElement>;
+  unit: LabelUnit;
+  units: readonly LabelUnit[];
+  onUnit: (unit: string) => void;
+  onRemove: () => void;
+  children?: ReactNode;
+}) {
+  return (
+    <div className={`sfp__line${p.read ? " is-read" : ""}`}>
+      <span className="sfp__name">
+        {p.read && <Glyph name="camera" size={16} />}
+        {p.name}
+      </span>
+      <span className="sfp__amt">
+        <input {...p.input} className={`field tnum${p.read ? " is-read" : ""}`} inputMode="decimal"
+          aria-label={(p.read ? "Read from the photo, not yet confirmed: " : "") + `${p.name} amount`} />
+        <select className="field sfp__pick" aria-label={`${p.name} unit`} value={p.unit}
+          onChange={(e) => p.onUnit(e.target.value)}>
+          {p.units.map((u) => <option key={u} value={u}>{UNIT_LABEL[u]}</option>)}
+        </select>
+      </span>
+      {p.percent !== undefined && <span className="sfp__dv fig">{p.percent}</span>}
+      <button type="button" className="sfp__x" aria-label={`Remove ${p.name}`} onClick={p.onRemove}>
+        <Glyph name="close" size={18} />
+      </button>
+      {p.children && <div className="sfp__under">{p.children}</div>}
+    </div>
+  );
+}
 
 /**
  * A figure the pack printed, back as text.
  *
- * NOT rounded. `round` above is for a converted figure, where two decimals is
+ * NOT rounded. `figure` is for a converted figure, where two decimals is
  * all the arithmetic is worth; a printed one has to survive intact — 0.055 mg
  * of selenium rounded to 0.06 is a ten-percent error introduced by this screen,
  * on a row whose whole purpose is to be checked against the photo word for
@@ -1332,12 +1300,12 @@ function PanelSays({ note, onDismiss }: { note: PanelNote; onDismiss: () => void
     <Say onDismiss={onDismiss}>
       {note.kind === "read" && (
         <>
-          Read <strong className="num">{note.read}</strong>{" "}
+          Read <strong className="tnum">{note.read}</strong>{" "}
           {note.read === 1 ? "line" : "lines"} off the photo.
           {note.unmatched > 0 && (
             <>
               {" "}
-              <span className="num">{note.unmatched}</span> more{" "}
+              <span className="tnum">{note.unmatched}</span> more{" "}
               {note.unmatched === 1 ? "row was" : "rows were"} laid out but named nothing this app
               tracks — a herb or a blend, most likely. Add each with Add a line, by the name the
               pack prints.
@@ -1348,7 +1316,7 @@ function PanelSays({ note, onDismiss }: { note: PanelNote; onDismiss: () => void
       {note.kind === "no-rows" && (
         note.lines > 0 ? (
           <>
-            Found <strong className="num">{note.lines}</strong> lines of text but could not read a
+            Found <strong className="tnum">{note.lines}</strong> lines of text but could not read a
             nutrient off any of them. The bottle was legible; the panel's layout was not
             understood. Type it in below.
           </>
@@ -1365,24 +1333,18 @@ function PanelSays({ note, onDismiss }: { note: PanelNote; onDismiss: () => void
 }
 
 /**
- * A sentence about a scan, with its own way out.
- *
- * Dashed and sunken, so it reads as something the app is proposing rather than
- * as a field. Deliberately not `--over`, which this app spends only on a
- * nutrient over its limit — a scan that read nothing is not an error the user
- * made, and a camera that could not focus is not one either.
+ * A sentence about a scan, with its own way out. Never in `--over`: a scan that
+ * read nothing is not an error the user made.
  */
 function Say(
   { children, onDismiss, act }: { children: ReactNode; onDismiss: () => void; act?: ReactNode },
 ) {
   return (
-    <div className="scanbox" role="status">
-      <div className="scanbox__row">
-        <span className="scanbox__say">{children}</span>
-        <span className="scanbox__btns">
-          {act}
-          <button className="btn btn--quiet vrow__btn" onClick={onDismiss}>Dismiss</button>
-        </span>
+    <div className="supf__say" role="status">
+      <p className="note">{children}</p>
+      <div className="key-row">
+        {act}
+        <button type="button" className="key key--sm" onClick={onDismiss}>Dismiss</button>
       </div>
     </div>
   );

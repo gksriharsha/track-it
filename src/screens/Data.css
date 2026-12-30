@@ -1,0 +1,199 @@
+/* ── your devices ───────────────────────────────────────────────────────── */
+
+.screen > .alert, .devs .alert, .vault__trouble .alert { scroll-margin-top: calc(var(--safe-top) + 70px); }
+.devs, .devs__col { display: flex; flex-direction: column; gap: 26px; min-width: 0; }
+.devs__me { display: flex; align-items: flex-end; justify-content: space-between; gap: 14px; }
+.devs__name { font-size: 46px; line-height: 0.98; font-stretch: 64%; font-weight: 700; overflow-wrap: anywhere; }
+.devs__keys { margin-top: 12px; }
+.devs__keys .key { min-height: 52px; }
+.devs__keys .key--main { flex: 1; }
+
+/* How long since each device was in touch: the further along, the longer ago. */
+.devs__axis { position: relative; height: 20px; margin-top: 10px; font-size: 12px; font-stretch: 80%; color: var(--ink-3); }
+.devs__axis span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+.devs__axis span:first-child { transform: none; }
+.devs__peer { padding: 9px 0 14px; border-top: 1px solid var(--line); }
+.devs__peer:last-child { border-bottom: 1px solid var(--line); }
+.devs__head { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.devs__track { position: relative; height: 16px; margin: 9px 0 4px; background: var(--well); }
+.devs__track i { position: absolute; left: 0; top: 6px; min-width: 16px; height: 4px; background: var(--ink-2); transition: width 420ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+.devs__track i::after { content: ""; position: absolute; right: 0; top: -6px; width: 16px; height: 16px; background: var(--ink); }
+.devs__track.is-never { background: repeating-linear-gradient(90deg, var(--rule) 0 6px, transparent 6px 12px) center / 100% 2px no-repeat; }
+.devs__peer .alert, .devs__loose .alert { margin-top: 8px; }
+.devs__loose { padding: 10px 0; border-bottom: 1px solid var(--line); }
+.devs__queued { margin-top: 10px; }
+.devs__pair { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin: 12px 0 14px; }
+.devs__pair .key { min-height: 52px; }
+
+/* What crosses to the others, and the wall in front of what does not. */
+.share { width: 100%; margin-top: 6px; border-collapse: collapse; }
+.share tr { border-bottom: 1px solid var(--line); }
+.share th { padding: 8px 10px 8px 0; font-size: 15.5px; line-height: 1.3; font-weight: 520; text-align: left; }
+.share th small { display: block; font-size: 13px; font-weight: 400; color: var(--ink-3); }
+.share td { padding: 0; height: 42px; }
+.share .share__n { padding-right: 14px; font-size: 21px; text-align: right; }
+.share .share__group { border-bottom-color: var(--rule); }
+.share .share__group th { padding-top: 14px; font-size: 14px; font-weight: 600; color: var(--ink-2); }
+.share .share__group td { width: 126px; vertical-align: bottom; }
+.share__ends { display: flex; justify-content: space-between; padding-bottom: 8px; font-size: 13px; font-stretch: 84%; color: var(--ink-3); }
+.share__way { position: relative; display: block; height: 100%; min-height: 42px; }
+.share__way::before, .share__way::after { content: ""; position: absolute; top: calc(50% - 7px); width: 14px; height: 14px; }
+.share__way::before { left: 0; background: linear-gradient(var(--ink), var(--ink)); }
+.share__way::after { right: 0; background: var(--ink); }
+.share tr:not(.share__group) td:last-child { background: linear-gradient(var(--ink), var(--ink)) center / 100% 3px no-repeat; }
+.share .share__kept tr:not(.share__group) td:last-child {
+  background:
+    linear-gradient(var(--ink), var(--ink)) center / 6px 100% no-repeat,
+    linear-gradient(var(--ink), var(--ink)) left center / 50% 3px no-repeat;
+}
+.share__kept .share__way::after, .share--alone .share__way::after { background: var(--bg); border: 1.5px solid var(--rule); }
+
+.pairing { display: flex; flex-direction: column; gap: 16px; }
+.pairing__ask { font-size: 34px; line-height: 1.02; font-stretch: 68%; font-weight: 700; }
+.pairing__digits { font-size: clamp(84px, 29vw, 150px); line-height: 0.95; font-stretch: 62%; font-weight: 660; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pairing__code { width: min(100%, 400px); }
+.pairing__code svg { width: 100%; height: auto; }
+.pairing__left { display: grid; grid-template-columns: 1fr auto; align-items: baseline; gap: 5px 12px; max-width: 400px; color: var(--ink-2); }
+.pairing__left b { font-size: 25px; color: var(--ink); }
+.pairing__left > i { grid-column: 1 / -1; height: 8px; background: var(--well); }
+.pairing__left > i i { display: block; height: 100%; background: var(--ink-2); }
+.pairing__keys { display: grid; gap: 8px; max-width: 400px; }
+
+/* ── backup: the places the log is, and what joins them ─────────────────── */
+
+.vault__at { position: relative; padding: 0 0 26px 34px; }
+.vault__at:last-child { padding-bottom: 0; }
+.vault__at::before { content: ""; position: absolute; left: 0; top: 5px; width: 18px; height: 18px; border: 2px solid var(--rule); }
+.vault__at.is-here::before { border-color: var(--ink); background: var(--ink); }
+.vault__at:first-child::before { top: 16px; }
+.vault__at.is-whole::after, .vault__at.is-part::after { content: ""; position: absolute; left: 7px; top: 27px; bottom: -1px; width: 4px; background: var(--ink); }
+.vault__at.is-part::after { background: repeating-linear-gradient(var(--rule) 0 6px, transparent 6px 12px); }
+.vault__at:first-child::after { top: 38px; }
+.vault__head { display: flex; align-items: center; gap: 12px; }
+.vault__name { font-size: 21px; line-height: 1.2; font-stretch: 74%; font-weight: 700; }
+.vault__state { display: block; font-size: 50px; line-height: 1; font-stretch: 62%; }
+.vault__fig { margin-left: auto; font-size: 21px; white-space: nowrap; }
+.vault__say { margin-top: 3px; font-size: 14px; line-height: 1.45; color: var(--ink-2); }
+.vault__say > p { max-width: 58ch; }
+.vault__say .alert { margin: 5px 0; color: var(--ink); }
+.vault__size { position: relative; height: 10px; margin: 9px 0 4px; background: var(--well); }
+.vault__size i { display: block; height: 100%; background: var(--ink-2); }
+.vault__size.is-over i { background: var(--over); }
+.vault__size b { position: absolute; inset: -4px auto -4px; width: 4px; margin-left: -2px; background: var(--ink); box-shadow: 0 0 0 2px var(--bg); }
+.vault__size + p { font-size: 13px; color: var(--ink-3); }
+.vault__go, .vault__trouble { margin-top: 14px; }
+.vault__after { margin-top: 8px; }
+
+/* ── the log is locked, or a backup is waiting: nothing else is drawn ────── */
+
+.gate { display: flex; flex-direction: column; gap: 18px; max-width: 480px; margin-inline: auto; padding-top: var(--safe-top); }
+.gate__title { padding-top: 12px; border-top: 10px solid var(--ink); font-size: clamp(52px, 16vw, 68px); line-height: 0.92; font-stretch: 62%; font-weight: 700; }
+.gate__say { font-size: 16px; }
+.gate .lines { margin-top: 0; }
+.gate__ask { display: grid; gap: 7px; font-weight: 560; }
+.gate__ask .field { min-height: 56px; font-size: 18px; }
+.gate__keys { display: grid; gap: 8px; }
+
+@media (min-width: 1180px) {
+  .devs { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto 1fr; column-gap: 52px; align-items: start; }
+  .devs__share { grid-area: 1 / 2 / span 2 / auto; }
+  .devs__more { grid-column: 1; }
+}
+
+/* ── import ─────────────────────────────────────────────────────────────── */
+
+.imp { padding-bottom: 56px; }
+/* The foot is fixed on a phone, and grows by the box to tick and by a refusal. */
+@media (max-width: 899px) {
+  .imp:has(.imp__ack, .imp__foot .alert) { padding-bottom: 120px; }
+  .imp:has(.imp__ack):has(.imp__foot .alert) { padding-bottom: 170px; }
+}
+.imp__lead { font-size: 20px; line-height: 1.3; font-stretch: 86%; font-weight: 520; }
+.imp__needs { margin-top: 10px; }
+.imp__needs > div { display: grid; grid-template-columns: 124px minmax(0, 1fr); align-items: baseline; gap: 12px; padding: 11px 0; border-top: 1px solid var(--line); }
+.imp__needs dt { font-size: 21px; line-height: 1.1; font-stretch: 74%; font-weight: 500; color: var(--ink-2); }
+.imp__needs dd { font-size: 14.5px; color: var(--ink-2); }
+.imp__needs .is-must { border-top: 1px solid var(--rule); }
+.imp__needs .is-must dt, .imp__needs .is-must dd { color: var(--ink); }
+.imp__needs .is-must dt { font-weight: 700; }
+.imp__drop { display: grid; place-items: center; min-height: 150px; border-radius: var(--r-key); background: var(--well); color: var(--ink-2); }
+.imp__drop.is-over { background: var(--ink); color: var(--bg); font-weight: 640; }
+.imp__file { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
+.imp__name { font-size: 34px; line-height: 1.02; font-stretch: 66%; font-weight: 700; overflow-wrap: anywhere; }
+.imp__cells { margin-top: 10px; }
+
+.cols { width: 100%; margin-top: 6px; border-collapse: collapse; }
+.cols tr { border-bottom: 1px solid var(--line); }
+.cols :is(th, td) { width: 50%; padding: 8px 12px 8px 0; font-size: 15px; line-height: 1.3; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.cols thead th { padding-block: 4px 5px; font-size: 13px; font-weight: 450; color: var(--ink-3); }
+.cols tbody th { font-weight: 400; color: var(--ink-2); }
+.cols td { font-weight: 600; }
+.cols .is-out :is(th, td) { font-weight: 400; color: var(--ink-3); }
+.cols .is-out th { text-decoration: line-through; text-decoration-color: var(--rule); }
+.cols small { display: inline-block; font-size: 13px; text-decoration: none; }
+
+.rowbar { display: flex; gap: 3px; height: 18px; margin: 9px 0 12px; }
+.rowbar i { min-width: 3px; background: var(--ink-2); }
+.rowbar .is-out { background: none; border: 1.5px solid var(--rule); }
+
+.peek { width: 100%; margin-top: 8px; border-collapse: collapse; table-layout: fixed; }
+.peek thead th { padding: 0 3px 6px 0; font-size: 13px; line-height: 1.15; font-stretch: 62%; font-weight: 450; text-align: left; vertical-align: bottom; color: var(--ink-3); }
+.peek tbody { border-top: 1px solid var(--line); }
+.peek tbody th { padding-top: 9px; font-size: 15.5px; line-height: 1.3; font-weight: 520; text-align: left; }
+.peek small { display: block; font-size: 13px; font-weight: 400; color: var(--ink-3); }
+.peek td { padding: 3px 6px 9px 0; font-size: 18px; }
+
+/* A day in the file is ink. One already logged is grey, and shows above the ink where both are true. */
+.cal { display: grid; grid-template-columns: 1fr 1fr; gap: 18px 20px; margin: 16px 0 12px; }
+.cal--one { grid-template-columns: 1fr; }
+.cal--many { grid-template-columns: repeat(3, 1fr); gap: 16px; }
+.cal__m { margin-bottom: 5px; font-size: 14px; font-stretch: 84%; font-weight: 620; }
+.cal__grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; }
+.cal__d { display: grid; place-items: center; aspect-ratio: 1; font-size: 12px; font-style: normal; font-stretch: 74%; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ink-3); }
+.cal--one .cal__d { aspect-ratio: auto; height: 38px; font-size: 15px; }
+.cal--many .cal__grid { gap: 1px; }
+.cal--many .cal__d { font-size: 0; background: linear-gradient(var(--line), var(--line)) center / 2px 2px no-repeat; }
+.cal .cal__d.is-held, .cal__d.is-held { background: var(--key-press); color: var(--ink); }
+.cal .cal__d.is-new, .cal__d.is-new { background: var(--ink); color: var(--bg); }
+.cal .cal__d.is-adds, .cal__d.is-adds { background: linear-gradient(var(--rule) 30%, var(--bg) 30% 37%, var(--ink) 37%); }
+.cal .cal__d.is-again, .cal__d.is-again { background: linear-gradient(var(--over) 30%, var(--bg) 30% 37%, var(--ink) 37%); }
+/* The number stands in the ink, under the part that was there already. */
+.cal .cal__d:is(.is-adds, .is-again) { place-items: end center; line-height: 1.3; color: var(--bg); }
+.imp__key { margin-top: 8px; border-top: 1px solid var(--line); }
+.imp__key li { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--line); font-size: 15px; line-height: 1.32; }
+.imp__key small { display: block; margin-top: 2px; font-size: 13px; color: var(--ink-3); }
+.imp__key b { font-size: 19px; white-space: nowrap; }
+.imp__key .is-quiet { color: var(--ink-3); }
+
+.imp__done { display: flex; flex-direction: column; gap: 4px; }
+.imp__count { font-size: 112px; line-height: 0.88; font-stretch: 62%; }
+.imp__foot, .exp__foot { flex-wrap: wrap; }
+.imp__foot :is(.note, .alert) { flex: 1 0 100%; }
+.imp__ack { flex: 1 0 100%; display: flex; align-items: center; gap: 12px; min-height: 44px; font-size: 14.5px; line-height: 1.3; font-weight: 560; }
+.imp__ack input {
+  flex: none; display: grid; place-items: center; width: 26px; height: 26px; margin: 0; appearance: none; -webkit-appearance: none;
+  border: 2px solid var(--ink); border-radius: 4px; background: var(--well);
+}
+.imp__ack input:checked { background: var(--ink); }
+.imp__ack input:checked::after { content: ""; width: 7px; height: 13px; margin-top: -3px; border: solid var(--bg); border-width: 0 3px 3px 0; transform: rotate(45deg); }
+
+/* ── export ─────────────────────────────────────────────────────────────── */
+
+.exp { display: flex; flex-direction: column; gap: 14px; }
+.exp .fields { margin-top: 0; }
+.exp__when { grid-auto-flow: row; grid-template-columns: 1fr 1fr; }
+.exp__when > .keys__k { min-height: 46px; border-radius: 0; }
+.exp__when > .keys__k:nth-child(1) { border-top-left-radius: var(--r-key); }
+.exp__when > .keys__k:nth-child(2) { border-top-right-radius: var(--r-key); }
+.exp__when > .keys__k:nth-child(3) { border-bottom-left-radius: var(--r-key); }
+.exp__when > .keys__k:nth-child(4) { border-bottom-right-radius: var(--r-key); }
+.exp__span { margin-top: 6px; font-size: clamp(34px, 10.4vw, 50px); line-height: 1; font-stretch: 62%; font-weight: 700; }
+.exp__days figcaption { font-size: 14px; color: var(--ink-2); }
+.exp__days figcaption .fig { font-size: 19px; color: var(--ink); }
+.exp__days svg { width: 100%; height: 76px; margin-top: 9px; background: var(--well); }
+.exp__days path { fill: var(--ink-2); }
+.exp__ends { display: flex; justify-content: space-between; margin-top: 3px; font-size: 12px; font-stretch: 84%; color: var(--ink-3); }
+.exp__as { margin-top: 8px; }
+.exp__left { margin-top: 12px; }
+.exp__saved { flex: 1 0 100%; font-size: 14.5px; overflow-wrap: anywhere; }
+.exp__saved:empty { display: none; }

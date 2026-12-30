@@ -6,24 +6,21 @@ import type { ExerciseHit, ExerciseRef, Load } from "../lib/activity";
 import { AREAS, areaFor, artFor, mostlyLine, musclesFor, nameKey } from "../lib/exerciseArt";
 import type { Area } from "../lib/exerciseArt";
 import { closedUp } from "../lib/foodForms";
+import { Panel } from "./Label";
 import LiftFigure from "./LiftFigure";
 import Sheet from "./Sheet";
 
 /**
- * Choosing the next lift: a sheet of its own, not a list squeezed under the
- * session (D27).
+ * Choosing the next lift (D27).
  *
- * On a phone it covers the screen, because that is the only way a search field,
- * a row of filters and more than two results fit above a keyboard; the system
- * back gesture closes it, like the camera and the menu. With a pointer it is a
- * dialog over the session, closed by Escape or the cross. The shell — focus,
- * the trap, Escape, the scrim — is `Sheet`'s, at its `full` size; what is here
- * is the picking.
+ * On a phone it covers the screen, because that is the only way a search, the
+ * parts of the body and more than two results fit above a keyboard. With a
+ * pointer it is a dialog over the session.
  *
  * Your own lifts come first, most recently done first, each with what you
- * lifted last time — the lift you named is the one you do. The common ones
- * follow in the order a gym runs them. Every row leads with its drawing, still:
- * a list where every row moves at once is noise.
+ * lifted last time. The common ones follow as their drawings, since a lift is
+ * known by its shape before its name. The drawings hold still here: a wall of
+ * them all moving at once is noise.
  */
 
 /**
@@ -128,32 +125,39 @@ export default function ExerciseSheet(p: {
     }
   }
 
-  const row = (h: ExerciseHit, i: number) => {
+  const props = (h: ExerciseHit, i: number) => ({
+    key: `${h.own ? "own" : "common"}:${h.id ?? h.name}`,
+    type: "button" as const,
+    disabled: p.added.has(nameKey(h.name)),
+    "data-row": i,
+    "data-hi": i === at || undefined,
+    onMouseEnter: () => setHi(i),
+    onClick: () => pick(h),
+  });
+  const detail = (h: ExerciseHit) => {
+    if (p.added.has(nameKey(h.name))) return "In this session";
+    if (h.last_on) return `${humanDate(h.last_on)}: ${h.last_sets.map((s) => setText(s, h.load)).join(", ")}`;
     const m = musclesFor(h.name);
-    const detail = h.own && h.last_on
-      ? `${humanDate(h.last_on)}: ${h.last_sets.map((s) => setText(s, h.load)).join(", ")}`
-      : m ? mostlyLine(m) : LOADS.find((l) => l.id === h.load)?.label ?? "";
-    const already = p.added.has(nameKey(h.name));
+    return m ? mostlyLine(m) : LOADS.find((l) => l.id === h.load)?.label ?? "";
+  };
+  const own_ = (h: ExerciseHit, i: number) => {
+    const { key, ...rest } = props(h, i);
     return (
-      <button
-        key={`${h.own ? "own" : "common"}:${h.id ?? h.name}`}
-        type="button"
-        className="xrow"
-        disabled={already}
-        data-row={i}
-        data-hi={i === at || undefined}
-        onMouseEnter={() => setHi(i)}
-        onClick={() => pick(h)}
-      >
-        <span className="xrow__tile" aria-hidden>
-          <LiftFigure lift={h.name} still />
-          {!artFor(h.name) && <BarbellGlyph />}
+      <button key={key} {...rest} className="line picker__own">
+        <span aria-hidden>{artFor(h.name) ? <LiftFigure lift={h.name} still /> : <BarbellGlyph />}</span>
+        <span>
+          <span className="line__name">{h.name}</span>
+          <span className="line__sub tnum">{detail(h)}</span>
         </span>
-        <span className="xrow__text">
-          <span className="xrow__name">{h.name}</span>
-          <span className="xrow__detail tnum">{detail}</span>
-        </span>
-        {already && <span className="xrow__added">In this session</span>}
+      </button>
+    );
+  };
+  const common_ = (h: ExerciseHit, i: number) => {
+    const { key, ...rest } = props(h, i);
+    return (
+      <button key={key} {...rest} className="picker__k">
+        <span aria-hidden>{artFor(h.name) ? <LiftFigure lift={h.name} still /> : <BarbellGlyph />}</span>
+        <span className="picker__name">{h.name}{p.added.has(nameKey(h.name)) && ", in this session"}</span>
       </button>
     );
   };
@@ -162,7 +166,7 @@ export default function ExerciseSheet(p: {
     <>
       <input
         ref={inputRef}
-        className="field xsheet__search"
+        className="field"
         type="search"
         enterKeyHint="search"
         value={query}
@@ -171,10 +175,10 @@ export default function ExerciseSheet(p: {
         onChange={(e) => { setQuery(e.target.value); setNaming(false); }}
         onKeyDown={searchKeys}
       />
-      <div className="chips xsheet__areas" role="group" aria-label="Part of the body">
-        <button type="button" className="chip" aria-pressed={area === null} onClick={() => setArea(null)}>All</button>
+      <div className="areas" role="group" aria-label="Part of the body" data-no-swipe>
+        <button type="button" className="keys__k" aria-pressed={area === null} onClick={() => setArea(null)}>All</button>
         {AREAS.map((a) => (
-          <button type="button" key={a.id} className="chip" aria-pressed={area === a.id}
+          <button type="button" key={a.id} className="keys__k" aria-pressed={area === a.id}
             onClick={() => setArea(area === a.id ? null : a.id)}>{a.label}</button>
         ))}
       </div>
@@ -187,72 +191,56 @@ export default function ExerciseSheet(p: {
       onClose={p.onClose}
       title="Add exercise"
       size="full"
-      className="xsheet"
-      bodyClassName="xsheet__list"
       head={head}
       // With keys the search is the way in. On a phone the keyboard would cover
       // the list a person may only want to browse, so the dialog itself takes
       // focus — which is what has it announced — and the search waits for a tap.
       initialFocus={() => (hasKeys() ? inputRef.current : null)}
     >
-      <div ref={listRef}>
-        {hits === null && <p className="xsheet__note">Loading lifts…</p>}
+      <div ref={listRef} className="picker">
+        {hits === null && <div className="skel" />}
         {error && <p className="alert" role="alert">{error}</p>}
 
         {own.length > 0 && (
-          <section className="xgroup" aria-label="Your lifts">
-            <h3 className="xgroup__name">Yours</h3>
-            {own.map((h, i) => row(h, i))}
-          </section>
+          <Panel sub title="Yours"><div className="lines">{own.map(own_)}</div></Panel>
         )}
-
         {common.length > 0 && (
-          <section className="xgroup" aria-label="Common lifts">
-            <h3 className="xgroup__name">Common lifts</h3>
-            {common.map((h, i) => row(h, own.length + i))}
-          </section>
+          <Panel sub title="Common lifts">
+            <div className="picker__grid">{common.map((h, i) => common_(h, own.length + i))}</div>
+          </Panel>
         )}
 
         {hits !== null && !error && ordered.length === 0 && !canName && (
-          <p className="xsheet__note">
-            {area === null ? "No lifts yet." : "No lifts filed here match. Try All."}
-          </p>
+          <p className="note">{area === null ? "No lifts yet." : "No lifts filed here match. Try All."}</p>
         )}
 
-        {canName && (
-          <div className="xnew">
-            {naming ? (
-              <div role="group" aria-labelledby="xnew-q">
-                <p className="xnew__q" id="xnew-q">How is “{trimmed}” counted?</p>
-                <div className="chips">
-                  {LOADS.map((l, i) => (
-                    <button type="button" key={l.id} className="chip" ref={i === 0 ? firstKindRef : undefined}
-                      onClick={() => p.onPick({ id: null, name: trimmed, load: l.id as Load }, null)}>
-                      {l.label}
-                    </button>
-                  ))}
-                  <button type="button" className="btn btn--quiet" onClick={() => setNaming(false)}>
-                    Cancel
-                  </button>
-                </div>
-                <p className="xsheet__note xnew__note">Weights is kilograms and reps; bodyweight is reps; held is seconds.</p>
-              </div>
-            ) : (
-              <button type="button" className="xnew__start" onClick={() => setNaming(true)}>
-                Add “{trimmed}” as a new exercise
-              </button>
-            )}
-          </div>
-        )}
+        {canName && (naming ? (
+          <Panel sub title={`How is “${trimmed}” counted?`}
+            note="Weights is kilograms and reps; bodyweight is reps; held is seconds.">
+            <div className="key-row daypart__keys">
+              {LOADS.map((l, i) => (
+                <button type="button" key={l.id} className="key" ref={i === 0 ? firstKindRef : undefined}
+                  onClick={() => p.onPick({ id: null, name: trimmed, load: l.id as Load }, null)}>
+                  {l.label}
+                </button>
+              ))}
+              <button type="button" className="key key--text" onClick={() => setNaming(false)}>Cancel</button>
+            </div>
+          </Panel>
+        ) : (
+          <button type="button" className="key key--wide" onClick={() => setNaming(true)}>
+            Add “{trimmed}” as a new exercise
+          </button>
+        ))}
       </div>
     </Sheet>
   );
 }
 
-/** For a lift with no drawing — the user's own, or one the set lacks. */
-export function BarbellGlyph() {
+/** For a lift with no drawing: one the person named. */
+function BarbellGlyph() {
   return (
-    <svg className="xrow__glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"
+    <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"
       strokeLinecap="round" aria-hidden>
       <path d="M3 12h18M6 8v8M18 8v8M4 10v4M20 10v4" />
     </svg>

@@ -31,6 +31,7 @@ import {
   dayBreakdowns,
   dayEnergy,
   dayEntries,
+  dayMacro,
   dayMeals,
   HOME_PER_100,
   localIso,
@@ -205,9 +206,9 @@ function day(iso: string): DayView {
   const energy = dayEnergy(iso);
   const nothingEaten = energy.items_total === 0;
   const fromEntries = (t: NutrientTotal): NutrientTotal =>
-    t.id === 1008 || (nothingEaten && (t.id === 1003 || t.id === 1004 || t.id === 1005))
+    t.id === 1008 || (nothingEaten && [1003, 1004, 1005, 1079].includes(t.id))
       ? { ...t, total: energy }
-      : t;
+      : { ...t, total: ([1003, 1004, 1005, 1079].includes(t.id) ? dayMacro(iso, t.id) : null) ?? t.total };
   return {
     logged_on: iso,
     entries: dayEntries(iso),

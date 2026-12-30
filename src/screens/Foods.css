@@ -1,0 +1,124 @@
+.add__day { font-size: 19px; line-height: 1.1; font-stretch: 74%; font-weight: 600; color: var(--ink-2); }
+.add__oil { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 6px 12px; }
+.add__oil .info { justify-self: start; }
+.add__oil .keys { grid-column: 1 / -1; }
+
+/* ── the four meals: what each holds, standing on the key that picks it ─── */
+
+.sits { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 3px; }
+.sits__k { display: flex; flex-direction: column; justify-content: flex-end; min-width: 0; }
+.sits__col { display: flex; flex-direction: column-reverse; gap: 1px; height: 72px; margin: 0 7px; }
+.sits__col i { flex: 0 1 auto; min-height: 2px; transition: flex-basis 260ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+.sits__k:not([aria-pressed="true"]) .sits__col { opacity: 0.55; }
+.sits__key { display: grid; align-content: center; min-height: 50px; padding: 6px 9px; background: var(--key); }
+.sits__k:first-child .sits__key { border-radius: var(--r-key) 0 0 var(--r-key); }
+.sits__k:last-child .sits__key { border-radius: 0 var(--r-key) var(--r-key) 0; }
+.sits__name { font-size: 17px; line-height: 1.15; font-stretch: 78%; font-weight: 680; }
+.sits__sum { font-size: 13px; line-height: 1.3; font-stretch: 84%; color: var(--ink-2); white-space: nowrap; }
+.sits__k:active .sits__key { background: var(--key-press); }
+.sits__k[aria-pressed="true"] .sits__key { background: var(--ink); color: var(--bg); }
+.sits__k[aria-pressed="true"] .sits__sum { color: inherit; }
+
+/* ── foods to hand, as keys: one press logs the amount printed on it ────── */
+
+.fkeys { display: grid; grid-template-columns: repeat(auto-fill, minmax(156px, 1fr)); gap: 7px; margin-top: 9px; }
+.fkey {
+  position: relative; overflow: hidden; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 9px;
+  min-height: 62px; padding: 8px 12px 8px 17px; border-radius: var(--r-key); background: var(--key);
+}
+.fkey::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 7px; background: var(--food); }
+.fkey:active { background: var(--key-press); }
+.fkey[aria-busy="true"] { opacity: 0.5; }
+.fkey__name { display: block; font-size: 15.5px; line-height: 1.2; font-weight: 620; }
+.fkey__amt { display: block; margin-top: 2px; font-size: 13px; line-height: 1.3; color: var(--ink-2); }
+.find .pots { margin-top: 9px; }
+
+/* ── finding a food ─────────────────────────────────────────────────────── */
+
+.bench, .find { min-width: 0; }
+.find { display: flex; flex-direction: column; gap: 22px; }
+.find__body { display: flex; flex-direction: column; gap: 22px; min-width: 0; }
+.find__results { display: flex; flex-direction: column; gap: 20px; }
+.hit__pick { display: grid; place-items: center; width: 46px; min-height: 44px; padding: 0; border-radius: var(--r-key); color: var(--ink); }
+@media (hover: hover) and (pointer: fine) {
+  .hit[data-active="true"] { background: var(--key); box-shadow: -10px 0 0 var(--key), 10px 0 0 var(--key); }
+}
+.find__results[data-keyboard="true"] .hit[data-active="true"] { box-shadow: inset 5px 0 0 var(--ink); }
+.find__ways { display: grid; gap: 7px; }
+
+.find__dock { display: flex; flex-direction: column; gap: 7px; }
+.find__new .keys__k { padding-inline: 5px; font-stretch: 88%; }
+.find__field { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 7px; }
+.find__box { position: relative; }
+.find__box .field { min-height: 54px; padding-right: 48px; font-size: 18px; }
+.find__clear { position: absolute; inset: 0 0 0 auto; display: grid; place-items: center; width: 46px; color: var(--ink-2); }
+.find__scan { width: 62px; min-height: 54px; padding: 0; }
+
+/* Foods picked from the results, to go in together. */
+.tray { display: flex; flex-direction: column; gap: 8px; padding-top: 4px; border-top: 5px solid var(--ink); }
+.tray__items { max-height: 32vh; overflow-y: auto; overscroll-behavior: contain; }
+.tray__row {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) 74px auto auto; align-items: center; gap: 9px;
+  min-height: 52px; padding: 4px 0; border-bottom: 1px solid var(--line);
+}
+.tray__row .field { min-height: 42px; text-align: right; }
+.tray__acts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 7px; }
+.tray__acts .key { min-height: 50px; }
+
+@media (max-width: 899px) {
+  /*
+    Pinned to the foot of the screen, and lifted above the keyboard when it is
+    up. An edge-to-edge window is not resized for the keyboard, which is drawn
+    over the page's bottom third, so its height comes from MainActivity as
+    `--sys-ime`. The navigation bar is under the keys then, and only counted
+    when they are down.
+  */
+  .find__dock {
+    position: fixed; inset: auto 0 var(--sys-ime); z-index: 25;
+    padding: 9px calc(var(--edge) + var(--safe-right)) calc(9px + max(0px, var(--safe-bottom) - var(--sys-ime))) calc(var(--edge) + var(--safe-left));
+    background: var(--bg); border-top: 1px solid var(--line);
+  }
+  .find__dock:has(.tray) { border-top: 0; padding-top: 0; }
+  .find__dock .tray { margin-inline: calc(-1 * var(--edge)); padding-inline: var(--edge); }
+  /* Clears the dock as measured (Foods.tsx), where the page's own foot is sized for a shorter one. */
+  .find { padding-bottom: max(0px, calc(var(--dock-top, 0px) - var(--sys-ime) - var(--dock-h) - var(--safe-bottom) - 14px)); }
+  /*
+    Results rise from the field: held to the space above it and standing at its
+    foot, with the groups and the lines in each turned round, so the best match
+    is the nearest to it. Turned here and not in the page, which a screen
+    reader still meets best first.
+  */
+  .find__body.is-results { justify-content: flex-end; min-height: var(--food-fill, 0px); }
+  .find__results, .find__results .lines { display: flex; flex-direction: column-reverse; }
+  .find__results > .find__ways { order: -1; }
+}
+@media (min-width: 900px) {
+  .find__dock { order: -1; flex-direction: column-reverse; }
+  .sits { order: -2; }
+}
+
+/* A phone on its side with the keyboard up has two lines of room, so the field
+   and the results stand side by side in it. */
+@media (orientation: landscape) and (max-height: 520px) {
+  .find[data-ime] {
+    position: fixed; inset: 0 0 var(--sys-ime); z-index: 46;
+    display: grid; grid-template: minmax(0, 1fr) / minmax(230px, 40%) minmax(0, 1fr); gap: 14px;
+    padding: calc(var(--safe-top) + 6px) calc(var(--safe-right) + 14px) 0 calc(var(--safe-left) + 14px);
+    background: var(--bg);
+  }
+  .find[data-ime] > .sits { display: none; }
+  .find[data-ime] > :is(.find__dock, .find__body) {
+    position: static; order: 0; display: flex; justify-content: flex-start; min-height: 0; padding: 0 0 8px; border: 0;
+    overflow-y: auto; overscroll-behavior: contain;
+  }
+  .find[data-ime] > .find__dock { order: -1; flex-direction: column-reverse; justify-content: flex-end; }
+  .find[data-ime] :is(.find__results, .find__results .lines) { flex-direction: column; }
+  .find[data-ime] .find__results > .find__ways { order: 0; }
+}
+
+/* ── where it goes, beside where it is found ────────────────────────────── */
+
+@media (min-width: 1180px) {
+  .bench { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 52px; align-items: start; }
+  .bench__side { position: sticky; top: 22px; display: flex; flex-direction: column; gap: 22px; }
+}

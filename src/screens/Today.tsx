@@ -1,39 +1,47 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  copyEntries, deleteLogEntry, frequentFoods, getDay, humanDate, listMeasures, listOpenCooks, moveEntries,
-  reorderEntries, restoreLogEntry, shiftIso, todayIso, usualTogether,
+  copyEntries, dayWord, deleteLogEntry, frequentFoods, getDay, getEntrySnapshot, listMeasures, listOpenCooks,
+  moveEntries, reorderEntries, restoreLogEntry, shiftIso, todayIso, usualTogether,
 } from "../api";
-import type { Cook, DayView, EntryBreakdown, FrequentFood, LogEntry, Meal, Measure } from "../types";
+import type {
+  Cook, DailyTotal, DayView, EntryBreakdown, EntryPartView, FrequentFood, LogEntry, Meal, Measure,
+} from "../types";
 import { MEALS } from "../types";
-import { mealFigure, rowFigure } from "../lib/energy";
-import { isAndroid } from "../lib/desktop";
-import { foodColour } from "../lib/foodColour";
-import { leadOf, rowSub } from "../lib/entryText";
+import { dayFigure, mealFigure, partsTotal, rowFigure } from "../lib/energy";
+import { stateOf } from "../lib/nutrient";
+import { useMedia } from "../lib/desktop";
+import { foodColours } from "../lib/foodColour";
+import { quantityText, rowSub } from "../lib/entryText";
 import { chosenFasts, fastsOn } from "../lib/fasts";
 import { displayName, oneTapName } from "../lib/foodForms";
 import { useHashSheet, useHashSheetValue } from "../lib/hashSheet";
 import { byPlace, repeatable, shifted } from "../lib/rearrange";
-import ActivityCard from "../components/ActivityCard";
+import { against } from "../lib/reference";
+import type { DaySessions } from "../lib/useSessions";
+import DayActivity from "../components/DayActivity";
 import DayNote from "../components/DayNote";
 import { SelectBar, TargetSheet } from "../components/DaySelect";
-import DaySheet from "../components/DaySheet";
-import DayWater, { PlusGlyph } from "../components/DayWater";
+import DaySheet, { Measured } from "../components/DaySheet";
+import DayWater from "../components/DayWater";
+import { Plus } from "../components/Dock";
 import EntrySheet from "../components/EntrySheet";
-import Flap from "../components/Flap";
-import Glyph from "../components/Glyph";
 import Info from "../components/Info";
-import Jars from "../components/Jars";
-import Plate from "../components/Plate";
+import { Panel } from "../components/Label";
+import { useDaySources } from "../components/NutrientFoods";
+import NutrientList from "../components/NutrientList";
+import Pots from "../components/Pots";
 import { useQuickLog } from "../components/QuickLog";
+import Tape from "../components/Tape";
 import { useAnnounce } from "../components/UndoBar";
 import WeekStrip, { stripDays } from "../components/WeekStrip";
-import "./Today.android.css";
+import "./Today.css";
 
 interface Props {
   day: DayView | null;
   loading: boolean;
   date: string;
   label: string;
+  did: DaySessions;
   canGoForward: boolean;
   onToday: () => void;
   /** Any of the days in the strip. */
@@ -42,57 +50,62 @@ interface Props {
   onChanged: () => void;
   /** Add, opened on a sitting when one is given. */
   onAddFood: (meal?: Meal) => void;
-  /** Add's Water tab, for part of a bottle weighed on the scale. */
+  /** A bottle weighed on the scale. */
   onAddWater: () => void;
-  /** About you, reached from the day's sheet when there is no energy figure to read against. */
+  /** About you, when there is no energy figure to read the day against. */
   onOpenProfile: () => void;
-  /** The Add screen's Activity tab, and a session already on this day. */
-  onAddActivity: () => void;
   onOpenActivity: (id: string) => void;
-  /** Add, opened on a pot in the fridge, to serve from it. */
+  /** Add, opened on a pot, to serve from it. */
   onServePot: (cookId: string) => void;
 }
 
+const ENERGY = 1008;
+
+/** What a day can be measured by. Energy is read with the day; the rest from each entry's own record. */
+const LENSES = [
+  { id: ENERGY, name: "Energy", unit: "kcal" },
+  { id: 1003, name: "Protein", unit: "g" },
+  { id: 1005, name: "Carbs", unit: "g" },
+  { id: 1004, name: "Fat", unit: "g" },
+  { id: 1079, name: "Fibre", unit: "g" },
+] as const;
+
 /**
- * The day, as a kitchen: a plate, what is in the fridge, and what was eaten.
- *
- * The look was chosen by the user from rendered options (December 2026), in
- * place of the "departure board" of white cells on a grey page. It keeps that
- * screen's order and its honesty:
- *
- * - The plate leads: the day's energy as a ring of the foods that made it,
- *   protein inside it, and one figure in the middle — energy, or whichever
- *   ring was pressed (`Plate`). The middle opens the day's nutrients as a
- *   sheet (`DaySheet`). Water and activity are the two tiles beside it.
- * - The pots in the fridge stand under it as jars, each one tap from serving.
- * - The sittings are set on one sheet. Each food is a row, led by a dot of
- *   its own colour — the colour of its segment on the plate and of its jar.
- *   Its state — "≥", "—", "pot not weighed" — is on its line, and the whole
- *   row opens it (`EntrySheet`).
- * - Logging again is one tap from the meal it belongs to: an empty sitting
- *   offers what is usually had at it.
- * - What each figure means and how it was arrived at is behind an (i).
- * - A long press lifts an entry: dragged, it goes where it is let go, up or
- *   down its sitting or into another one. Let go where it was (or right
- *   clicked, with a mouse), it starts picking instead: entries are then
- *   ticked, a sitting's by its "All", and the bar at the foot copies them to
- *   other days, moves them, or removes them.
- *
- * Nothing unfolds in place, so the day never moves under your thumb.
+ * The day leaves a tablet that is not food out of its energy and its
+ * macronutrients (`collect_day` in lib.rs), so a sitting does too: a vitamin
+ * that lists no protein does not make breakfast's protein uncertain.
  */
-/** The entries each day showed last, so one logged since can turn over into its meal. */
+const MACROS: readonly number[] = [1003, 1004, 1005];
+const isFood = (parts: readonly EntryPartView[]) =>
+  parts.some((x) => x.grams !== null) || [ENERGY, ...MACROS].some((id) => (partsTotal(parts, id)?.lower ?? 0) > 0);
+
+/** The entries each day showed last, so one logged since lights up once. */
 const SEEN = new Map<string, Set<string>>();
-/** An entry is lifted: the page under the finger holds still. Read by a listener, so not state. */
+/** An entry is lifted, and the page under the finger holds still. Read by a listener, so not state. */
 let LIFTED = false;
 /** Where a lifted entry would land: a sitting, and the entry it would stand before (null: last). */
 type Drag = { id: string; meal: Meal; before: string | null };
 
+const mealName = (m: Meal) => m.charAt(0).toUpperCase() + m.slice(1);
+
+/**
+ * A day: what was eaten, beside a tape measuring it.
+ *
+ * The tape and the log are one thing. Each food is a line of the log and a
+ * length of the tape, joined by a ribbon, so what made up the day is read
+ * without a legend. The lens above decides what is being measured: press
+ * Protein and the lengths and the figures all change to protein.
+ *
+ * A long press lifts an entry, to drag it within its sitting or into another.
+ * Let go where it was, it starts picking instead: entries are ticked, then
+ * copied, moved or removed together. Nothing unfolds in place, so the day
+ * never moves under a thumb.
+ */
 export default function Today(p: Props) {
   const day = p.day;
-  const android = isAndroid();
   const entries = day?.entries ?? [];
+  const wide = useMedia("(min-width: 1180px)");
 
-  // After the day is drawn, so an entry not in it last time is drawn fresh once.
   const loading = p.loading;
   useEffect(() => {
     if (day && !loading) SEEN.set(p.date, new Set(day.entries.map((e) => e.id)));
@@ -100,6 +113,7 @@ export default function Today(p: Props) {
 
   const entrySheet = useHashSheetValue("entry");
   const daySheet = useHashSheet("sheet", "nutrients");
+  const sources = useDaySources(day);
   const announce = useAnnounce();
   /* Picking entries, and where they are being sent. Both in the hash, so Back
      shuts the sheet and then ends the picking, in that order. */
@@ -111,20 +125,14 @@ export default function Today(p: Props) {
   useEffect(() => { if (!select.open) { setPicked(new Set()); setSelError(null); } }, [select.open]);
   useEffect(() => { setPicked(new Set()); setSelError(null); }, [p.date]);
 
-  /* The days the strip is going to draw. `stripDays` is the single definition
-     of its reach, decided here from the day being read. */
   const stripDates = useMemo(() => stripDays(p.date), [p.date]);
 
-  /*
-    The latest `onChanged`, through a ref: an Undo can be pressed from the
-    app's bar after this screen has gone.
-  */
+  // The latest, through a ref: an Undo can be pressed after this screen has gone.
   const changed = useRef(() => {});
   changed.current = () => p.onChanged();
   const onChanged = useCallback(() => changed.current(), []);
 
-  /* The pots in the fridge and what each is counted by, for the shelf under
-     the plate. Re-read with the day: serving from one, or thinning it, moves it. */
+  /* The open pots. Read with the day: serving from one, or thinning it, moves it. */
   const [pots, setPots] = useState<Cook[]>([]);
   const [measures, setMeasures] = useState<Measure[]>([]);
   useEffect(() => {
@@ -134,25 +142,17 @@ export default function Today(p: Props) {
     return () => { live = false; };
   }, [day]);
 
-  /* What each sitting usually holds, two foods apiece. Read once per visit:
-     it does not change as you step between days, and re-reading it on every
-     date change would put a round trip in front of a tap that should feel
-     instant. */
+  /* What each sitting usually holds, and what is usually had together at it.
+     Read once a visit: neither changes as you step between days. */
   const [usual, setUsual] = useState<Partial<Record<Meal, FrequentFood[]>>>({});
-  useEffect(() => {
-    let live = true;
-    Promise.all(MEALS.map((m) => frequentFoods(2, m).catch(() => [] as FrequentFood[])))
-      .then((lists) => { if (live) setUsual(Object.fromEntries(MEALS.map((m, i) => [m, lists[i]]))); });
-    return () => { live = false; };
-  }, []);
-
-  /* What is usually had together at each sitting, and the day before this
-     one: the two things an empty sitting offers in one tap beside its usual. */
   const [together, setTogether] = useState<Partial<Record<Meal, FrequentFood[]>>>({});
   useEffect(() => {
     let live = true;
-    Promise.all(MEALS.map((m) => usualTogether(m).catch(() => [] as FrequentFood[])))
-      .then((lists) => { if (live) setTogether(Object.fromEntries(MEALS.map((m, i) => [m, lists[i]]))); });
+    const read = (ask: (m: Meal) => Promise<FrequentFood[]>, set: typeof setUsual) =>
+      Promise.all(MEALS.map((m) => ask(m).catch(() => [] as FrequentFood[])))
+        .then((lists) => { if (live) set(Object.fromEntries(MEALS.map((m, i) => [m, lists[i]]))); });
+    void read((m) => frequentFoods(2, m), setUsual);
+    void read(usualTogether, setTogether);
     return () => { live = false; };
   }, []);
   const [before, setBefore] = useState<DayView | null>(null);
@@ -163,17 +163,71 @@ export default function Today(p: Props) {
     return () => { live = false; };
   }, [p.date]);
 
-  /* A touch that has lifted an entry must not also scroll the day. Not
-     `touch-action`, which would stop a scroll from ever starting on a tile. */
+  /* A touch that has lifted an entry must not also scroll the day. */
   useEffect(() => {
     const still = (ev: TouchEvent) => { if (LIFTED && ev.cancelable) ev.preventDefault(); };
     document.addEventListener("touchmove", still, { passive: false });
     return () => document.removeEventListener("touchmove", still);
   }, []);
 
+  const breakdown = (e: LogEntry) => day?.breakdowns.find((b) => b.entry_id === e.id);
+  const food = MEALS.flatMap((m) => entries.filter((e) => e.meal === m));
+  // Water belongs to no sitting (the `meal` column in store.rs), so it is what has none.
+  const water = entries.filter((e) => e.meal === null);
+
+  /* ── the lens ─────────────────────────────────────────────────────────── */
+
+  const [lens, setLens] = useState<number>(ENERGY);
+  /** What each entry was recorded with, by its id and when it was last corrected. */
+  const [records, setRecords] = useState<ReadonlyMap<string, readonly EntryPartView[]>>(new Map());
+  const recordKey = (e: LogEntry) => `${e.id}:${breakdown(e)?.corrected_at ?? ""}`;
+  const wanted = food.map(recordKey).join();
+  useEffect(() => {
+    if (lens === ENERGY) return;
+    let live = true;
+    const missing = food.filter((e) => !records.has(recordKey(e)));
+    if (missing.length === 0) return;
+    Promise.all(missing.map((e) => getEntrySnapshot(e.id).then((s) => [recordKey(e), s.parts] as const, () => null)))
+      .then((read) => {
+        if (live) setRecords((was) => new Map([...was, ...read.filter((r) => r !== null)]));
+      });
+    return () => { live = false; };
+    // `wanted` is `food` by what matters here.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lens, wanted]);
+  // The tape and the log change together, once every entry can answer.
+  const ready = lens === ENERGY || food.every((e) => records.has(recordKey(e)));
+  const shown = useRef<number>(ENERGY);
+  if (ready) shown.current = lens;
+  const by = shown.current;
+
+  /** What an entry holds of what is being measured. Null for a dose that states none. */
+  const holds = (e: LogEntry): DailyTotal | null =>
+    by === ENERGY ? breakdown(e)?.energy ?? null : partsTotal(records.get(recordKey(e)) ?? [], by);
+  const mealTotal = (m: Meal): DailyTotal | null => {
+    if (by === ENERGY) return day?.meals.find((x) => x.meal === m)?.energy ?? null;
+    return partsTotal(food.filter((e) => e.meal === m).flatMap((e) => {
+      const parts = records.get(recordKey(e)) ?? [];
+      return MACROS.includes(by) && !isFood(parts) ? [] : parts;
+    }), by);
+  };
+  const total = (id: number) => day?.totals.find((t) => t.id === id);
+  const readAgainst = (id: number) => {
+    const t = total(id);
+    return t ? against(t, day?.energy_target ?? null) : null;
+  };
+  const figure = (id: number) => (food.length === 0 ? "—" : dayFigure(total(id)?.total));
+  const read = readAgainst(lens);
+  const measured = food.flatMap((e) => {
+    const t = holds(e);
+    return t === null ? [] : [{ id: e.id, name: displayName(e), value: stateOf(t) === "unknown" ? null : t.lower }];
+  });
+  const colours = foodColours(measured.map((x) => x.name));
+
+  /* ── picking, and moving ──────────────────────────────────────────────── */
+
   /* What Copy, Move and Remove act on: the entry whose sheet is open, when
-     the move was asked for there, and otherwise what is ticked, in day order. */
-  const food = entries.filter((e) => e.meal !== null);
+     the move was asked for there, and otherwise what is ticked. */
   const acting = entrySheet.value !== null
     ? food.filter((e) => e.id === entrySheet.value)
     : food.filter((e) => picked.has(e.id));
@@ -235,10 +289,6 @@ export default function Today(p: Props) {
   /** Both sheets and the picking go: the day is what there is to look at next. */
   const settle = () => { target.hide(); entrySheet.hide(); select.hide(); onChanged(); };
   const many = (n: number) => `${n} ${n === 1 ? "entry" : "entries"}`;
-  const dayWord = (iso: string) => {
-    const h = humanDate(iso);
-    return h === "Today" || h === "Yesterday" ? h.toLowerCase() : h;
-  };
 
   async function place(days: string[], meal: Meal | null, from: LogEntry[]) {
     const ids = from.map((e) => e.id);
@@ -290,6 +340,13 @@ export default function Today(p: Props) {
   async function removePicked() {
     const from = acting;
     const removed: LogEntry[] = [];
+    const sayRemoved = () => announce({
+      message: `Removed ${many(removed.length)}`,
+      undo: async () => {
+        for (const e of removed) await restoreLogEntry(e.id);
+        onChanged();
+      },
+    });
     setBusy(true);
     setSelError(null);
     try {
@@ -298,180 +355,127 @@ export default function Today(p: Props) {
         removed.push(e);
       }
     } catch (err) {
-      if (removed.length > 0) {
-        announce({
-          message: `Removed ${many(removed.length)}`,
-          undo: async () => {
-            for (const e of removed) await restoreLogEntry(e.id);
-            onChanged();
-          },
-        });
-      }
+      if (removed.length > 0) sayRemoved();
       setSelError(String(err));
       onChanged();
       return;
     } finally {
       setBusy(false);
     }
-    announce({
-      message: `Removed ${many(from.length)}`,
-      undo: async () => {
-        for (const e of from) await restoreLogEntry(e.id);
-        onChanged();
-      },
-    });
+    sayRemoved();
     settle();
   }
 
-  const breakdown = (e: LogEntry) => day?.breakdowns.find((b) => b.entry_id === e.id);
-  // Water is the one thing on the day that belongs to no sitting — see the
-  // `meal` column in store.rs, which enforces it. Keyed on the missing meal
-  // rather than on `source_kind`, so anything else that turns out to have no
-  // sitting lands here without this needing to know about it.
-  const water = entries.filter((e) => e.meal === null);
-  const isToday = p.date === todayIso();
-  // A day of nothing but water has nothing eaten to add up: the bottles carry
-  // no energy, so its figure would be a dash over an empty bar. It is said in
-  // a sentence instead, and the water is right there in its own row below.
-  const onlyWater = entries.length > 0 && water.length === entries.length;
+  /* ── the page ─────────────────────────────────────────────────────────── */
 
-  /* The title names the day as it is spoken — Today, Yesterday, Thursday —
-     and the line under it gives the date, so the month is always on screen. */
   const dt = new Date(`${p.date}T00:00:00`);
-  const relative = isToday || p.date === shiftIso(todayIso(), -1);
   const thisYear = p.date.slice(0, 4) === todayIso().slice(0, 4);
-  const title = relative ? p.label : dt.toLocaleDateString(undefined, { weekday: "long" });
-  const dateLine = dt.toLocaleDateString(undefined, {
-    ...(relative ? { weekday: "long" as const } : {}),
-    day: "numeric", month: "long",
-    ...(thisYear ? {} : { year: "numeric" as const }),
+  const written = dt.toLocaleDateString(undefined, {
+    weekday: "long", day: "numeric", month: "long", ...(thisYear ? {} : { year: "numeric" as const }),
   });
+  const fasts = fastsOn(p.date, chosenFasts());
 
   return (
-    // screen--today: hook for the desktop-only two-column layout in
-    // styles.css. No other screen uses it, and it does nothing below 1080px.
-    <div className="screen screen--today">
-      {/* The day IS the page title on mobile — a separate heading would just
-          repeat it. Desktop shows the date in App.tsx's own toolbar instead
-          (see styles.css, `.daybar` is hidden there). */}
-      <div className="daybar">
-        <div className="daybar__row">
-          {/* While entries are picked the title is how many, with the way out of it. */}
-          {select.open && (
-            <button className="daybar__close" onClick={select.hide} aria-label="Stop picking">
-              <Glyph name="close" size={22} />
-            </button>
-          )}
-          <div className="daybar__title">
-            <h1 aria-live="polite">{select.open ? `${acting.length} picked` : title}</h1>
-            <p className="daybar__date">{[dateLine, ...fastsOn(p.date, chosenFasts())].join(", ")}</p>
-          </div>
-          {p.canGoForward && !select.open && (
-            <button className="btn btn--quiet daybar__today" onClick={p.onToday}>Today</button>
-          )}
-        </div>
-        <WeekStrip date={p.date} days={stripDates} onPick={p.onPickDate} />
-      </div>
+    <div className="screen screen--wide today">
+      <div className="today__log">
+        <WeekStrip date={p.date} days={stripDates} onPick={p.onPickDate}>
+          <h1 className="weeks__date">{written}{fasts.length > 0 && <small>{fasts.join(", ")}</small>}</h1>
+          {p.canGoForward && !select.open && <button type="button" className="key key--sm" onClick={p.onToday}>Today</button>}
+        </WeekStrip>
 
-      <div className="day-log">
         {p.loading ? (
-          <Skeleton />
+          <div aria-busy="true" aria-label="Loading the day">
+            {[92, 78, 84, 60, 70].map((w) => <div className="skel" key={w} style={{ width: `${w}%` }} />)}
+          </div>
+        ) : day === null ? (
+          // The reason is said above the screen. An empty day here would say nothing was eaten.
+          <button type="button" className="key" onClick={p.onChanged}>Try again</button>
         ) : (
-          /* The plate, and beside it the two things a day holds that are not
-             food. Drawn on an empty day too: water and a walk can be on it. */
-          <div className={android && day ? "bento bento--metrics" : "bento"}>
-            <div className="bento__plate">
-              {day && (
-                <Plate day={day} entries={entries.filter((e) => e.meal !== null)} breakdown={breakdown}
-                  empty={entries.length === 0 || onlyWater ? (isToday && !android ? "No food logged yet today" : "No food logged") : null}
-                  onOpen={daySheet.show} />
-              )}
-              <Info title="Reading the plate">
-                {android ? (
-                  <>
-                    <p>
-                      Choose Energy for the outer ring or Protein for the inner ring. Each fills
-                      toward its own reference amount. A dashed ring means there’s no target or
-                      no measurement yet. Tap Nutrients for the full breakdown.
-                    </p>
-                    <p>
-                      Each color in the energy ring matches a food in the log. “≥” means the
-                      amount shown is a minimum. A dash means there’s no figure. Water and
-                      activity are counted separately.
-                    </p>
-                  </>
-                ) : (
-                  <>
-                    <p>
-                      The outer ring is the day's energy, a segment for each food in that food's own
-                      colour. The inner ring is protein. Press a ring to put its figure in the middle;
-                      press the middle for every nutrient.
-                    </p>
-                    <p>
-                      Each ring fills toward what your day is read against in About you, and is not a
-                      score. Where a day is only partly measured the figure reads “≥”, at least this
-                      much, and where nothing could be measured, “—”. Neither is counted as zero.
-                      Water is not in it, and activity is not taken off it.
-                    </p>
-                  </>
-                )}
-              </Info>
+          <>
+            <div className="lens" role="group" aria-label="Measure the day by">
+              {LENSES.map((l) => (
+                <button key={l.id} type="button" className="lens__k" aria-pressed={lens === l.id} onClick={() => setLens(l.id)}>
+                  <span className="lens__name">{l.name}</span>
+                  <span className="lens__fig fig">{figure(l.id)}{figure(l.id) !== "—" && <small>{l.unit}</small>}</span>
+                </button>
+              ))}
             </div>
-            <DayWater date={p.date} entries={water} onOpen={entrySheet.show}
-              onAdd={p.onAddWater} onChanged={onChanged} />
-            {/* On an empty day too: a day with nothing eaten on it can still have had a walk in it. */}
-            <ActivityCard date={p.date} canAdd onAdd={p.onAddActivity} onOpen={p.onOpenActivity} />
-            {android && day && (
-              <button className="plate__all" aria-haspopup="dialog" onClick={daySheet.show}>
-                Nutrients <Glyph name="move" size={18} />
-              </button>
+            <p className="lens__against">
+              <span>
+                {read ? `The line is at ${read.said}` : "Nothing to read it against"}
+                <Info title="How to read the day">
+                  <p>
+                    The tape is the day so far. Each food is a length of it, in that food's own colour,
+                    joined to its line. Press Protein, Carbs, Fat or Fibre and the tape and the figures
+                    change to that.
+                  </p>
+                  <p>
+                    The line across the tape is the figure the day is read against, named under the
+                    readings. It is a reference and not a score: a day is never marked as over or under it.
+                  </p>
+                  <p>
+                    “≥” is at least this much, where some of a food had no figure. “—” is no figure at
+                    all, which is not zero, and stands beside the tape as an empty box. Water is not in
+                    it, and activity is not taken off it.
+                  </p>
+                </Info>
+              </span>
+              {day && day.energy_target === null && lens === ENERGY && (
+                <button type="button" className="key key--text" onClick={p.onOpenProfile}>Work one out from About you</button>
+              )}
+              {!wide && <button type="button" className="key key--text" aria-haspopup="dialog" onClick={daySheet.show}>All nutrients</button>}
+            </p>
+
+            <Tape reference={readAgainst(by)?.value}
+              items={measured.map((x, i) => ({ id: x.id, value: x.value, colour: colours[i] }))}>
+              {MEALS.map((m) => (
+                <Sitting
+                  key={`${p.date}-${m}`}
+                  meal={m}
+                  date={p.date}
+                  entries={food.filter((e) => e.meal === m)}
+                  breakdown={breakdown}
+                  holds={holds}
+                  sum={mealFigure(mealTotal(m))}
+                  usual={usual[m] ?? []}
+                  together={together[m] ?? []}
+                  before={before?.logged_on === shiftIso(p.date, -1) ? before.entries.filter((e) => e.meal === m) : []}
+                  beforeBreakdown={(e) => before?.breakdowns.find((b) => b.entry_id === e.id)}
+                  beforeLabel={p.date === todayIso() ? "yesterday" : "the day before"}
+                  picked={select.open ? picked : null}
+                  onPick={toggle}
+                  onHold={hold}
+                  drag={drag}
+                  onDragAt={dragAt}
+                  onDragEnd={dragEnd}
+                  onOpen={entrySheet.show}
+                  onAdd={p.onAddFood}
+                  onChanged={onChanged}
+                />
+              ))}
+            </Tape>
+            {food.length > 1 && !select.open && (
+              <button type="button" className="key key--wide" onClick={() => startPicking([])}>Copy, move or remove several</button>
             )}
-          </div>
-        )}
-
-        {!p.loading && pots.length > 0 && (
-          <section className="day-fridge" aria-labelledby="day-fridge">
-            <h2 id="day-fridge" className="sf-h">In the fridge</h2>
-            <Jars pots={pots} measures={measures} onOpen={(c) => p.onServePot(c.id)} />
-          </section>
-        )}
-
-        {/* The sittings, typeset on one sheet. */}
-        {!p.loading && (
-          <div className="meals">
-            {MEALS.map((m) => (
-              <MealGroup
-                key={`${p.date}-${m}`}
-                meal={m}
-                date={p.date}
-                entries={entries.filter((e) => e.meal === m)}
-                breakdown={breakdown}
-                subtotal={day?.meals.find((x) => x.meal === m)?.energy ?? null}
-                usual={usual[m] ?? []}
-                together={together[m] ?? []}
-                before={before?.logged_on === shiftIso(p.date, -1) ? before.entries.filter((e) => e.meal === m) : []}
-                beforeBreakdown={(e) => before?.breakdowns.find((b) => b.entry_id === e.id)}
-                beforeLabel={isToday ? "yesterday" : "the day before"}
-                picked={select.open ? picked : null}
-                onSelect={() => startPicking([])}
-                onPick={toggle}
-                onHold={hold}
-                drag={drag}
-                onDragAt={dragAt}
-                onDragEnd={dragEnd}
-                onOpen={entrySheet.show}
-                onAdd={p.onAddFood}
-                onChanged={onChanged}
-              />
-            ))}
-          </div>
+          </>
         )}
       </div>
 
-      <div className="day-side">
-        {/* A footnote to the day and not a headline; and there on an empty day
-            too, which is exactly when there may be most to say. */}
+      <div className="today__side">
+        {!p.loading && pots.length > 0 && (
+          <Panel title="Pots to serve from">
+            <div className="daypart__keys"><Pots pots={pots} measures={measures} onOpen={(c) => p.onServePot(c.id)} /></div>
+          </Panel>
+        )}
+        <DayWater date={p.date} entries={water} onOpen={entrySheet.show} onWeigh={p.onAddWater} onChanged={onChanged} />
+        <DayActivity did={p.did} onOpen={p.onOpenActivity} />
         <DayNote date={p.date} />
+        {wide && day && !p.loading && (
+          <Panel title="Every nutrient">
+            <Measured day={day} />
+            <NutrientList totals={day.totals} energy={day.energy_target} ranges={day.macro_ranges} onOpen={sources.open} />
+          </Panel>
+        )}
       </div>
 
       {select.open && target.value === null && (
@@ -485,42 +489,34 @@ export default function Today(p: Props) {
       <TargetSheet mode={target.value === "copy" || target.value === "move" ? target.value : null}
         entries={acting} corrected={(e) => breakdown(e)?.basis === "corrected"}
         date={p.date} onClose={target.hide} onConfirm={place} />
-      <DaySheet day={day} label={p.label} open={daySheet.open} onClose={daySheet.hide}
-        onOpenProfile={p.onOpenProfile} />
+      {wide ? sources.sheet : (
+        <DaySheet day={day} label={p.label} open={daySheet.open} onClose={daySheet.hide} onOpenProfile={p.onOpenProfile} />
+      )}
     </div>
   );
 }
 
 /**
- * One sitting: its name, a + that opens Add on it, what it came to, and its
- * entries — or, when nothing has been had at it yet, what usually is.
+ * One sitting: its name, what it came to, and its foods. All four are always
+ * drawn, because nothing at lunch is part of the day.
  *
- * All four are always drawn, because "nothing at lunch" is part of the day,
- * and an empty one is one line. Its usual foods are one tap each, through the
- * same path as Add's own "Had it before": the weight is printed on the chip
- * before it is pressed, and the app's bar says what was written with a way
- * back. They go the moment the sitting has something in it.
- *
- * Still a shortcut, and drawn as one: no count on a chip, no rank, no
- * "favourites" — a tally beside a food name is a leaderboard of your own
- * eating. "Usually" is the whole of what it says about why these two, so the
- * backend offers only a food had at this sitting on more than one day.
+ * An empty one offers what is likeliest, each in one press with the amount on
+ * the key: what was had at it the day before, or what is usually had together,
+ * or what it usually holds. No count and no rank on any of them.
  */
-function MealGroup(p: {
+function Sitting(p: {
   meal: Meal;
   date: string;
   entries: LogEntry[];
   breakdown: (e: LogEntry) => EntryBreakdown | undefined;
-  /**
-   * Null for a sitting with nothing, or nothing but a tablet: no subtotal,
-   * never 0. Read by the day's rule (`mealFigure`), so a sitting of nothing
-   * but softgels has none either.
-   */
-  subtotal: NonNullable<EntryBreakdown["energy"]> | null;
+  /** What an entry holds of whatever the day is being measured by. */
+  holds: (e: LogEntry) => DailyTotal | null;
+  /** The sitting's own figure, or null for one holding nothing to total. */
+  sum: string | null;
   usual: FrequentFood[];
-  /** What is usually had together here: one tap for the lot. Empty, or two and more. */
+  /** What is usually had together here: one press for the lot. */
   together: FrequentFood[];
-  /** What this sitting held the day before, each one's figures, and what that day is called. */
+  /** What this sitting held the day before, each one's record, and what that day is called. */
   before: LogEntry[];
   beforeBreakdown: (e: LogEntry) => EntryBreakdown | undefined;
   beforeLabel: string;
@@ -530,7 +526,6 @@ function MealGroup(p: {
   onDragEnd: (id: string, how: "hold" | "drop" | "cancel") => void;
   /** What is ticked while entries are being picked; null when they are not. */
   picked: ReadonlySet<string> | null;
-  onSelect: () => void;
   onPick: (ids: string[]) => void;
   onHold: (id: string) => void;
   onOpen: (id: string) => void;
@@ -538,7 +533,6 @@ function MealGroup(p: {
   onChanged: () => void;
 }) {
   const q = useQuickLog(p.date, p.meal, p.onChanged);
-  const android = isAndroid();
   const announce = useAnnounce();
   const [error, setError] = useState<string | null>(null);
   const ids = p.entries.map((e) => e.id);
@@ -548,8 +542,9 @@ function MealGroup(p: {
     const onto = ids[ids.indexOf(eid) + by];
     if (onto !== undefined) reorderEntries(shifted(ids, eid, onto)).then(p.onChanged, (err) => setError(String(err)));
   };
-  /** The day before, again, or one thing from it: new entries, with one way back. */
+
   const [repeating, setRepeating] = useState(false);
+  /** The day before again, or one thing from it: new entries, with one way back. */
   async function again(from: LogEntry[]) {
     if (repeating || from.length === 0) return;
     setRepeating(true);
@@ -572,120 +567,73 @@ function MealGroup(p: {
       setRepeating(false);
     }
   }
-  /* An empty meal offers the previous day's food first, then the usual group. */
-  const priorFood = repeatable(p.before);
+
+  const prior = repeatable(p.before);
   const together = repeatable(p.together);
-  const ghost = p.picked !== null || p.entries.length > 0 ? null
-    : priorFood.length > 0 ? "before" : together.length > 1 ? "usual" : null;
-  // Over this sitting, from another one: the whole of it is where it lands.
+  const offer = p.picked !== null || p.entries.length > 0 ? null
+    : prior.length > 0 ? "before" : together.length > 1 ? "together" : p.usual.length > 0 ? "usual" : null;
+  const waiting = repeating || q.pending !== null;
   const over = p.drag !== null && p.drag.meal === p.meal;
   const last = ids.filter((x) => x !== p.drag?.id).pop();
-  // Capitalised here rather than by CSS: the heading is sentence case, so
-  // "breakfast" would print as the meal's id.
-  const name = p.meal.charAt(0).toUpperCase() + p.meal.slice(1);
   const id = `meal-${p.meal}`;
-  const fig = mealFigure(p.subtotal);
+
   return (
-    <section className={over && !ids.includes(p.drag!.id) ? "day-sec meal is-drop" : "day-sec meal"}
-      aria-labelledby={id} data-meal={p.meal}>
-      <div className="day-sec__head">
-        <span className="meal__glyph"><Glyph name={p.meal} size={18} /></span>
-        <h2 id={id}>{name}</h2>
-        {p.picked !== null ? ids.length > 0 && (
-          <button className="link meal__select" onClick={() => p.onPick(ids)}
-            aria-label={`${allPicked ? "Deselect" : "Select"} all of ${p.meal}`}>
-            {allPicked ? "None" : "All"}
+    <section className={over && !ids.includes(p.drag!.id) ? "meal is-drop" : "meal"} aria-labelledby={id} data-meal={p.meal}>
+      <div className="meal__head">
+        <h2 id={id} className="meal__name">{mealName(p.meal)}</h2>
+        {p.sum !== null && <span className="meal__sum fig">{p.sum}</span>}
+        {p.picked === null ? (
+          <button type="button" className="key key--sm key--icon" onClick={() => p.onAdd(p.meal)} aria-label={`Add to ${p.meal}`}>
+            <Plus size={14} />
           </button>
-        ) : (
-          <>
-            <button className="day-add" onClick={() => p.onAdd(p.meal)} aria-label={`Add to ${p.meal}`}>
-              <PlusGlyph />
-            </button>
-            {ids.length > 0 && (
-              <button className="link meal__select" onClick={p.onSelect}
-                aria-label={`Select entries in ${p.meal}`}>Select</button>
-            )}
-          </>
-        )}
-        {/* A dash alone, not "— kcal": a unit beside no figure reads as a figure. */}
-        {fig !== null && <span className="day-sec__fig tnum">{fig === "—" ? fig : <><Flap value={fig} id={id} /> kcal</>}</span>}
-        {ghost !== null && (
-          <button className="link meal__again" disabled={repeating || q.pending !== null}
-            onClick={() => (ghost === "before" ? again(priorFood) : q.logMany(together))}
-            aria-label={ghost === "before" ? `Log the same as ${p.beforeLabel} to ${p.meal}` : `Log what is usually had together to ${p.meal}`}>
-            {ghost === "before" ? "Same again" : "The usual"}
+        ) : ids.length > 0 && (
+          <button type="button" className="key key--sm" onClick={() => p.onPick(ids)}
+            aria-label={`${allPicked ? "Unpick" : "Pick"} all of ${p.meal}`}>
+            {allPicked ? "None" : "All"}
           </button>
         )}
       </div>
 
-      {ghost === "before" && priorFood.length < p.before.length && (
-        <p className="day-sec__note">Same again skips supplements.</p>
-      )}
-      {ghost === "before" && priorFood.some((e) => p.beforeBreakdown(e)?.basis === "corrected") && (
-        <p className="day-sec__note">Repeats use current values without one-time ingredient or nutrient changes.</p>
-      )}
-      {p.entries.length > 0 ? (
-        <div className="tiles">
-          {p.entries.map((e) => (
-            <EntryTile key={e.id} e={e} b={p.breakdown(e)} onOpen={p.onOpen} onHold={p.onHold}
-              picked={p.picked === null ? null : p.picked.has(e.id)} onPick={() => p.onPick([e.id])}
-              onDragAt={p.onDragAt} onDragEnd={p.onDragEnd} onStep={(by) => step(e.id, by)}
-              drop={!over || p.drag!.id === e.id ? undefined
-                : p.drag!.before === e.id ? "before" : p.drag!.before === null && e.id === last ? "after" : undefined}
-              fresh={SEEN.has(p.date) && !SEEN.get(p.date)!.has(e.id)} />
-          ))}
-        </div>
-      ) : ghost === "before" ? (
-        <div className="tiles tiles--ghost">
-          {priorFood.map((e) => {
-            const b = p.beforeBreakdown(e);
-            const amount = rowSub(e, b);
-            const food = displayName(e);
-            const source = p.beforeLabel === "yesterday" ? "Yesterday" : "Previous day";
-            return (
-              <button key={e.id} className="tile entry" disabled={repeating} onClick={() => again([e])}
-                aria-label={`Log ${food}${android ? `, ${amount},` : ""} to ${p.meal}, as ${p.beforeLabel}`}>
-                {android ? <span className="meal__log"><PlusGlyph /></span> : <Lead e={e} />}
-                <span className="row__main">
-                  <span className="row__title">{food}</span>
-                  <span className="row__sub entry__sub">{amount}{android && ` · ${source}`}</span>
-                </span>
-                <span className="entry__fig tnum">{rowFigure(b?.energy ?? null)}</span>
+      {p.entries.map((e) => (
+        <Entry key={e.id} e={e} b={p.breakdown(e)} holds={p.holds(e)} onOpen={p.onOpen} onHold={p.onHold}
+          picked={p.picked === null ? null : p.picked.has(e.id)} onPick={() => p.onPick([e.id])}
+          onDragAt={p.onDragAt} onDragEnd={p.onDragEnd} onStep={(by) => step(e.id, by)}
+          drop={!over || p.drag!.id === e.id ? undefined
+            : p.drag!.before === e.id ? "before" : p.drag!.before === null && e.id === last ? "after" : undefined}
+          fresh={SEEN.has(p.date) && !SEEN.get(p.date)!.has(e.id)} />
+      ))}
+
+      {offer !== null && (
+        <div className="meal__more">
+          {offer === "before" && prior.length < p.before.length && (
+            <p className="panel__note">Supplements are left out when a meal is repeated.</p>
+          )}
+          {offer === "before" && prior.some((e) => p.beforeBreakdown(e)?.basis === "corrected") && (
+            <p className="panel__note">Repeats use current values without one-time ingredient or nutrient changes.</p>
+          )}
+          <div className="key-row again">
+            {offer === "before" && prior.length > 1 && (
+              <button type="button" className="key key--sm is-all" disabled={waiting} onClick={() => again(prior)}
+                aria-label={`Log the same as ${p.beforeLabel} to ${p.meal}`}>
+                <Plus size={13} /> Same as {p.beforeLabel}
               </button>
-            );
-          })}
-        </div>
-      ) : ghost === "usual" ? (
-        <div className="tiles tiles--ghost">
-          {together.map((f) => (
-            <button key={f.key} className="tile entry" onClick={() => q.log(f)} disabled={q.pending !== null}
-              aria-label={`Log ${oneTapName(f)}, ${f.last_amount_label}, to ${p.meal}`}>
-              <span className={android ? "meal__log" : "lead lead--bought"} aria-hidden><PlusGlyph /></span>
-              <span className="row__main">
-                <span className="row__title">{oneTapName(f)}</span>
-                <span className="row__sub entry__sub">{f.last_amount_label}</span>
-              </span>
-            </button>
-          ))}
-        </div>
-      ) : p.picked === null && p.usual.length > 0 && (
-        <div className="usual">
-          <span className="usual__label">Usually</span>
-          {/* Their own box, so a chip that wraps lines up under the first
-              chip rather than under the word. */}
-          <div className="usual__chips">
-            {p.usual.map((f) => (
-              <button
-                key={f.key}
-                className="usual__chip"
-                onClick={() => q.log(f)}
-                disabled={q.pending !== null}
-                aria-busy={q.pending === f.key}
-                aria-label={`Log ${oneTapName(f)}, ${f.last_amount_label}, to ${p.meal}`}
-              >
-                <PlusGlyph />
-                <span className="usual__name">{oneTapName(f)}</span>
-                <span className="usual__amt tnum">{f.last_amount_label}</span>
+            )}
+            {offer === "before" && prior.map((e) => (
+              <button key={e.id} type="button" className="key key--sm" disabled={waiting} onClick={() => again([e])}
+                aria-label={`Log ${displayName(e)}, ${rowSub(e, p.beforeBreakdown(e))}, to ${p.meal}, as ${p.beforeLabel}`}>
+                <Plus size={13} /><span>{displayName(e)} <small>{quantityText(e)}</small></span>
+              </button>
+            ))}
+            {offer === "together" && (
+              <button type="button" className="key key--sm is-all" disabled={waiting} onClick={() => q.logMany(together)}
+                aria-label={`Log what is usually had together to ${p.meal}`}>
+                <Plus size={13} /> The usual, all {together.length}
+              </button>
+            )}
+            {(offer === "together" ? together : offer === "usual" ? p.usual : []).map((f) => (
+              <button key={f.key} type="button" className="key key--sm" disabled={waiting} aria-busy={q.pending === f.key}
+                onClick={() => q.log(f)} aria-label={`Log ${oneTapName(f)}, ${f.last_amount_label}, to ${p.meal}`}>
+                <Plus size={13} /><span>{oneTapName(f)} <small>{f.last_amount_label}</small></span>
               </button>
             ))}
           </div>
@@ -698,21 +646,16 @@ function MealGroup(p: {
 }
 
 /**
- * One entry, as its own tile: a mark of where it came from, what it was, a
- * quiet line of how much and what is not known about it, and its energy on
- * the right. No chevron and no ×: the tile is the target, and removing is one
- * of the things its sheet does — with an Undo.
- *
- * Tiles rather than ruled rows: each food a white cell 2px from the next, the
- * run of them rounder at its ends, so a meal reads as one group without a
- * line drawn between every pair of foods.
+ * One entry: what it was, how much and what is not known about it, and what it
+ * holds of whatever the day is measured by. A press opens it; a long press
+ * lifts it; a right click picks it.
  */
-function EntryTile({ e, b, onOpen, onHold, picked, onPick, onDragAt, onDragEnd, onStep, drop, fresh }: {
-  fresh: boolean;
+function Entry({ e, b, holds, onOpen, onHold, picked, onPick, onDragAt, onDragEnd, onStep, drop, fresh }: {
   e: LogEntry;
   b: EntryBreakdown | undefined;
+  holds: DailyTotal | null;
+  fresh: boolean;
   onOpen: (id: string) => void;
-  /** A right click: start picking with this one. */
   onHold: (id: string) => void;
   /** Whether it is ticked, while entries are being picked; null when they are not. */
   picked: boolean | null;
@@ -730,7 +673,7 @@ function EntryTile({ e, b, onOpen, onHold, picked, onPick, onDragAt, onDragEnd, 
     /** Where the page stood when it lifted, where the finger is now, and the frame that scrolls under it. */
     top: number; at: [number, number]; frame: number;
   } | null>(null);
-  /* The click that ends a lift is the lift's, not a press on the tile. */
+  /* The click that ends a lift is the lift's, not a press on the line. */
   const lifted = useRef(false);
   const end = (el: HTMLElement, cancelled: boolean) => {
     const l = lift.current;
@@ -748,8 +691,9 @@ function EntryTile({ e, b, onOpen, onHold, picked, onPick, onDragAt, onDragEnd, 
   };
   return (
     <button
-      className={`tile entry${fresh ? " is-fresh" : ""}${picked ? " is-picked" : ""}`}
-      data-entry={e.id} data-drop={drop}
+      type="button"
+      className={`meal__row${fresh ? " is-fresh" : ""}${picked ? " is-picked" : ""}`}
+      data-entry={e.id} data-drop={drop} data-tape={e.id}
       aria-haspopup={picked === null ? "dialog" : undefined} aria-pressed={picked ?? undefined}
       aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
       onClick={() => { if (lifted.current) return; if (picked === null) onOpen(e.id); else onPick(); }}
@@ -768,12 +712,12 @@ function EntryTile({ e, b, onOpen, onHold, picked, onPick, onDragAt, onDragEnd, 
             try { el.setPointerCapture(id); } catch { /* the finger has already gone */ }
             el.classList.add("is-lifted");
             /* Held near the top or the foot, the day scrolls under the entry,
-               faster the nearer the edge, so it can reach a sitting off screen. */
+               faster the nearer the edge, so it can reach a sitting off screen.
+               Deeper at the foot, where the dock takes a strip of the screen. */
             const follow = () => {
               const [x, y] = l.at;
-              // Deeper at the foot, where the app's bar already takes a strip of the screen.
-              const edge = 96;
-              const foot = window.innerHeight - 170;
+              const edge = 110;
+              const foot = window.innerHeight - 180;
               const by = !l.moved ? 0 : y < edge ? y - edge : y > foot ? y - foot : 0;
               if (by !== 0) window.scrollBy(0, by / 6);
               if (l.moved) {
@@ -805,33 +749,11 @@ function EntryTile({ e, b, onOpen, onHold, picked, onPick, onDragAt, onDragEnd, 
         ev.preventDefault();
         onStep(ev.key === "ArrowUp" ? -1 : 1);
       }}>
-      {picked ? <span className="lead lead--picked" aria-hidden>✓</span> : <Lead e={e} />}
-      <span className="row__main">
-        <span className="row__title">{displayName(e)}</span>
-        <span className="row__sub entry__sub">{rowSub(e, b)}</span>
+      <span>
+        <span className="line__name">{displayName(e)}</span>
+        <span className="line__sub">{rowSub(e, b)}</span>
       </span>
-      <span className="entry__fig tnum">{rowFigure(b?.energy ?? null)}</span>
+      <span className="line__fig fig">{rowFigure(holds)}</span>
     </button>
-  );
-}
-
-/** The mark a tile leads with. Decoration to a screen reader: the sheet says it in words. */
-function Lead({ e }: { e: LogEntry }) {
-  const l = leadOf(e);
-  return (
-    <span className={`lead lead--${l.kind}`} style={{ ["--food" as string]: foodColour(displayName(e)) }} aria-hidden>
-      {"initials" in l ? l.initials : <Glyph name={l.glyph} size={20} />}
-    </span>
-  );
-}
-
-function Skeleton() {
-  return (
-    <div aria-busy="true" aria-label="Loading the day">
-      <div className="skel" style={{ height: 24, width: 260, marginBottom: "var(--s5)" }} />
-      {[0, 1, 2, 3, 4].map((i) => (
-        <div className="skel skel--row" key={i} style={{ width: `${90 - i * 10}%` }} />
-      ))}
-    </div>
   );
 }

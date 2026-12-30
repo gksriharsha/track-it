@@ -1337,11 +1337,19 @@ mod tests {
         );
         assert_eq!(
             (t.caller.1, t.answerer.0.kept),
-            (4, 1),
-            "A sent its own three plus the katori it had just adopted — applying \
-             a peer's row moves it to the head of OUR feed, so a third device can \
-             learn it from us, and B simply keeps the copy it already had"
+            (3, 1),
+            "A offered back the katori it had just adopted — applying a peer's row \
+             moves it to the head of OUR feed, so a third device can learn it from \
+             us — and B simply kept the copy it already had. Only A's own three \
+             went over"
         );
+        for (side, who) in [(&a, "A"), (&b, "B")] {
+            assert_eq!(
+                side.with(|conn| store::queued_for_peers(conn)).unwrap(),
+                0,
+                "{who} counts what it was just given as still waiting to go out"
+            );
+        }
         assert_eq!(t.answerer.0.still_held, 0);
 
         // B has the kitchen, children inside their parents.

@@ -59,6 +59,10 @@ pub const NOT_ANDROID: &str =
 /// remembering to exclude them.
 const KEYS_DIR: &str = "keys";
 const WRAP_FILE: &str = "wrap.json";
+/// The key record of the encrypted log kept as [`backup::SUPERSEDED`], once
+/// `wrap.json` has gone on to describe another one. Without it that log is a
+/// file no passphrase opens.
+const SUPERSEDED_WRAP_FILE: &str = "wrap-superseded.json";
 const KEYSTORE_FILE: &str = "keystore-wrap.bin";
 
 /// The recovery wrap of the data key, as it sits on disk.
@@ -116,10 +120,14 @@ fn read_record(data_dir: &Path) -> Result<Option<KeyRecord>, String> {
 /// can turn a passphrase back into the key that opens the log, so a half-written
 /// one is the log gone — and a plain `write` truncates before it fills.
 fn write_record(data_dir: &Path, r: &KeyRecord) -> Result<(), String> {
+    write_record_as(data_dir, WRAP_FILE, r)
+}
+
+fn write_record_as(data_dir: &Path, name: &str, r: &KeyRecord) -> Result<(), String> {
     let dir = keys_dir(data_dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     let text = serde_json::to_string_pretty(r).map_err(|e| e.to_string())?;
-    let tmp = dir.join(format!("{WRAP_FILE}.new"));
+    let tmp = dir.join(format!("{name}.new"));
     {
         use std::io::Write;
         let mut f =
@@ -129,13 +137,61 @@ fn write_record(data_dir: &Path, r: &KeyRecord) -> Result<(), String> {
         f.sync_all()
             .map_err(|e| format!("flush {}: {e}", tmp.display()))?;
     }
-    let final_path = dir.join(WRAP_FILE);
+    let final_path = dir.join(name);
     std::fs::rename(&tmp, &final_path)
         .map_err(|e| format!("replace {}: {e}", final_path.display()))?;
     if let Ok(d) = std::fs::File::open(&dir) {
         let _ = d.sync_all();
     }
     Ok(())
+}
+
+/// Move `wrap.json` beside the encrypted log it opens, so that the record
+/// `enable` is about to write cannot take its place.
+///
+/// Only while the live log is plaintext: `wrap.json` then describes nothing but
+/// the log set aside. A record already moved is left alone. It is there because
+/// an earlier attempt to turn encryption on died part way, and the `wrap.json`
+/// of now belongs to that attempt, not to the log set aside.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn keep_superseded_key(data_dir: &Path) -> Result<(), String> {
+    let dir = keys_dir(data_dir);
+    let (record, kept) = (dir.join(WRAP_FILE), dir.join(SUPERSEDED_WRAP_FILE));
+    if !data_dir.join(backup::SUPERSEDED).exists() || kept.exists() || !record.exists() {
+        return Ok(());
+    }
+    std::fs::rename(&record, &kept).map_err(|e| format!("keep {}: {e}", record.display()))?;
+    if let Ok(d) = std::fs::File::open(&dir) {
+        let _ = d.sync_all();
+    }
+    Ok(())
+}
+
+/// Drop the kept record, because the log it opens is about to be replaced.
+///
+/// Called before every `backup::swap_in`. Left behind, it would be taken for
+/// the key of whichever log is set aside next.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn forget_superseded_key(data_dir: &Path) -> Result<(), String> {
+    let kept = keys_dir(data_dir).join(SUPERSEDED_WRAP_FILE);
+    match std::fs::remove_file(&kept) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("remove {}: {e}", kept.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// What the sealed copy says about itself, or `None` when there is none to read.
+///
+/// The first 162 bytes rather than the whole file: this runs every time the
+/// Backup screen is opened, and reading four megabytes of ciphertext to look
+/// at its first line is four megabytes of nothing.
+fn sealed_header(sealed: &Path) -> Option<backup::HeaderView> {
+    use std::io::Read;
+    let mut head = [0u8; backup::HEADER_LEN];
+    std::fs::File::open(sealed).ok()?.read_exact(&mut head).ok()?;
+    backup::read_header(&head).ok()
 }
 
 fn record_to_wrap(r: &KeyRecord) -> Result<Wrap, String> {
@@ -488,20 +544,9 @@ pub fn status(
             // The header, not the record: it is the FILE saying when it was
             // sealed and how big the log inside it was, which is the thing the
             // screen should print — the record can have been written since.
-            //
-            // The first 162 bytes rather than the whole file. This runs every
-            // time the screen is opened, and reading four megabytes of
-            // ciphertext into memory to look at its first line is four
-            // megabytes of nothing.
-            if let Ok(mut f) = std::fs::File::open(&sealed) {
-                use std::io::Read;
-                let mut head = vec![0u8; backup::HEADER_LEN];
-                if f.read_exact(&mut head).is_ok() {
-                    if let Ok(h) = backup::read_header(&head) {
-                        s.sealed_at = Some(h.sealed_at);
-                        s.plain_bytes = Some(h.plain_bytes);
-                    }
-                }
+            if let Some(h) = sealed_header(&sealed) {
+                s.sealed_at = Some(h.sealed_at);
+                s.plain_bytes = Some(h.plain_bytes);
             }
         }
     }
@@ -784,31 +829,6 @@ pub fn enable(
     if !backup::is_plain_sqlite(&db)? {
         return Err("the log on this phone is already encrypted".into());
     }
-    // A record on its own is NOT a reason to refuse, and testing for one was a
-    // one-way door in the other direction. `disable` removes the keystore wrap
-    // and deliberately leaves `wrap.json`, because the encrypted log it
-    // replaced is kept and that record is its only key — so after turning
-    // encryption off, every attempt to turn it back on was refused for ever,
-    // and the change-passphrase card that would have cleared the record is
-    // only drawn while the log IS encrypted. The same dead end was reached by
-    // a crash anywhere between the write above and the rename below, which on
-    // a real log is seconds wide: `recover_interrupted` correctly puts the
-    // plaintext log back, and the orphaned record then refused the retry.
-    //
-    // The line above has already established that this database is plaintext,
-    // so whatever a record describes, it does not describe this. What must
-    // actually be refused is overwriting that record while the encrypted copy
-    // it is the only key to is still on disk — minting a fresh key would leave
-    // that file permanently unopenable, which is the failure the plaintext
-    // guard below prevents, one direction over.
-    let superseded = data_dir.join(backup::SUPERSEDED);
-    if superseded.exists() {
-        return Err(format!(
-            "there is still an encrypted copy of the log at {}, and the recovery passphrase \
-             this would replace is its only key",
-            superseded.display()
-        ));
-    }
     let plain_superseded = data_dir.join(backup::PLAIN_SUPERSEDED);
     if plain_superseded.exists() {
         return Err(format!(
@@ -820,9 +840,22 @@ pub fn enable(
 
     let dek = Dek::new()?;
     let wrap = backup::wrap_dek(passphrase, &dek)?;
+    // The database is plaintext, so a record already here does not describe it,
+    // and is no reason to refuse. It can still be the only key to something:
+    // `disable` keeps the encrypted log it replaced, and refusing while that
+    // log was on disk meant encryption, once off, could never come back on. So
+    // the record moves aside with the log it opens, and only then is its place
+    // taken.
+    keep_superseded_key(data_dir)?;
+    // A copy sealed before this opens with the passphrase of its own day. Its
+    // date with no fingerprint beside it is what reports it as out of date.
+    let sealed_at = keystore::dir(app)
+        .ok()
+        .and_then(|d| sealed_header(&d.join(backup::SEALED_NAME)))
+        .map(|h| h.sealed_at);
     // First, and before anything about the database changes. From here on the
     // passphrase recovers the key whatever happens next.
-    write_record(data_dir, &wrap_to_record(&wrap, false, None, None))?;
+    write_record(data_dir, &wrap_to_record(&wrap, false, sealed_at, None))?;
 
     let staged = data_dir.join(backup::CONVERTING);
     let key = dek.sqlcipher_key();
@@ -978,6 +1011,8 @@ pub fn disable(
         return Err(e);
     }
 
+    // The log set aside from here on is this one, and `wrap.json` is its key.
+    forget_superseded_key(data_dir)?;
     let swapped = backup::swap_in(data_dir, &staged)?;
     match crate::store::open(&db) {
         Ok(conn) => {
@@ -1243,6 +1278,14 @@ pub fn restore(
     // whichever database ends up live, the record beside it is the one that
     // opens it.
     let previous = read_record(data_dir)?;
+    // The log about to be set aside keeps its own key. The record written next
+    // is the backup's, and a backup from another phone has another key.
+    match &previous {
+        Some(own) if !backup::is_plain_sqlite(&db)? => {
+            write_record_as(data_dir, SUPERSEDED_WRAP_FILE, own)?
+        }
+        _ => forget_superseded_key(data_dir)?,
+    }
     write_record(
         data_dir,
         &wrap_to_record(&wrap, false, Some(header.sealed_at.clone()), None),
@@ -1390,6 +1433,75 @@ mod tests {
         write_record(&dir, &r).unwrap();
         let back = read_record(&dir).unwrap().unwrap();
         assert!(record_to_wrap(&back).is_err());
+    }
+
+    /// The key in a record, whichever file it is in.
+    fn key_in(dir: &Path, name: &str) -> [u8; 32] {
+        let text = std::fs::read_to_string(keys_dir(dir).join(name)).unwrap();
+        unwrap_dek_bytes(&record_to_wrap(&serde_json::from_str(&text).unwrap()).unwrap())
+    }
+
+    /// Encryption turned off, then on again: the log set aside is still opened
+    /// by its own passphrase, and the new record has taken `wrap.json`.
+    #[test]
+    fn turning_encryption_on_again_keeps_the_key_to_the_log_set_aside() {
+        let dir = tempdir();
+        let (first, second) = (Dek::new().unwrap(), Dek::new().unwrap());
+        write_record(&dir, &wrap_to_record(&cheap_wrap(&first), false, None, None)).unwrap();
+        std::fs::write(dir.join(backup::SUPERSEDED), "the encrypted log").unwrap();
+
+        keep_superseded_key(&dir).unwrap();
+        write_record(&dir, &wrap_to_record(&cheap_wrap(&second), false, None, None)).unwrap();
+
+        assert_eq!(key_in(&dir, SUPERSEDED_WRAP_FILE), *first.bytes());
+        assert_eq!(key_in(&dir, WRAP_FILE), *second.bytes());
+    }
+
+    /// An attempt that died after writing its record leaves a `wrap.json` that
+    /// opens nothing. The next attempt must not put that over the real key.
+    #[test]
+    fn a_second_attempt_does_not_replace_the_key_the_first_one_kept() {
+        let dir = tempdir();
+        let (first, died) = (Dek::new().unwrap(), Dek::new().unwrap());
+        write_record(&dir, &wrap_to_record(&cheap_wrap(&first), false, None, None)).unwrap();
+        std::fs::write(dir.join(backup::SUPERSEDED), "the encrypted log").unwrap();
+        keep_superseded_key(&dir).unwrap();
+        write_record(&dir, &wrap_to_record(&cheap_wrap(&died), false, None, None)).unwrap();
+
+        keep_superseded_key(&dir).unwrap();
+        assert_eq!(key_in(&dir, SUPERSEDED_WRAP_FILE), *first.bytes());
+    }
+
+    /// Off, on, off, on: the log set aside is now the second one, so the first
+    /// one's key must not be standing where the second one's belongs.
+    #[test]
+    fn the_kept_key_goes_when_the_log_it_opens_is_replaced() {
+        let dir = tempdir();
+        let (first, second) = (Dek::new().unwrap(), Dek::new().unwrap());
+        write_record(&dir, &wrap_to_record(&cheap_wrap(&first), false, None, None)).unwrap();
+        std::fs::write(dir.join(backup::SUPERSEDED), "the first log").unwrap();
+        keep_superseded_key(&dir).unwrap();
+        write_record(&dir, &wrap_to_record(&cheap_wrap(&second), false, None, None)).unwrap();
+
+        // What `disable` does around its swap.
+        std::fs::write(dir.join("user.db"), "the second log").unwrap();
+        std::fs::write(dir.join(backup::CONVERTING), "plaintext").unwrap();
+        forget_superseded_key(&dir).unwrap();
+        backup::swap_in(&dir, &dir.join(backup::CONVERTING)).unwrap();
+
+        keep_superseded_key(&dir).unwrap();
+        assert_eq!(key_in(&dir, SUPERSEDED_WRAP_FILE), *second.bytes());
+    }
+
+    #[test]
+    fn with_no_log_set_aside_the_record_stays_where_it_is() {
+        let dir = tempdir();
+        let dek = Dek::new().unwrap();
+        write_record(&dir, &wrap_to_record(&cheap_wrap(&dek), false, None, None)).unwrap();
+        keep_superseded_key(&dir).unwrap();
+        forget_superseded_key(&dir).unwrap();
+        assert_eq!(key_in(&dir, WRAP_FILE), *dek.bytes());
+        assert!(!keys_dir(&dir).join(SUPERSEDED_WRAP_FILE).exists());
     }
 
     #[test]

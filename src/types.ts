@@ -122,6 +122,11 @@ export interface LogEntry {
    * class of lie as a nutrient rendered as 0.
    */
   grams: number | null;
+  /**
+   * The grams are the importer's placeholder: the spreadsheet row gave no
+   * weight. The sums run on them; never print them as one.
+   */
+  nominal_g?: boolean;
   /** The dose taken, counted in the supplement's own unit noun. */
   units: number | null;
   /**
@@ -544,14 +549,7 @@ export interface DayView {
  */
 export type TargetBasis = "rda" | "ai" | "daily_value" | "user_set";
 
-export const BASIS_LABEL: Record<TargetBasis, string> = {
-  rda: "RDA",
-  ai: "adequate intake",
-  daily_value: "Daily Value",
-  user_set: "your target",
-};
-
-/** The longer form, for wherever there is room to say it properly. */
+/** What each basis is, said in full. */
 export const BASIS_NOTE: Record<TargetBasis, string> = {
   rda: "Recommended Dietary Allowance — set to meet the needs of 97–98% of people in your group.",
   ai: "Adequate Intake — used where the evidence could not support an RDA, so falling under it says less than falling under one.",
@@ -1896,6 +1894,8 @@ export interface EntrySnapshotView {
   frozen_at: string;
   corrected_at: string | null;
   grams: number | null;
+  /** The grams are a placeholder, as on `LogEntry`. */
+  nominal_g?: boolean;
   units: number | null;
   /** Set where the amount was measured in ml, which a correction then changes. */
   ml: number | null;

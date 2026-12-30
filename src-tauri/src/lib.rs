@@ -1968,8 +1968,9 @@ fn imported_food(
 /// serving that scaling is the identity, and the number typed or pasted is
 /// exactly the number that lands in the day's total.
 ///
-/// A spreadsheet row is a weighed `serving_g: 100.0`, logged as 100 g: a
-/// nominal placeholder mass, not a claim about how much food that was. A
+/// A spreadsheet row is a `serving_g` of `store::NOMINAL_G`, logged as that: a
+/// placeholder mass, not a claim about how much food that was, and no screen
+/// prints it (see `LogEntry::nominal_g`). A
 /// pasted dish is one counted portion of a serving as heavy as its estimate
 /// said, or the same nominal 100 g without one, so its day shows "1 portion".
 fn import_one_row(
@@ -2006,7 +2007,7 @@ fn import_one_row(
     };
 
     let grams = match row.grams {
-        None => 100.0,
+        None => store::NOMINAL_G,
         Some(g) if g.is_finite() && g > 0.0 => g,
         Some(_) => return Err("the dish's weight must be a positive number of grams".into()),
     };
@@ -3679,6 +3680,8 @@ pub struct EntrySnapshotView {
     pub corrected_at: Option<String>,
     /// The entry's own amount, which is what a correction to "how much" changes.
     pub grams: Option<f64>,
+    /// The grams are a placeholder: see `LogEntry::nominal_g`.
+    pub nominal_g: bool,
     pub units: Option<f64>,
     /// Set where the amount was measured in millilitres, which is then the
     /// figure a correction changes; `grams` beside it moves with it.
@@ -3733,6 +3736,7 @@ fn get_entry_snapshot(
         frozen_at: snap.frozen_at.clone(),
         corrected_at: snap.corrected_at.clone(),
         grams: entry.grams,
+        nominal_g: entry.nominal_g,
         units: entry.units,
         ml: entry.ml,
         pieces: entry.pieces,

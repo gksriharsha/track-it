@@ -939,6 +939,12 @@ export function humanDate(iso: string): string {
   });
 }
 
+/** The same inside a sentence: "today", "yesterday", "Thu, Dec 24". */
+export function dayWord(iso: string): string {
+  const said = humanDate(iso);
+  return said === "Today" || said === "Yesterday" ? said.toLowerCase() : said;
+}
+
 /* ── correcting what a day recorded ────────────────────────────────────── */
 
 /**

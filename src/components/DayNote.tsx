@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getDayNote, getReaction, humanDate, setDayNote, setReaction } from "../api";
 import Info from "./Info";
+import { Panel } from "./Label";
 import { useAnnounce } from "./UndoBar";
 
 /**
@@ -151,9 +152,9 @@ export default function DayNote({ date }: { date: string }) {
   const open = writing || (draft !== null && draft !== "");
 
   return (
-    <section className="day-sec day-note" aria-label="Note">
-      <div className="day-sec__head">
-        <h2>Note</h2>
+    <Panel title="Note" action={(
+      <>
+        {status !== "idle" && <span className="small muted">{status === "saving" ? "Saving…" : "Saved"} </span>}
         <Info title="What the note is for">
           <p>
             Yours, and not part of the arithmetic. Nothing in a note is read as food, and nothing
@@ -166,23 +167,11 @@ export default function DayNote({ date }: { date: string }) {
             Write what happened here.
           </p>
         </Info>
-        {reaction !== null && (
-          <button className="chip chip--sm" aria-pressed={reaction} onClick={toggleReaction}>
-            Had a reaction
-          </button>
-        )}
-        {status !== "idle" ? (
-          <span className="day-sec__aside">{status === "saving" ? "Saving…" : "Saved"}</span>
-        ) : !open && loadFailed ? (
-          <button className="link day-sec__aside" onClick={() => setReload((n) => n + 1)}>Retry</button>
-        ) : !open && draft !== null ? (
-          <button className="link day-sec__aside" onClick={() => setWriting(true)}>Add a note</button>
-        ) : null}
-      </div>
-
+      </>
+    )}>
       {open && (
         <textarea
-          className="field day-note__field"
+          className="field daypart__note"
           rows={3}
           maxLength={2000}
           // Pressing "Add a note" is asking to write, so the keys come up; a
@@ -196,8 +185,19 @@ export default function DayNote({ date }: { date: string }) {
           onBlur={() => void flush()}
         />
       )}
+      <div className="key-row daypart__keys">
+        {!open && loadFailed && (
+          <button type="button" className="key key--sm" onClick={() => setReload((n) => n + 1)}>Try again</button>
+        )}
+        {!open && !loadFailed && draft !== null && (
+          <button type="button" className="key key--sm" onClick={() => setWriting(true)}>Write something down</button>
+        )}
+        {reaction !== null && (
+          <button type="button" className="keys__k daypart__mark" aria-pressed={reaction} onClick={toggleReaction}>Had a reaction</button>
+        )}
+      </div>
 
       {error && <p className="alert" role="alert">{error}</p>}
-    </section>
+    </Panel>
   );
 }

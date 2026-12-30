@@ -1,13 +1,17 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { humanDate, logHomeDish } from "../api";
 import { LABEL_NUTRIENTS, type Meal, type Measure, type Origin, type Vessel } from "../types";
 import { copyText } from "../lib/copyText";
 import { homeDishPrompt, parseUnifiedDishes } from "../lib/homeDish";
 import { homeDraft, homePortion, type HomeDraft, type PortionMode } from "../lib/homePortion";
 import { useKeepAwake } from "../lib/awake";
+import { plural } from "../lib/nutrient";
 import Glyph from "./Glyph";
+import { Field } from "./Label";
 import Sheet from "./Sheet";
-import "./HomeDish.css";
+import { Subtraction, Total } from "./WeightField";
+import "../screens/Cooking.css";
 
 interface DishItem {
   draft: HomeDraft;
@@ -32,12 +36,12 @@ const format = (n: number) => n > 0 && n < 0.01 ? "<0.01" : n.toLocaleString(und
 const readPaste = (raw: string) => ({ raw, parsed: parseUnifiedDishes(raw) });
 
 /**
- * First-class unified AI JSON food entry sheet.
+ * A dish an assistant estimated, brought in as its JSON answer.
  *
- * Accepts single or multi-dish LLM JSON (from ChatGPT, Instagram reels, YouTube
- * links, or restaurant estimates), supports weighing with saved bowls, plates,
- * and ladles, prorates the nutrition to per-100 g, and saves the dish as a
- * reusable per-100 g food for future servings of any size.
+ * Four steps on one line, all named from the start: copy the prompt, paste the
+ * answer, check it, weigh a helping. A step behind closes to what it holds.
+ * One answer can hold several dishes, each checked, weighed and saved on its
+ * own as a food per 100 g, so another helping of any size can be logged later.
  */
 export default function HomeDish(p: {
   open: boolean;
@@ -139,55 +143,63 @@ export default function HomeDish(p: {
 
   const nutrientRow = ({ id, name, unit }: typeof fields[number]) => {
     if (!draft || !result) return null;
-    const label = shortNames[id] ?? name;
     const p100 = result.per100[id];
     const value = result.scaled[id];
     return (
-      <div className="home-nutrient" key={id}>
-        <label htmlFor={`home-${id}`}>{label} <span>{unit}</span></label>
+      <div className="ck-nut" key={id}>
+        <label htmlFor={`home-${id}`}>{shortNames[id] ?? name} <span>{unit}</span></label>
         <input id={`home-${id}`} className="field tnum" inputMode="decimal" placeholder="—"
           value={draft.values[id] ?? ""} aria-invalid={result.invalid.includes(id)}
           onChange={e => change({ values: { ...draft.values, [id]: e.target.value } })} />
-        <span className="tnum home-per100">{p100 === undefined ? "—" : format(p100)}</span>
-        <span className="tnum">{value === undefined ? "—" : format(value)}</span>
+        <span className="ck-nut__fig is-saved fig">{p100 === undefined ? "—" : format(p100)}</span>
+        <span className="ck-nut__fig fig">{value === undefined ? "—" : format(value)}</span>
       </div>
     );
   };
 
-  const remaining = review ? review.items.filter((i) => !i.logged).length : 0;
+  const logged = review ? review.items.filter((i) => i.logged).length : 0;
+  const wasCopied = copied !== null && copied === desc;
+  const checked = !!draft && !!result && draft.name.trim() !== "" && !!result.basis
+    && result.invalid.length === 0 && Object.keys(result.per100).length > 0;
+  /** A bowl picked here has been deleted since. */
+  const missing = !!draft && draft.selected.some(id => !p.vessels.some(v => v.id === id));
+  const manage = (label = "Bowls and ladles") => (
+    <button type="button" className="key key--text" onClick={p.onManageVessels}>{label}</button>
+  );
 
   return (
-    <Sheet open={p.open} onClose={p.onClose} size="full" className="home-sheet"
-      title={<span className="home-title"><Glyph name="pot" size={24} /> AI JSON food</span>}>
-      <div className="home-dish" ref={start}>
+    <Sheet open={p.open} onClose={p.onClose} size="full" title="Paste a dish">
+      <div className="ck-steps" ref={start}>
         {!review || !current || !draft || !result ? (
           <>
-            <section className="home-card home-prompt">
-              <h3>Ask ChatGPT or any LLM</h3>
-              <p>Paste a dish name, Instagram reel, YouTube link, or description into your AI assistant, then bring its JSON reply back here. It saves per 100 g so you can re-weigh any amount later.</p>
-              <label>
-                Dish, link, or notes
-                <input className="field" value={desc} placeholder="E.g. paneer butter masala from Instagram reel"
-                  onChange={e => { setDescription(e.target.value); setManualCopy(false); }} />
-              </label>
-              <button className="btn btn--quiet" onClick={async () => {
+            <Step title="Copy the prompt" state={wasCopied ? "done" : "now"}>
+              <p className="note">
+                Paste it into ChatGPT or any LLM. A dish name, Instagram reel, YouTube link or description is enough to
+                ask about.
+              </p>
+              <input className="field" value={desc} placeholder="Paneer butter masala, or a link" aria-label="Dish, link, or notes"
+                onChange={e => { setDescription(e.target.value); setManualCopy(false); }} />
+              <button type="button" className={wasCopied ? "key" : "key key--main"} onClick={async () => {
                 const ok = await copyText(homeDishPrompt(desc));
                 setCopied(ok ? desc : null);
                 setManualCopy(!ok);
               }}>
-                <Glyph name={copied === desc ? "tick" : "copy"} />
-                {copied === desc ? "Prompt copied" : "Copy AI prompt"}
+                {wasCopied ? "Copy it again" : "Copy the prompt"}
               </button>
-              {manualCopy && <label>Copy this prompt manually
-                <textarea readOnly className="field" rows={5} onFocus={e => e.target.select()} value={homeDishPrompt(desc)} />
-              </label>}
-            </section>
+              {wasCopied && <p className="note" role="status">Prompt copied. Bring the JSON it answers with back here.</p>}
+              {manualCopy && (
+                <>
+                  <p className="alert" role="alert">The prompt could not be copied. Select it here and copy it by hand.</p>
+                  <textarea readOnly className="field" rows={5} aria-label="The prompt" onFocus={e => e.target.select()}
+                    value={homeDishPrompt(desc)} />
+                </>
+              )}
+            </Step>
 
-            <section className="home-card">
-              <h3><label htmlFor="home-json">Paste JSON</label></h3>
-              <p>Paste one dish or a JSON array of dishes. You can weigh each with your bowls, plates, or ladles and edit every figure before logging.</p>
-              <textarea className="field home-json" id="home-json" value={raw} spellCheck={false}
-                autoCapitalize="off" autoCorrect="off" rows={6}
+            <Step title={<label htmlFor="home-json">Paste the answer</label>} state={wasCopied || raw.trim() !== "" ? "now" : "next"}>
+              <p className="note">One dish, or a JSON array of several.</p>
+              <textarea className="field ck-json" id="home-json" value={raw} spellCheck={false}
+                autoCapitalize="off" autoCorrect="off" rows={6} aria-invalid={!parsed.ok && raw.trim() !== ""}
                 placeholder={'{\n  "name": "Dal",\n  "grams": 100,\n  "calories": 120,\n  "protein_g": 6\n}'}
                 onChange={e => {
                   const next = readPaste(e.target.value);
@@ -195,203 +207,222 @@ export default function HomeDish(p: {
                   if (!editing) apply(next);
                 }} />
               {!parsed.ok && raw.trim() !== "" && <p className="alert" role="alert">{parsed.error}</p>}
-              {review && <>
-                <button className="btn" disabled={!parsed.ok || raw === review.raw} onClick={() => apply(paste)}>
-                  Replace form with this JSON
-                </button>
-                <button className="link" onClick={() => { setPaste(readPaste(review.raw)); setEditing(false); }}>Keep current form</button>
-              </>}
-            </section>
+              {review && (
+                <div className="key-row">
+                  <button type="button" className="key key--main" disabled={!parsed.ok || raw === review.raw} onClick={() => apply(paste)}>
+                    Use this JSON instead
+                  </button>
+                  <button type="button" className="key" onClick={() => { setPaste(readPaste(review.raw)); setEditing(false); }}>
+                    Keep what I had
+                  </button>
+                </div>
+              )}
+            </Step>
+            <Step title="Check it" state="next" />
+            <Step title="Weigh your helping" state="next" last />
           </>
         ) : (
           <>
-            <fieldset disabled={saving} className="home-form">
-              {review.items.length > 1 && (
-                <section className="home-card">
-                  <div className="home-line">
-                    <h3>Dishes in this paste ({review.items.length - remaining}/{review.items.length} logged)</h3>
-                  </div>
-                  <div className="chips">
-                    {review.items.map((item, i) => (
-                      <button
-                        key={i}
-                        type="button"
-                        className="chip"
-                        aria-pressed={i === review.active}
-                        onClick={() => { setReview({ ...review, active: i }); setError(null); }}
-                      >
-                        {item.logged && <Glyph name="tick" size={16} />} {item.draft.name.trim() || `Dish ${i + 1}`}
-                      </button>
-                    ))}
-                  </div>
-                </section>
-              )}
+            {wasCopied && <Step title="Copy the prompt" state="done" />}
+            <Step title="Paste the answer" state="done" said={`${plural(review.items.length, "dish", "dishes")} read`}
+              action={<button type="button" className="key key--sm" disabled={saving} onClick={() => setEditing(true)}>Edit JSON</button>} />
 
-              <section className="home-card">
-                <div className="home-line">
-                  <h3>Dish estimate</h3>
-                  <button className="link" onClick={() => setEditing(true)}>Edit JSON</button>
-                </div>
-                <label>Dish name
-                  <input className="field" value={draft.name} onChange={e => change({ name: e.target.value })} />
-                </label>
-                <div className="home-direct">
-                  <label>Weight these JSON values cover (g)
-                    <input className="field tnum" inputMode="decimal" value={draft.basis} placeholder="100 for per-100 g, or total g"
+            <fieldset disabled={saving} className="ck-steps__form">
+              {/* Only the person can check it: weighing a helping is them moving on. */}
+              <Step title="Check it" state={checked && result.grams ? "done" : "now"}>
+                {review.items.length > 1 && (
+                  <>
+                    <p className="note tnum">{logged} of {review.items.length} dishes logged</p>
+                    <div className="keys keys--wrap" role="group" aria-label="Dishes in this answer">
+                      {review.items.map((item, i) => (
+                        <button key={i} type="button" className="keys__k ck-dish" aria-pressed={i === review.active}
+                          onClick={() => { setReview({ ...review, active: i }); setError(null); }}>
+                          {item.logged && <Glyph name="tick" size={16} />}
+                          {item.draft.name.trim() || `Dish ${i + 1}`}
+                          {item.logged && <span className="vh">, logged</span>}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
+                <input className="field ck-dish__name" value={draft.name} aria-label="Dish name" placeholder="Dish name"
+                  aria-invalid={draft.name.trim() === ""} onChange={e => change({ name: e.target.value })} />
+                {current.assumptions && <p className="note"><strong>Assumed:</strong> {current.assumptions}</p>}
+                {current.ignored.length > 0 && <p className="note" role="status">Left out of the JSON: {current.ignored.join(", ")}</p>}
+                <div className="fields">
+                  <Field label="These figures are for" unit="g">
+                    <input className="field tnum" inputMode="decimal" value={draft.basis} placeholder="100"
                       aria-invalid={!result.basis} onChange={e => change({ basis: e.target.value })} />
-                  </label>
-                  {!!result.grams && result.grams !== result.basis && (
-                    <button type="button" className="chip" onClick={() => change({ basis: String(result.grams) })}>
-                      Use weighed {format(result.grams)} g
-                    </button>
+                  </Field>
+                  <div className="ck-basis">
+                    <p className="panel__note">
+                      100 for figures per 100 g. If the estimate was for your whole plate or bowl, use what you weighed.
+                    </p>
+                    {!!result.grams && result.grams !== result.basis && (
+                      <button type="button" className="key key--sm" onClick={() => change({ basis: String(result.grams) })}>
+                        Use the {format(result.grams)} g weighed
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="ck-nut ck-nut--head">
+                    <span>Blank stays unknown</span>
+                    <span>Estimate{!!result.basis && <small>{format(result.basis)} g</small>}</span>
+                    <span>Saved<small>100 g</small></span>
+                    <span>Helping{!!result.grams && <small>{format(result.grams)} g</small>}</span>
+                  </div>
+                  {fields.slice(0, 4).map(nutrientRow)}
+                  <details className="ck-more">
+                    <summary className="key key--sm">Other nutrients</summary>
+                    {fields.slice(4).map(nutrientRow)}
+                  </details>
+                </div>
+
+                <div className="fields">
+                  <Field label="Where from" tall group>
+                    <div className="keys ck-fill">
+                      {ORIGINS.map((o) => (
+                        <button key={o.id} type="button" className="keys__k"
+                          aria-pressed={(draft.origin ?? "home") === o.id}
+                          onClick={() => change({ origin: o.id })}>
+                          {o.label}
+                        </button>
+                      ))}
+                    </div>
+                  </Field>
+                  {(draft.origin ?? "home") !== "home" && (
+                    <Field label="Restaurant or place" hint="Optional">
+                      <input className="field" value={draft.place ?? ""} placeholder="Paradise"
+                        onChange={e => change({ place: e.target.value })} />
+                    </Field>
+                  )}
+                  {p.meal !== "snack" && (
+                    <Field label="Cuisine" hint="Optional">
+                      <input className="field" value={draft.cuisine} onChange={e => change({ cuisine: e.target.value })} />
+                    </Field>
                   )}
                 </div>
-                <p>Use 100 for per-100 g figures, or tap “Use weighed” if the AI estimated your whole plate/bowl. Saved per 100 g for future reuse.</p>
-                {current.assumptions && <p className="home-note"><strong>Assumptions</strong> {current.assumptions}</p>}
-                {current.ignored.length > 0 && <p role="status">Fields left out · {current.ignored.join(", ")}</p>}
-              </section>
+              </Step>
 
-              <section className="home-card">
-                <h3>Your portion</h3>
-                <div role="group" aria-label="How you measured your portion" className="home-modes">
-                  <button type="button" aria-pressed={mode === "net"} onClick={() => setMode("net")}>Food only</button>
-                  <button type="button" aria-pressed={mode === "bowl"} onClick={() => setMode("bowl")}>
-                    <Glyph name="bowl" /> Bowl / plate
-                  </button>
-                  <button type="button" aria-pressed={mode === "ladle"} onClick={() => setMode("ladle")}>
-                    By ladle
-                  </button>
+              <Step title="Weigh your helping" state={result.grams ? "done" : checked ? "now" : "next"} last>
+                <div className="keys" role="group" aria-label="How you measured your portion">
+                  <button type="button" className="keys__k" aria-pressed={mode === "net"} onClick={() => setMode("net")}>Just the food</button>
+                  <button type="button" className="keys__k" aria-pressed={mode === "bowl"} onClick={() => setMode("bowl")}>In a bowl</button>
+                  <button type="button" className="keys__k" aria-pressed={mode === "ladle"} onClick={() => setMode("ladle")}>By ladle</button>
                 </div>
                 {mode === "bowl" ? (
-                  <>
-                    <label>Scale reading with bowl or plate (g)
-                      <input className="field tnum" inputMode="decimal" placeholder="Bowl/plate + food"
-                        value={draft.gross} onChange={e => change({ gross: e.target.value })} />
-                    </label>
-                    <div className="home-line">
-                      <strong>Subtract empty bowls &amp; plates</strong>
-                      <button type="button" className="link" onClick={p.onManageVessels}>{p.vessels.length ? "Manage bowls & ladles" : "Add a bowl"}</button>
-                    </div>
-                    {!p.vessels.length && <p>Weigh an empty bowl or plate once to save it. Your form will be here when you come back.</p>}
-                    <div className="chips">
-                      {p.vessels.map(v => {
-                        const on = draft.selected.includes(v.id);
-                        return <button type="button" key={v.id} aria-pressed={on} className="chip" onClick={() => change({
-                          selected: on ? draft.selected.filter(id => id !== v.id) : [...draft.selected, v.id],
-                        })}>
-                          {on && <Glyph name="tick" size={16} />} {v.name} · {format(v.grams)} g
-                        </button>;
-                      })}
-                    </div>
-                    {draft.selected.some(id => !p.vessels.some(v => v.id === id)) &&
-                      <button type="button" className="link" onClick={() => change({ selected: [] })}>Clear missing bowls</button>}
-                    {result.tare > 0 && <p className="tnum">Subtracting {format(result.tare)} g{result.grams ? ` · ${format(result.grams)} g of food` : ""}</p>}
-                  </>
+                  p.vessels.length > 0 || missing ? (
+                    <>
+                      <Subtraction gross={draft.gross} onGross={t => change({ gross: t })} placeholder="740"
+                        label="Scale reading with the bowl or plate" noun="bowl or plate"
+                        vessels={p.vessels} picked={draft.selected} tareG={result.tare} net={result.grams}
+                        onToggle={id => change({
+                          selected: draft.selected.includes(id) ? draft.selected.filter(x => x !== id) : [...draft.selected, id],
+                        })}
+                        manage={manage()} />
+                      {missing && (
+                        <button type="button" className="key key--sm" onClick={() => change({ selected: [] })}>Clear missing bowls</button>
+                      )}
+                    </>
+                  ) : (
+                    <p className="note">
+                      Weigh an empty bowl or plate once to save it. What you have here will still be here when you come
+                      back. {manage("Add a bowl")}
+                    </p>
+                  )
                 ) : mode === "ladle" ? (
-                  <>
-                    <div className="home-line">
-                      <strong>Choose a saved ladle</strong>
-                      <button type="button" className="link" onClick={p.onManageVessels}>{p.ladles.length ? "Manage bowls & ladles" : "Add a ladle"}</button>
+                  p.ladles.length > 0 ? (
+                    <div className="fields">
+                      <Field label={<>Ladle {manage()}</>} tall group>
+                        <div className="keys keys--wrap">
+                          {p.ladles.map(l => (
+                            <button type="button" key={l.noun} className="keys__k tnum" aria-pressed={draft.ladleNoun === l.noun}
+                              onClick={() => change({ ladleNoun: l.noun })}>
+                              {l.noun}, {format(l.grams)} g
+                            </button>
+                          ))}
+                        </div>
+                      </Field>
+                      <Field label="How many">
+                        <input className="field tnum" inputMode="decimal" placeholder="1" aria-label="How many ladles"
+                          value={draft.ladleCount ?? ""} onChange={e => change({ ladleCount: e.target.value })} />
+                      </Field>
+                      <div className="keys ck-counts" role="group" aria-label="Common counts">
+                        {LADLE_COUNTS.map((c) => (
+                          <button type="button" key={c} className="keys__k tnum" aria-pressed={draft.ladleCount === c}
+                            onClick={() => change({ ladleCount: c })}>
+                            {c}
+                          </button>
+                        ))}
+                      </div>
+                      <Total name="Just the food" figure={result.grams ? format(result.grams) : null}
+                        sub={result.ladle && result.grams ? `${draft.ladleCount} × ${format(result.ladle.grams)} g` : undefined} />
                     </div>
-                    {!p.ladles.length ? (
-                      <p>Weigh one ladleful once under Bowls &amp; ladles to measure dishes in ladles.</p>
-                    ) : (
-                      <>
-                        <div className="chips">
-                          {p.ladles.map(l => {
-                            const on = draft.ladleNoun === l.noun;
-                            return (
-                              <button type="button" key={l.noun} aria-pressed={on} className="chip"
-                                onClick={() => change({ ladleNoun: l.noun })}>
-                                {on && <Glyph name="tick" size={16} />} {l.noun} · {format(l.grams)} g
-                              </button>
-                            );
-                          })}
-                        </div>
-                        <div className="home-direct">
-                          <label>How many ladles
-                            <input className="field tnum" inputMode="decimal" placeholder="1"
-                              value={draft.ladleCount ?? ""} onChange={e => change({ ladleCount: e.target.value })} />
-                          </label>
-                          <div className="chips">
-                            {LADLE_COUNTS.map((c) => (
-                              <button type="button" key={c} className="chip"
-                                aria-pressed={draft.ladleCount === c}
-                                onClick={() => change({ ladleCount: c })}>
-                                {c}×
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                        {result.ladle && result.grams && (
-                          <p className="tnum">{draft.ladleCount} × {result.ladle.noun} ({format(result.ladle.grams)} g) = {format(result.grams)} g of food</p>
-                        )}
-                      </>
+                  ) : (
+                    <p className="note">
+                      Weigh one ladleful once, and dishes can be measured in ladles. {manage("Add a ladle")}
+                    </p>
+                  )
+                ) : (
+                  <>
+                    <div className="fields">
+                      <Field label="Your helping" unit="g">
+                        <input className="field tnum" value={draft.net} inputMode="decimal" placeholder="150"
+                          onChange={e => change({ net: e.target.value })} />
+                      </Field>
+                    </div>
+                    {!!result.basis && (
+                      <button type="button" className="key key--sm" onClick={() => change({ net: draft.basis })}>
+                        All {format(result.basis)} g of it
+                      </button>
                     )}
                   </>
-                ) : (
-                  <div className="home-direct">
-                    <label>Portion weight (g)
-                      <input className="field tnum" value={draft.net} inputMode="decimal" placeholder="Food weight"
-                        onChange={e => change({ net: e.target.value })} />
-                    </label>
-                    {!!result.basis && <button type="button" className="chip" onClick={() => change({ net: draft.basis })}>Use {format(result.basis)} g</button>}
-                  </div>
                 )}
-              </section>
-
-              <section className="home-card">
-                <h3>Estimated nutrition</h3>
-                <p>Prorated automatically to per 100 g and saved so you can log different amounts next time. Blank values stay unknown.</p>
-                <div className="home-nutrient home-nutrient--head">
-                  <span>Nutrient</span>
-                  <span>Estimate{!!result.basis && <small>{format(result.basis)} g</small>}</span>
-                  <span>Per 100 g<small>saved</small></span>
-                  <span>Portion{!!result.grams && <small>{format(result.grams)} g</small>}</span>
-                </div>
-                {fields.slice(0, 4).map(nutrientRow)}
-                <details>
-                  <summary>Other nutrients</summary>
-                  {fields.slice(4).map(nutrientRow)}
-                </details>
-                <div className="home-line">
-                  <strong>Where from</strong>
-                </div>
-                <div className="chips">
-                  {ORIGINS.map((o) => (
-                    <button key={o.id} type="button" className="chip"
-                      aria-pressed={(draft.origin ?? "home") === o.id}
-                      onClick={() => change({ origin: o.id })}>
-                      {o.label}
-                    </button>
-                  ))}
-                </div>
-                {(draft.origin ?? "home") !== "home" && (
-                  <label>Restaurant or place (optional)
-                    <input className="field" value={draft.place ?? ""} placeholder="E.g. Paradise"
-                      onChange={e => change({ place: e.target.value })} />
-                  </label>
-                )}
-                {p.meal !== "snack" && <label>Cuisine (optional)
-                  <input className="field" value={draft.cuisine} onChange={e => change({ cuisine: e.target.value })} />
-                </label>}
-              </section>
+              </Step>
             </fieldset>
 
-            <div className="home-action">
+            <div className="ck-save">
               {error && <p role="alert" className="alert">{error}</p>}
-              <p role="status" className="tnum">
-                {result.issue ?? [humanDate(p.date), result.scaled[1008] != null && `≈ ${format(result.scaled[1008])} kcal`,
+              <p role="status" className="small tnum">
+                {result.issue ?? [humanDate(p.date), result.scaled[1008] != null && `about ${format(result.scaled[1008])} kcal`,
                   result.scaled[1003] != null && `${format(result.scaled[1003])} g protein`,
-                  result.per100[1008] != null && `(${format(result.per100[1008])} kcal / 100 g)`].filter(Boolean).join(" · ")}
+                  result.per100[1008] != null && `saved at ${format(result.per100[1008])} kcal per 100 g`].filter(Boolean).join(", ")}
               </p>
-              <button className="btn" disabled={!ready || saving} onClick={save}>
-                {saving ? "Saving…" : `Add${ready ? " " + format(ready.grams) + " g" : ""} to ${p.meal} & save per 100 g`}
+              <button type="button" className="key key--main" disabled={!ready || saving} onClick={save}>
+                {saving ? "Saving…" : `Add${ready ? ` ${format(ready.grams)} g` : ""} to ${p.meal}`}
               </button>
             </div>
           </>
         )}
       </div>
     </Sheet>
+  );
+}
+
+/** One step of the four: behind (ticked), the one to do now, or ahead. */
+function Step(p: {
+  title: ReactNode;
+  state: "done" | "now" | "next";
+  /** What a finished step holds. */
+  said?: string;
+  action?: ReactNode;
+  last?: boolean;
+  children?: ReactNode;
+}) {
+  const at = { done: "is-done", now: "is-now", next: "is-next" }[p.state];
+  return (
+    <section className={`ck-step ${at}${p.last ? " is-last" : ""}`} aria-current={p.state === "now" ? "step" : undefined}>
+      <span className="ck-step__mark" aria-hidden>{p.state === "done" && <Glyph name="tick" size={18} />}</span>
+      <div className="ck-step__head">
+        <h3 className="ck-step__name">
+          {p.title}{p.state === "done" && <span className="vh">, done</span>}
+          {p.said && <small className="ck-step__said tnum">{p.said}</small>}
+        </h3>
+        {p.action}
+      </div>
+      {p.children && <div className="ck-step__body">{p.children}</div>}
+    </section>
   );
 }

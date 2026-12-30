@@ -1,0 +1,96 @@
+/* ── open pots: what is left, and what to do with it ────────────────────── */
+
+.pan { display: flex; flex-direction: column; padding: 12px 0 18px; }
+.pan + .pan { border-top: 1px solid var(--rule); }
+.pan__head { display: flex; align-items: flex-end; justify-content: space-between; gap: 14px; }
+.pan__name { min-width: 0; padding-bottom: 3px; font-size: 21px; line-height: 1.12; font-stretch: 78%; font-weight: 680; }
+.pan__name small { display: block; margin-top: 3px; font-size: 13.5px; line-height: 1.3; font-stretch: 100%; font-weight: 400; color: var(--ink-3); }
+.pan__left { flex: none; font-size: 62px; line-height: 0.88; font-stretch: 62%; }
+.pan__left small { margin-left: 3px; font-size: 22px; font-weight: 500; color: var(--ink-2); }
+.pan__level { position: relative; height: 34px; margin-top: 11px; background: var(--well); }
+.pan__fill { position: absolute; inset: 0 auto 0 0; width: var(--level); background: var(--food); transition: width 420ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+.pan__water { position: absolute; inset: 0 0 0 auto; background: var(--water); }
+.pan__mark { position: absolute; bottom: 0; width: 1.5px; height: 14px; margin-left: -0.75px; background: var(--bg); }
+.pan__foot { display: flex; justify-content: space-between; gap: 12px; margin-top: 4px; font-size: 13.5px; color: var(--ink-2); }
+.pan__foot span + span { color: var(--ink-3); }
+.pan .thin { margin-top: 12px; }
+.pan > .alert { margin-top: 10px; }
+
+/* ── a pot's keys, and stirring water in ────────────────────────────────── */
+
+.thin { display: flex; flex-direction: column; gap: 10px; }
+.thin__keys { display: flex; gap: 7px; }
+.thin__keys > .key { flex: 1 1 0; min-height: 48px; padding-inline: 8px; font-size: 15px; }
+.thin__form { display: flex; flex-direction: column; gap: 9px; padding-top: 4px; }
+.thin__set { display: flex; align-items: center; gap: 8px; }
+.thin__ask { flex: 1; font-weight: 520; }
+.thin__ask .info { margin-left: 0; }
+.thin__ml { flex: none; width: 104px; text-align: right; }
+.thin__unit { color: var(--ink-2); }
+
+/* ── what is at home, on one axis of days ───────────────────────────────── */
+
+.home { --plot: 49%; margin-top: 10px; }
+.home-screen .home { margin-top: -10px; }
+.home__place { display: flex; align-items: center; justify-content: center; gap: 7px; }
+.home__place .fig { font-size: 18px; line-height: 1; }
+.home__empty { padding-top: 20px; }
+.home__failed { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.home__failed .key { flex: none; background: var(--key-press); }
+.home__scale, .home__thing { display: grid; grid-template-columns: minmax(0, 1fr) var(--plot); }
+.home__scale {
+  position: sticky; top: calc(var(--safe-top) + 55px); z-index: 2; align-items: end;
+  margin-top: 6px; padding-top: 8px; border-bottom: 1px solid var(--rule); background: var(--bg);
+  font-size: 13px; line-height: 1.25; color: var(--ink-3);
+}
+.home__scale > span:first-child { padding: 0 12px 5px 0; }
+.home__last { white-space: nowrap; }
+.home__ticks { position: relative; height: 26px; }
+.home__ticks .fig { position: absolute; left: var(--x); bottom: 4px; transform: translateX(-50%); font-size: 13px; font-weight: 560; color: var(--ink-2); }
+.home__ticks .fig:nth-last-child(2) { transform: translateX(-75%); }
+.home__ticks .fig:last-child { transform: translateX(-100%); }
+.home__shelf { padding-top: 14px; }
+.home__name { padding-bottom: 6px; border-bottom: 1px solid var(--line); font-size: 17px; line-height: 1.2; font-stretch: 82%; font-weight: 700; }
+.home__things { position: relative; }
+.home__grid { position: absolute; inset: 0 0 0 auto; width: var(--plot); }
+.home__past { position: absolute; inset: 0 0 0 var(--x); background: var(--well); }
+.home__rule { position: absolute; inset: 0 auto; left: var(--x); width: 1px; margin-left: -0.5px; background: var(--line); }
+.home__thing { position: relative; width: 100%; min-height: 50px; border-bottom: 1px solid var(--line); }
+.home__thing:active { background: var(--key); box-shadow: -10px 0 0 var(--key), 10px 0 0 var(--key); }
+.home__words { align-self: center; padding: 6px 12px 6px 0; }
+.home__thing.is-old .line__name { color: var(--ink-3); }
+.home__more { font-weight: 600; }
+.home__plot { position: relative; }
+.home__reach, .home__mark { position: absolute; top: 50%; }
+.home__reach { left: 0; width: var(--x); height: 2px; margin-top: -1px; background: var(--rule); }
+.home__mark { left: var(--x); width: 13px; height: 13px; margin: -6.5px; }
+
+/* ── putting a shop away, and one thing ─────────────────────────────────── */
+
+.unpack { padding-top: 14px; }
+.unpack__n { display: inline-block; font-size: 30px; }
+.unpack__usual { margin-top: 9px; }
+.unpack__thing { display: flex; align-items: center; gap: 9px; min-height: 46px; text-align: left; }
+.unpack__swatch { flex: none; width: 12px; height: 12px; }
+.unpack__said { display: block; margin-top: 1px; font-size: 13px; font-weight: 450; opacity: 0.75; }
+.unpack__hits > .unpack__thing { width: 100%; }
+.kept__places { flex: 1; }
+
+@media (hover: hover) {
+  .home__thing:hover { background: var(--key); box-shadow: -10px 0 0 var(--key), 10px 0 0 var(--key); }
+}
+@media (min-width: 900px) {
+  .home__scale { top: 0; }
+}
+@media (min-width: 1180px) {
+  .kitchen { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); grid-template-rows: auto 1fr; gap: 30px 52px; align-items: start; }
+  .kitchen:has(> .top) { grid-template-rows: auto auto 1fr; }
+  .kitchen > .top { grid-column: 1 / -1; }
+  .kitchen__home { grid-column: 2; grid-row: span 2; }
+  .kitchen__yours { grid-column: 1; }
+}
+/* The place names' own bar stands right above it. */
+@media (max-width: 899px) {
+  .kitchen__pots { margin-top: -2px; padding-top: 0; border-top: 0; }
+}
+.kitchen .panel > .alert { margin-top: 8px; }
